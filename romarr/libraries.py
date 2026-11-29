@@ -217,6 +217,21 @@ def library_counts(backend) -> dict:
     return {"total": total, "on_disk": total, "catalogued": 0}
 
 
+def library_fingerprint(backend):
+    """A cheap value that changes when a library's contents do, or None.
+
+    None means the backend cannot tell, and the caller reads it in full. A
+    server without a dedicated signal falls back to its counts, which see
+    additions and removals; edits wait for the periodic full read.
+    """
+    mark = getattr(backend, "fingerprint", None)
+    if callable(mark):
+        return mark()
+    if callable(getattr(backend, "iter_games", None)):
+        return None
+    return tuple(sorted(library_counts(backend).items()))
+
+
 @runtime_checkable
 class Library(Protocol):
     """What ROMarr needs from a game library, and nothing more.
@@ -755,6 +770,31 @@ class FolderLibrary:
                     raise
                 time.sleep((0.05, 0.15)[attempt])
 
+    # Folders under `Contents/` that hold an emulator's own storage rather than
+    # games. A Switch release that bundles Yuzu or Ryujinx carries its NAND, and
+    # every file in `Contents/registered` is an .nca named by a content id --
+    # read as games they surface as hash titles under platforms called `00000000`.
+    NAND_CONTENT_DIRS = frozenset({"registered", "placehld"})
+
+    @classmethod
+    def _skipped_dir(cls, name: str, parent) -> bool:
+        """Hidden folders (ROMarr's own collection spool among them) and NAND stores."""
+        return name.startswith(".") or (name.lower() in cls.NAND_CONTENT_DIRS
+                                        and parent.name.lower() == "contents")
+
+    @staticmethod
+    def _platform_of(parts: tuple[str, ...]) -> str:
+        """The platform folder under the root, however deep the file sits.
+
+        `snes/USA/Game.smc` and `switch/Game/update/Game.nsp` are snes and
+        switch, not USA and update. RomM's own layout nests every platform
+        under `roms/`, so that folder is skipped when it is not the platform.
+        """
+        folders = parts[:-1]
+        if len(folders) > 1 and folders[0] == "roms":
+            folders = folders[1:]
+        return folders[0] if folders else ""
+
     def _walk(self, limit: int):
         """Stream ROM-looking paths breadth-first, without sorting the whole tree."""
         if not self.configured or limit <= 0:
@@ -769,7 +809,8 @@ class FolderLibrary:
                 for entry in self._directory_entries(directory):
                     try:
                         if self._fs_call(lambda: entry.is_dir(follow_symlinks=False)):
-                            pending.append(Path(entry.path))
+                            if not self._skipped_dir(entry.name, directory):
+                                pending.append(Path(entry.path))
                         elif (os.path.splitext(entry.name)[1].lower() in exts
                               and self._fs_call(entry.is_file)):
                             seen += 1
@@ -785,11 +826,37 @@ class FolderLibrary:
 
     def iter_games(self, limit: int | None = None):
         """Read a folder once for progressive refresh; propagate incomplete reads."""
+        depth = len(self._root.parts)
         for path in self._walk(self.MAX_SCAN if limit is None else limit):
             yield Game(id=str(path), name=path.stem,
-                       platform=path.parent.name if path.parent != self._root else "",
+                       platform=self._platform_of(path.parts[depth:]),
                        extension=path.suffix.lower(),
                        file_name=path.name, local_path=str(path))
+
+    # Past this many top-level folders the check stops being cheap, and the
+    # library is read in full instead.
+    FINGERPRINT_DIRS = 5_000
+
+    def fingerprint(self) -> tuple | None:
+        """The root's and each top-level folder's modification time.
+
+        Adding, removing or renaming a file changes its directory's mtime, and
+        every frontend layout puts ROMs one level under the root, so this sees
+        an import without listing a single platform folder. A change deeper
+        than that waits for the periodic full read.
+        """
+        if not self.configured:
+            return None
+        root = self._root
+        marks = [("", self._fs_call(lambda: root.stat().st_mtime_ns))]
+        for entry in self._directory_entries(root):
+            if not self._fs_call(lambda: entry.is_dir(follow_symlinks=False)):
+                continue
+            if len(marks) > self.FINGERPRINT_DIRS:
+                return None
+            marks.append((entry.name, self._fs_call(
+                lambda: entry.stat(follow_symlinks=False).st_mtime_ns)))
+        return tuple(sorted(marks))
 
     def reachable(self) -> bool:
         """Whether the directory is there. Cheap, because a page waits on it."""
@@ -812,7 +879,7 @@ class FolderLibrary:
               timeout: int | None = None) -> list[Game]:
         """One game per ROM file.
 
-        The platform is the containing directory, because that is the layout
+        The platform is the folder under the root, because that is the layout
         every one of these frontends imposes -- and it is the same layout the
         importer writes, so a ROM filed by ROMarr lands where it will be found.
         """
