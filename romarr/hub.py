@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from .libraries import initial_library_kind, lite_install
 from .platforms import resolve, same_machine
 
 log = logging.getLogger(__name__)
@@ -150,11 +151,13 @@ def _backend_env() -> dict:
     by one word -- ROMarr reads ROMM_USERNAME, the Hub reads ROMM_USER -- so the
     mapping is explicit rather than assumed.
     """
+    kind = initial_library_kind(os.environ)
+    if lite_install(os.environ) and kind == "folder":
+        return {}
     env = {}
     url = os.environ.get("LIBRARY_URL") or os.environ.get("ROMM_URL", "")
     user = os.environ.get("LIBRARY_USERNAME") or os.environ.get("ROMM_USERNAME", "")
     pw = os.environ.get("LIBRARY_PASSWORD") or os.environ.get("ROMM_PASSWORD", "")
-    kind = (os.environ.get("LIBRARY_KIND") or "romm").strip().lower()
     if url:
         env["ROMM_URL"] = url
         env["ROM_HUB_BACKEND"] = kind
@@ -570,7 +573,26 @@ def plugin_sources() -> dict:
     return out
 
 
+_plugin_update_lock = threading.Lock()
+
+
+def plugin_update_pending() -> bool:
+    """Report whether a manual or scheduled batch is running."""
+    return _plugin_update_lock.locked()
+
+
 def update_plugins() -> dict:
+    """Run one plugin batch at a time across manual and scheduled callers."""
+    if not _plugin_update_lock.acquire(blocking=False):
+        return {"ok": False, "busy": True, "updated": [], "failed": {},
+                "message": "A plugin update is already running"}
+    try:
+        return _update_plugins()
+    finally:
+        _plugin_update_lock.release()
+
+
+def _update_plugins() -> dict:
     """Re-install every plugin from its recorded source, pulling the latest.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag

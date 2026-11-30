@@ -64,18 +64,20 @@ import requests
 
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
-    load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
+    initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
 from . import extras as extras_mod
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
+from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
 from .emulators import EmulatorHub
 from .libretro import CoreHub
 from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
+from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress
@@ -83,7 +85,7 @@ from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
     Transmission, Blackhole, CLIENT_TYPES, DebridClient, HubDownloader, NZBGet, NzbgetConfig, SABnzbd, SabConfig, SiteDownloader, build_client,
-    active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
+    TorBox, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
 from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError
@@ -954,6 +956,7 @@ class ROMarr:
         # Kept so reload_libraries can seed from the environment on first run
         # without the caller having to hand it back in.
         self._env = e
+        self.discord_bot = DiscordBot(self, e)
         self.prowlarr = Prowlarr(ProwlarrConfig(
             base_url=e.get("PROWLARR_URL", ""),
             api_key=e.get("PROWLARR_API_KEY", ""),
@@ -985,7 +988,9 @@ class ROMarr:
         # NOT self.library: that name is already the ROM directory Path, and
         # assigning both silently leaves whichever ran last -- the same
         # collision that forced library_view() to be renamed.
-        self.game_library = build_library(e.get("LIBRARY_KIND", "romm"), e)
+        self.lite_profile = lite_install(e)
+        self.initial_library_kind = initial_library_kind(e)
+        self.game_library = build_library(self.initial_library_kind, e)
         # Kept under the old name so the rest of the service, and anything that
         # already reads it, does not have to care which backend is attached.
         self.romm = self.game_library
@@ -1013,6 +1018,9 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        # Preview validation can do network I/O before the detached worker claims ownership.
+        self._preview_request_lock = threading.Lock()
+        self._last_preview_request_id = ""
         # First-run setup claims serialize here after pre-hashing so concurrent
         # claimants cannot both observe an unclaimed install and mint sessions.
         self._setup_lock = threading.Lock()
@@ -1352,6 +1360,10 @@ class ROMarr:
         #: peer_id -> (rows, fetched_at). A friend's shelf, so browsing and
         #: filtering it does not bill their server per keystroke.
         self._friend_shelves: dict[str, tuple[list, float]] = {}
+        # What each peer may see, projected once per library read: a friend
+        # pages through it 5,000 rows a request, and re-filtering the whole
+        # library for every page was ~17 full passes over 83k games.
+        self._peer_projections: dict[str, tuple[tuple, list[dict], list]] = {}
 
         #: (path, archive_is_the_rom, size, mtime_ns, ctime_ns) -> tuple of
         #: streamed member hash dicts for reconcile_platform (#161).
@@ -1794,7 +1806,7 @@ class ROMarr:
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
-                     sort: str = "", source: str = "") -> dict:
+                     sort: str = "", source: str = "", *, platform_slug: str = "") -> dict:
         """One page of the library, organised the way RomM organises it.
 
         Platform chips, alphabetical within a platform, server-side search
@@ -1824,6 +1836,8 @@ class ROMarr:
         needle = str(q or "").strip().lower()
         if needle:
             rows = [g for g in rows if needle in str(g.name).lower()]
+        if platform_slug:
+            rows = [g for g in rows if self._slug_of(g).casefold() == platform_slug]
         if genre:
             low = genre.lower()
             rows = [g for g in rows if any(x.lower() == low for x in g.genres)]
@@ -1936,7 +1950,10 @@ class ROMarr:
         self.store.settings["_seeded_libraries"] = True
 
         url = e.get("LIBRARY_URL") or e.get("ROMM_URL", "")
-        kind = (e.get("LIBRARY_KIND") or "romm").strip().lower()
+        kind = self.initial_library_kind
+        is_lite_folder = self.lite_profile and kind == "folder"
+        if is_lite_folder:
+            url = ""
         # A folder library has no server, so requiring a URL would silently
         # leave the one kind that needs no configuration with nothing
         # configured. Its path is the whole of it.
@@ -1952,9 +1969,9 @@ class ROMarr:
             "name": LIBRARY_TYPES.get(kind, {}).get("label", kind.title()),
             "enable": True,
             "url": url,
-            "username": e.get("LIBRARY_USERNAME") or e.get("ROMM_USERNAME", ""),
-            "password": e.get("LIBRARY_PASSWORD") or e.get("ROMM_PASSWORD", ""),
-            "api_key": e.get("LIBRARY_API_KEY") or e.get("ROMM_API_TOKEN", ""),
+            "username": "" if is_lite_folder else e.get("LIBRARY_USERNAME") or e.get("ROMM_USERNAME", ""),
+            "password": "" if is_lite_folder else e.get("LIBRARY_PASSWORD") or e.get("ROMM_PASSWORD", ""),
+            "api_key": "" if is_lite_folder else e.get("LIBRARY_API_KEY") or e.get("ROMM_API_TOKEN", ""),
             "path": str(self.library),
             "is_default": True,
             "platforms": [],
@@ -2483,7 +2500,8 @@ class ROMarr:
         established = bool(libraries or clients or indexers
                            or self.store.events or self.store.wanted)
         return {
-            "suggested": not established and not bool(guide.get("dismissed")),
+            "suggested": (not established or self.lite_profile)
+                         and not bool(guide.get("dismissed")),
             "dismissed": bool(guide.get("dismissed")),
             "mode": guide.get("mode", "organize"),
             "library_path": str(self.library),
@@ -2621,9 +2639,20 @@ class ROMarr:
                     "game": game}
 
         log.info("GG Requestz webhook accepted: %r for %s", game, platform.slug)
-        threading.Thread(target=self.request, args=(game, platform.slug),
+        self.discord_bot.publish("request", game, platform.slug)
+        threading.Thread(target=self._dispatch_gg_request, args=(game, platform.slug),
                          daemon=True).start()
         return {"ok": True, "accepted": True, "game": game, "platform": platform.slug}
+
+    def _dispatch_gg_request(self, game, platform_slug):
+        """Run the usual GG Requestz workflow and report a failed handoff."""
+        try:
+            result = self.request(game, platform_slug)
+        except Exception:
+            self.discord_bot.publish("request_failed", game, platform_slug)
+            raise
+        if result and not result.get("ok"):
+            self.discord_bot.publish("request_failed", game, platform_slug)
 
     def test_indexer(self, cfg: dict) -> dict:
         """Try an indexer configuration without saving it.
@@ -3325,6 +3354,14 @@ class ROMarr:
         except ValueError as err:
             return {"ok": False, "error": str(err)}
         client = pick_client(pick.protocol, self.clients)
+        if (getattr(pick, "private", False) and isinstance(client, TorBox)
+                and not client.allows_private_torrents):
+            # Prefer a configured client that permits private trackers. If there
+            # is none, keep TorBox so the grab reports the policy refusal.
+            client = pick_client(pick.protocol, [
+                c for c in self.clients
+                if not isinstance(c, TorBox) or c.allows_private_torrents
+            ]) or client
         if pick.protocol == "torrent" and getattr(pick, "file_selection_required", False):
             selective = self._selective_torrent_client()
             if selective is not None:
@@ -3383,7 +3420,12 @@ class ROMarr:
             getattr(client, "supports_selective", False))
         supports_torrent_file = isinstance(client, QBittorrent) or bool(
             getattr(client, "supports_torrent_file", False))
-        if required_file and not selected_file:
+        if (isinstance(client, TorBox) and getattr(pick, "private", False)
+                and not client.allows_private_torrents):
+            ok, download_id = False, ""
+            release_fault = False
+            failure_detail = "TorBox private tracker uploads are disabled."
+        elif required_file and not selected_file:
             ok, download_id = False, ""
             release_fault = False
             failure_detail = "the source did not provide the exact file path"
@@ -3444,6 +3486,9 @@ class ROMarr:
         else:
             ok, download_id = hand_off_with_id(client, pick.download_url,
                                                name=pick.title)
+            if not ok and isinstance(client, TorBox):
+                release_fault = False
+                failure_detail = client.last_error or failure_detail
             if not ok and type(client) is Transmission and pick.download_url.lower().startswith("magnet:"):
                 from .retained_collection import magnet_hash
                 try:
@@ -4732,22 +4777,55 @@ class ROMarr:
                     source: str = "") -> dict:
         """Everything the game page shows, assembled from what ROMarr already has.
 
-        Library ids are only unique within one source, so an id that two
-        sources share is reported as ambiguous instead of guessing.
+        Library ids are only unique within one source. When a title or an id
+        matches several entries, the page shows them all side by side
+        (`versions`) and opens the one the operator chose for this game, or
+        else the recommended one, instead of stopping at "ambiguous". Nothing
+        here deletes or moves a file.
         """
+        from .game_versions import compare
+
         platform = resolve(platform_slug)
         slug = platform.slug if platform else platform_slug
         library, _, _ = self._library_cache
-        matches = [g for g in (library or [])
-                   if self._slug_of(g).casefold() == slug.casefold()
-                   and (not source or str(getattr(g, "source", "")) == source)
+        on_platform = [g for g in (library or [])
+                       if self._slug_of(g).casefold() == slug.casefold()]
+        matches = [g for g in on_platform
+                   if (not source or str(getattr(g, "source", "")) == source)
                    and ((game_id and str(getattr(g, "id", "")) == str(game_id))
                         or (not game_id and self._title_key(g.name) == self._title_key(title)))]
-        if len(matches) > 1:
-            return {"error": "This game matches more than one library entry. "
-                             "Open it from a specific library source.",
-                    "ambiguous": True}
+        regions = (self.store.settings.get("preferred_regions")
+                   or ("usa", "world", "europe", "japan"))
         row = matches[0] if matches else None
+        lookup_title = (row.name if row is not None else title) or ""
+        # Every row this link matched (an id two libraries share can name two
+        # different games), plus same-title rows from any library.
+        keys = {self._title_key(g.name) for g in matches} or {self._title_key(lookup_title)}
+        matched = {id(g) for g in matches}
+        siblings = [g for g in on_platform
+                    if id(g) in matched or self._title_key(g.name) in keys]
+        comparison = compare(siblings, regions) if len(siblings) > 1 else {}
+        chosen = (self.store.game_meta(slug, lookup_title).get("preferred_version")
+                  if lookup_title else None) or {}
+        if len(matches) > 1:
+            # Open the operator's chosen version, else the best-ranked one,
+            # but only among the rows this link's source and id allow.
+            allowed = {(str(getattr(g, "source", "") or ""), str(getattr(g, "id", ""))): g
+                       for g in matches}
+            ranked = [v for v in comparison.get("versions", [])
+                      if (v["source"], v["id"]) in allowed]
+            pick = next((v for v in ranked if v["source"] == chosen.get("source")
+                         and v["id"] == chosen.get("id")), ranked[0] if ranked else None)
+            row = allowed[(pick["source"], pick["id"])] if pick else matches[0]
+        versions = comparison.get("versions", [])
+        for v in versions:
+            v["current"] = (row is not None and v["id"] == str(getattr(row, "id", ""))
+                            and v["source"] == str(getattr(row, "source", "") or ""))
+            v["preferred"] = (v["source"] == chosen.get("source") and v["id"] == chosen.get("id"))
+            base = self._romm_link_base(v["source"])
+            v["romm_url"] = (f"{base}/rom/{quote(v['id'], safe='')}"
+                             if base and isinstance(self._library_backend(v["source"]), Romm)
+                             else "")
         name = (row.name if row is not None else title) or ""
         key = self._title_key(name)
         wanted = next((asdict(w) for w in self.store.wanted
@@ -4766,7 +4844,27 @@ class ROMarr:
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
                 "meta": (self.store.game_meta(str(getattr(row, "platform", "") or slug), name)
                          if name else {}),
-                "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else ""}
+                "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
+                "versions": versions,
+                "recommended_reason": comparison.get("reason", ""),
+                "ambiguous": len(matches) > 1,
+                "preferred_version": chosen,
+                # The key the default is saved and read under, whichever
+                # row is showing.
+                "preference_title": lookup_title}
+
+    def _library_backend(self, source: str):
+        """The backend behind one library source name, or None.
+
+        With one library the refresh leaves `Game.source` empty, so "" means
+        that library; with several, "" stays unresolved.
+        """
+        if not source and len(self.game_libraries) == 1:
+            return self.game_libraries[0][1]
+        for cfg, backend in self.game_libraries:
+            if (cfg.get("name") or getattr(backend, "name", "library")) == source:
+                return backend
+        return None
 
     def _romm_link_base(self, source: str) -> str:
         """The RomM address for one library source, without credentials.
@@ -7427,14 +7525,44 @@ class ROMarr:
         return today.day if (today.year, today.month) == (cursor.year,
                                                           cursor.month) else 1
 
-    def peer_shelf(self, peer) -> list[dict]:
-        """The projection this peer is allowed to see, from the live cache."""
+    def peer_shelf(self, peer, offset: int = 0,
+                   limit: int = SHELF_PAGE) -> tuple[list[dict], int]:
+        """One page of the projection this peer may see, and the shelf's size."""
+        rows = self._peer_projection(peer)
+        return rows[offset:offset + limit], len(rows)
+
+    def _peer_projection(self, peer) -> list[dict]:
+        """The rows this peer may see, cached per library snapshot and policy.
+
+        The policy is copied once and both the cache key and the filter are
+        taken from the copy, so a policy write landing mid-build cannot file
+        rows filtered under one scope under the key of another.
+        """
         games, _, _ = self._library_cache
-        projected = self.federation.project(peer, games or [])
-        if peer.access == "fetch":
-            for row in projected:
+        games = games or []
+        policy = replace(peer, platforms=tuple(peer.platforms))
+        key = (self.federation.name, policy.scope, policy.platforms, policy.access)
+        cached = self._peer_projections.get(peer.peer_id)
+        if cached is not None and cached[0] == key and cached[2] is games:
+            return cached[1]
+        rows, _ = self.federation.project_page(policy, games, limit=len(games))
+        if policy.access == "fetch":
+            for row in rows:
                 row["fetchable"] = True
-        return projected
+        # Keep only live peers on the current snapshot: a revoked peer or an
+        # old library must not stay pinned in memory, and a build that was
+        # in flight while its peer was revoked must not put it back.
+        live = self.federation.peers
+        kept = {pid: entry for pid, entry in self._peer_projections.items()
+                if entry[2] is games and pid in live}
+        if live.get(peer.peer_id) is peer:
+            kept[peer.peer_id] = (key, rows, games)
+        self._peer_projections = kept
+        return rows
+
+    def forget_peer_projection(self, peer_id: str) -> None:
+        self._peer_projections = {pid: entry for pid, entry
+                                  in self._peer_projections.items() if pid != peer_id}
 
     def _library_roots(self) -> list[Path]:
         """All configured local library roots, deduplicated and resolved."""
@@ -8190,6 +8318,39 @@ class ROMarr:
     #: not change per keystroke, and filtering happens here.
     FRIEND_SHELF_TTL = 120.0
 
+    #: The most rows held for one friend's shelf. Far past any real library,
+    #: and a ceiling on what a misbehaving server can make this one hold.
+    FRIEND_SHELF_MAX = 500_000
+
+    def _fetch_friend_shelf(self, peer) -> tuple[dict | None, str]:
+        """A friend's whole shared shelf, a page at a time.
+
+        The first request carries no paging, so a friend on an older ROMarr
+        answers it as before; one that reports a `total` is asked for the
+        rest. Platforms are canonicalised on the way in, so a friend whose
+        server names one console two ways still shows it once.
+        """
+        body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf")
+        if body is None:
+            return None, err
+        rows = self._shelf_rows(body)
+        total = body.get("total")
+        while isinstance(total, int) and len(rows) < min(total, self.FRIEND_SHELF_MAX):
+            page, err = self._call_friend(
+                peer, "GET", f"/api/v1/peer/shelf?offset={len(rows)}")
+            if page is None:
+                return None, err
+            more = self._shelf_rows(page)
+            if not more:
+                break
+            rows.extend(more)
+        return {**body, "items": rows[:self.FRIEND_SHELF_MAX]}, ""
+
+    @staticmethod
+    def _shelf_rows(body: dict) -> list[dict]:
+        return [{**row, "platform": platform_slug(str(row.get("platform") or ""))}
+                for row in (body.get("items") or []) if isinstance(row, dict)]
+
     def friend_shelf(self, peer_id: str, *, q: str = "", platform: str = "",
                      offset: int = 0, limit: int = 200,
                      refresh: bool = False) -> dict:
@@ -8230,7 +8391,7 @@ class ROMarr:
         cached = self._friend_shelves.get(peer.peer_id)
         if refresh or cached is None or \
                 (time.monotonic() - cached[1]) > self.FRIEND_SHELF_TTL:
-            body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf")
+            body, err = self._fetch_friend_shelf(peer)
             if body is None:
                 if cached is None:
                     return {"ok": False, "error": err, "items": [], "total": 0}
@@ -8241,7 +8402,7 @@ class ROMarr:
                         "ok": True, "stale": True, "error": err,
                         "friend": peer.name, "access": remote_access,
                         "my_access": peer.access}
-            rows = [r for r in (body.get("items") or []) if isinstance(r, dict)]
+            rows = body["items"]
             remote_access = str(body.get("access") or (
                 "fetch" if any(r.get("fetchable") for r in rows) else "catalogue"))
             remote_scope = str(body.get("scope") or "")
@@ -8269,7 +8430,9 @@ class ROMarr:
         limit = max(1, min(int(limit or 200), 1000))
         return {"items": matched[offset:offset + limit],
                 "total": len(matched), "shelf_total": len(rows),
-                "offset": offset, "limit": limit, "platforms": platforms}
+                "offset": offset, "limit": limit, "platforms": platforms,
+                "platform_names": {slug: plat.name for slug in platforms
+                                   if (plat := by_slug(slug)) is not None}}
 
     def friend_want(self, peer_id: str, title: str, platform: str) -> dict:
         """Add something off a friend's shelf to MY wanted list.
@@ -9295,12 +9458,19 @@ class ROMarr:
                 settings["_latest_version"] = latest
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
+                settings["_update_last_success_id"] = uuid.uuid4().hex
+                settings["_update_last_success_channel"] = checked_channel
+                settings["_update_last_success_version"] = latest
             self.store.save()
 
     def _update_check_view(self) -> dict:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
         with self._lock:
             settings = dict(self.store.settings)
+        return self._update_check_from_settings(settings)
+
+    def _update_check_from_settings(self, settings: dict) -> dict:
+        """Read a settings snapshot, or live settings while the caller holds _lock."""
         channel = str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
         reason = str(settings.get("_update_reason") or "not_checked")
@@ -9332,6 +9502,9 @@ class ROMarr:
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
+            "last_success_id": settings.get("_update_last_success_id") or "",
+            "last_success_channel": settings.get("_update_last_success_channel") or "",
+            "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",
@@ -9523,14 +9696,26 @@ class ROMarr:
         finally:
             self._update_check_lock.release()
 
-    def apply_update(self, *, expected_channel: str = "",
-                     expected_release: str = "") -> dict:
-        """Launch an explicit Git update; scheduled calls pin the checked target.
+    def run_preview_request(self, body: dict, *, restore: bool = False,
+                            request_id: str = "") -> dict:
+        """Track a preview request from validation through worker reservation."""
+        if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise ValueError("Invalid preview request ID")
+        with self._lock:
+            if not self._preview_request_lock.acquire(blocking=False):
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
+        try:
+            action = release_controls.restore_preview if restore else release_controls.apply_pr
+            return action(self, body)
+        finally:
+            with self._lock:
+                if request_id:
+                    self._last_preview_request_id = request_id
+                self._preview_request_lock.release()
 
-        The optional expectation is only passed by a completed stable check.
-        Manual ApplyUpdate retains its original setting-driven behavior. The
-        channel, queue and target are validated under one lock through launch.
-        """
+    def apply_update(self, *, expected_channel: str = "",
+                     expected_release: str = "", displayed_target: dict | None = None) -> dict:
+        """Launch the checked update, validating any caller's target under the launch lock."""
         from . import selfupdate
 
         env = selfupdate.detect()
@@ -9539,10 +9724,28 @@ class ROMarr:
         if not env.can_apply:
             return {"ok": False, "error": env.detail}
         with self._lock:
+            if self._preview_request_lock.locked():
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
+            revision = ""
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
+            if displayed_target is not None:
+                if not isinstance(displayed_target, dict):
+                    return {"ok": False, "error": "Invalid update target"}
+                if release_controls.active_preview(env):
+                    return {"ok": False, "stale": True,
+                            "error": "A pull request preview is active. Restore your previous build before installing an update."}
+                check = self._update_check_from_settings(self.store.settings)
+                candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
+                if (check["state"] != "available" or check["in_progress"]
+                        or not candidate or displayed_target.get("channel") != channel
+                        or displayed_target.get("candidate") != candidate):
+                    return {"ok": False, "stale": True,
+                            "error": "The available update changed. Check again before installing."}
+                if channel == "nightly":
+                    revision = candidate
             if expected_channel and (
                     channel != expected_channel
                     or not self.store.settings.get("auto_update", False)
@@ -9573,7 +9776,8 @@ class ROMarr:
                 return {"ok": False, "error": why}
             # The same lock protects HTTP settings writes. The target remains
             # pinned to the checked release, never re-read as origin/main.
-            result = selfupdate.launch(env, target)
+            result = (selfupdate.launch(env, target, expected_revision=revision)
+                      if revision else selfupdate.launch(env, target))
         if result.get("ok"):
             self.store.record(Event(kind="update", game="", platform="",
                                     release=VERSION,
@@ -9613,6 +9817,9 @@ class ROMarr:
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
+            "preview_request_pending": self._preview_request_lock.locked(),
+            "last_preview_request_id": self._last_preview_request_id,
+            "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
             "latest_version": check["latest_version"],
@@ -9631,6 +9838,7 @@ class ROMarr:
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
+            "plugin_update_pending": hub.plugin_update_pending(),
             "plugins": hub.plugin_sources(),
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
@@ -10799,6 +11007,8 @@ class ROMarr:
                                 log.warning("could not clean up collection torrent %r: %s",
                                             queue_item.download_id, err)
             if all_ok:
+                kind = "romm_import" if isinstance(target_lib, Romm) else "import"
+                self.discord_bot.publish(kind, game_title, platform.slug)
                 if self.store.settings.get("rescan_after_import", True):
                     self._rescan_library(target_lib, target_cfg, platform.slug,
                                          platform_folders=target_folders)
@@ -12108,7 +12318,15 @@ def make_handler(service: ROMarr):
                             self.wfile.write(chunk)
                             remaining -= len(chunk)
                     return
-                return self._json(200, {"items": service.peer_shelf(peer),
+                try:
+                    offset = max(0, int((query.get("offset") or ["0"])[0] or 0))
+                    limit = max(1, min(int((query.get("limit") or [str(SHELF_PAGE)])[0]
+                                           or SHELF_PAGE), SHELF_PAGE))
+                except ValueError:
+                    return self._json(400, {"error": "offset and limit must be whole numbers"})
+                items, total = service.peer_shelf(peer, offset=offset, limit=limit)
+                return self._json(200, {"items": items,
+                                        "total": total, "offset": offset,
                                         "origin": service.federation.name,
                                         "access": peer.access,
                                         "scope": peer.scope})
@@ -12403,6 +12621,8 @@ def make_handler(service: ROMarr):
                                         "compressatorium": _compressatorium_status(service),
                                         "mdm": _mdm_status(),
                                         "arcade_punks": _arcade_punks_status(service),
+                                        "discord_bot": service.discord_bot.status(),
+                                        "cartridge": _cartridge_install_status(service.store.path.parent),
                                         "flaresolverr_configured": bool(hub.flaresolverr_url()),
                                         "searchable_plugins": searchable,
                                         "minerva_search_ready": minerva_ready,
@@ -12674,9 +12894,12 @@ def make_handler(service: ROMarr):
                     if not isinstance(body, dict):
                         raise ValueError("Expected an object")
                     if route.path.endswith("/apply"):
-                        result = release_controls.apply_pr(service, body)
+                        result = service.run_preview_request(
+                            body, request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     elif route.path.endswith("/restore"):
-                        result = release_controls.restore_preview(service, body)
+                        result = service.run_preview_request(
+                            body, restore=True,
+                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)
@@ -13148,7 +13371,8 @@ def make_handler(service: ROMarr):
                         platform, game,
                         status=body.get("status"),
                         rating=body.get("rating"),
-                        notes=body.get("notes"))
+                        notes=body.get("notes"),
+                        preferred_version=body.get("preferred_version"))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, meta)
@@ -13263,7 +13487,8 @@ def make_handler(service: ROMarr):
                         result = reports.restore(body.get("id"))
                     else:
                         result = reports.github(body.get("title"), body.get("body"),
-                            confirm=body.get("confirm") is True, report_id=body.get("report_id", ""))
+                            confirm=body.get("confirm") is True, report_id=body.get("report_id", ""),
+                            kind=body.get("kind", ""))
                     return self._json(200, result)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
@@ -13659,6 +13884,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/cartridge/install":
                 try:
                     cartridge_hub = CartridgeHub(service.store.path.parent)
+                    if not cartridge_hub.status()["can_auto_install"]:
+                        return self._json(400, {"error": "Install Cartridge on a Windows device."})
                     result = cartridge_hub.install(scanner=service.scan_installation)
                     return self._json(200, result)
                 except (ValueError, OSError, requests.RequestException, scanners.ScanUnavailable) as err:
@@ -13712,13 +13939,20 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "name is required"})
                 # The Decompress command takes options in the body: which
                 # directory, whether to delete originals after verification,
-                # and whether this is a dry run. Every other command keeps its
-                # no-argument shape.
+                # and whether this is a dry run. ApplyUpdate can pin the
+                # displayed candidate.
                 if name == "Decompress":
                     return self._json(200, service.decompress_batch(
                         str(body.get("directory") or ""),
                         delete_originals=bool(body.get("delete_originals")),
                         dry_run=bool(body.get("dry_run"))))
+                if name == "ApplyUpdate" and "target" in body:
+                    target = body["target"]
+                    if (not isinstance(target, dict)
+                            or not isinstance(target.get("channel"), str)
+                            or not isinstance(target.get("candidate"), str)):
+                        return self._json(400, {"error": "Invalid update target"})
+                    return self._json(200, service.apply_update(displayed_target=target))
                 return self._json(200, service.run_command(name))
             return self._json(404, {"error": "not found"})
 
@@ -13805,6 +14039,7 @@ def make_handler(service: ROMarr):
             if route.path.startswith("/api/v1/peer/"):
                 peer_id = route.path[len("/api/v1/peer/"):]
                 gone = service.federation.revoke(peer_id)
+                service.forget_peer_projection(peer_id)
                 if gone:
                     service.save_peers()
                 return self._json(200 if gone else 404, {"revoked": gone})
@@ -13898,6 +14133,12 @@ def make_handler(service: ROMarr):
     return Handler
 
 
+def _cartridge_install_status(path) -> dict:
+    """Expose only the readiness flags needed by the Hub integration card."""
+    status = CartridgeHub(path).status()
+    return {"can_auto_install": status["can_auto_install"], "installed": status["installed"]}
+
+
 def _arcade_punks_status(service) -> dict:
     """The Arcade Punks card's state: plugin, link routes and setup hints."""
     from . import arcade_punks
@@ -13926,26 +14167,28 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
     except Exception:
         log.exception("integration recovery skipped (non-fatal)")
 
-    # Plugins ROMarr ships with are installed once, the first time ROM Hub is
-    # available; never again, so one the operator disabled stays disabled.
-    try:
-        from . import compressatorium_plugin, mdm_plugin, preinstalled_plugins
-        compressatorium_plugin.preinstall_in_background()
-        mdm_plugin.preinstall_in_background()
-        preinstalled_plugins.preinstall_defaults_in_background()
-        from . import arcade_punks
-        arcade_punks.preinstall_in_background()
-    except Exception:
-        log.exception("plugin preinstall skipped (non-fatal)")
-
     bind_env = env if env is not None else os.environ
-    host = str(bind_env.get("ROMARR_HOST") or "0.0.0.0").strip()
+    # The Lite profile leaves optional catalogues and tools for the operator.
+    # Existing settings and manually installed plugins still work.
+    if not service.lite_profile:
+        try:
+            from . import arcade_punks, compressatorium_plugin, mdm_plugin, preinstalled_plugins
+            compressatorium_plugin.preinstall_in_background()
+            mdm_plugin.preinstall_in_background()
+            preinstalled_plugins.preinstall_defaults_in_background()
+            arcade_punks.preinstall_in_background()
+        except Exception:
+            log.exception("plugin preinstall skipped (non-fatal)")
+
+    private_access = str(bind_env.get("ROMARR_PRIVATE_ACCESS") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+    host = "127.0.0.1" if private_access else str(bind_env.get("ROMARR_HOST") or "0.0.0.0").strip()
     if host in ("127.0.0.1", "localhost", "::1") and (
             Path("/.dockerenv").exists() or bind_env.get("container")):
         log.warning(
             "ROMARR_HOST=%s inside a container only accepts loopback traffic; "
             "Docker port publishing and Gluetun (network_mode: service:gluetun) "
-            "will reset external connections. Set ROMARR_HOST=0.0.0.0 to expose the UI.",
+            "will reset external connections. For Docker host access, unset ROMARR_PRIVATE_ACCESS, use ROMARR_HOST=0.0.0.0 in the container and scope the published host port.",
             host,
         )
     ThreadingHTTPServer.request_queue_size = 256
@@ -13986,4 +14229,9 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         signal.signal(signal.SIGTERM, _terminate)
     except (ValueError, AttributeError, OSError):   # not the main thread, or no SIGTERM
         pass
-    httpd.serve_forever()
+    service.discord_bot.start()
+    try:
+        httpd.serve_forever()
+    finally:
+        service.discord_bot.stop()
+        httpd.server_close()

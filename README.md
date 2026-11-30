@@ -9,6 +9,11 @@ Find games, verify ROMs, and import them into your library.
 **New here?** Start with [one system and one game](docs/FIRST-GAME.md). ROMarr finds and organizes; an emulator plays. RomM is an optional library frontend. You can bring files you already own or connect search sources when you are ready.
 
 [![Tests and images](https://github.com/BlizzHacker/romarr/actions/workflows/docker.yml/badge.svg)](https://github.com/BlizzHacker/romarr/actions/workflows/docker.yml)
+[![Release](https://img.shields.io/github/v/release/BlizzHacker/romarr)](https://github.com/BlizzHacker/romarr/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/BlizzHacker/romarr/total)](https://github.com/BlizzHacker/romarr/releases)
+[![GHCR](https://img.shields.io/badge/ghcr.io-blizzhacker%2Fromarr-2496ED?logo=docker&logoColor=white)](https://github.com/BlizzHacker/romarr/pkgs/container/romarr)
+[![CodeQL](https://github.com/BlizzHacker/romarr/actions/workflows/dynamic/github-code-scanning/codeql/badge.svg)](https://github.com/BlizzHacker/romarr/security/code-scanning)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/BlizzHacker/romarr/badge)](https://scorecard.dev/viewer/?uri=github.com/BlizzHacker/romarr)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join_ROMarr-5865F2?logo=discord&logoColor=white)](https://discord.gg/ywNFceuAd)
 [![Open Collective](https://opencollective.com/romarr/tiers/badge.svg)](https://opencollective.com/romarr)
@@ -16,7 +21,7 @@ Find games, verify ROMs, and import them into your library.
 [![RomM Ecosystem](https://img.shields.io/badge/Ecosystem-RomM-blue?logo=gamepad&logoColor=white)](https://github.com/rommapp/romm)
 [![r/romm](https://img.shields.io/badge/Reddit-r%2Fromm-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/romm)
 [![r/arr](https://img.shields.io/badge/Reddit-r%2Farr-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/arr)
-[![Android Beta](https://img.shields.io/badge/Google_Play-Android_Beta-brightgreen?logo=googleplay&logoColor=white)](https://play.google.com/apps/internaltest/4700888732790045566)
+[![Android Beta](https://img.shields.io/badge/Google_Play-Android_Beta-brightgreen?logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers)
 [![Android APK](https://img.shields.io/badge/Android-Direct_APK-3DDC84?logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases)
 [![Argosy Compatible](https://img.shields.io/badge/Frontend-Argosy_Launcher-purple?logo=android&logoColor=white)](https://github.com/rommapp/argosy-launcher)
 [![Unraid Community Apps](https://img.shields.io/badge/Unraid-Community_Apps-orange?logo=unraid&logoColor=white)](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)
@@ -25,6 +30,63 @@ Find games, verify ROMs, and import them into your library.
 
 **[Install](#install)** · **[First setup](docs/GETTING-STARTED.md)** · **[Discord](https://discord.gg/ywNFceuAd)** · **[Open Collective](https://opencollective.com/romarr)** · **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** · **[RomM](https://github.com/rommapp/romm)** · **[r/romm](https://www.reddit.com/r/romm)** · **[r/arr](https://www.reddit.com/r/arr)** · **[Android App & APK](docs/ANDROID.md)** · **[Unraid App](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)** · **[Plugins](docs/PLUGINS.md)** · **[Roadmap](ROADMAP.md)** · **[Releases](https://github.com/BlizzHacker/romarr/releases)** · **[Submit Package](docs/SUBMISSIONS.md)** · **[Privacy](docs/PRIVACY.md)**
 
+## Install in one line
+
+**Docker** (Linux, macOS, most NAS boxes), then open `http://localhost:6868`, or `http://<server-IP>:6868` from another device when it runs on a NAS or server:
+
+```bash
+mkdir -p romarr/config romarr/roms romarr/downloads && docker run -d --name romarr --restart unless-stopped -p 6868:6868 -e PUID=$(id -u) -e PGID=$(id -g) -e LIBRARY_KIND=folder -e LIBRARY_PATH=/roms -v "$PWD/romarr/config:/config" -v "$PWD/romarr/roms:/roms" -v "$PWD/romarr/downloads:/downloads" ghcr.io/blizzhacker/romarr:latest
+```
+
+**Docker Desktop on Windows**, from PowerShell (Git Bash rewrites the `/config` paths, so use PowerShell):
+
+```powershell
+mkdir romarr\config, romarr\roms, romarr\downloads -Force | Out-Null; docker run -d --name romarr --restart unless-stopped -p 6868:6868 -e LIBRARY_KIND=folder -e LIBRARY_PATH=/roms -v "${PWD}\romarr\config:/config" -v "${PWD}\romarr\roms:/roms" -v "${PWD}\romarr\downloads:/downloads" ghcr.io/blizzhacker/romarr:latest
+```
+
+**Proxmox VE** (creates a Debian LXC; run as root on the host):
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/proxmox/ct/romarr.sh)"
+```
+
+| Platform | Install |
+|---|---|
+| **Windows 10/11** | `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) |
+| **macOS & Linux** (Homebrew) | `brew install blizzhacker/romarr/romarr` |
+| **Android** phones, tablets, handhelds | [APK from the latest release](https://github.com/BlizzHacker/romarr/releases/latest) or the Google Play beta: [join the testers group](https://groups.google.com/g/romarr-testers), then [opt in](https://play.google.com/apps/testing/org.romarr.android) |
+| **Unraid** | Apps → search **ROMarr** ([listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)) |
+| **TrueNAS SCALE** | Apps → Discover → **ROMarr** (Community train) |
+| **Synology, QNAP, Asustor** | `.spk`, `.qpkg` and `.apk` packages on the [latest release](https://github.com/BlizzHacker/romarr/releases/latest); [NAS guide](docs/NAS.md) |
+
+More choices, Docker Compose and first-run steps are under [Install](#install) below.
+
+## A quick look
+
+![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
+
+| Games | Interactive Search | Wanted |
+|---|---|---|
+| [![Games: cover grid filtered to one platform](docs/img/tour/games.jpg)](docs/img/tour/games.jpg) | [![Interactive Search: every release scored, with the reasons beside it](docs/img/tour/interactive-search.png)](docs/img/tour/interactive-search.png) | [![Wanted: monitored games and why each search came back empty](docs/img/tour/wanted.png)](docs/img/tour/wanted.png) |
+| **Plugins** | **Friends** | |
+| [![Plugins: ROM Hub sources, guides and mods](docs/img/tour/plugins.png)](docs/img/tour/plugins.png) | [![Friends: share a library by invitation and match netplay by hash](docs/img/tour/friends.png)](docs/img/tour/friends.png) | |
+
+## Why ROMarr?
+
+If you already run Radarr or Sonarr, you know the loop: add what you want, let it search, grab the best release and file it with the right name. ROMarr runs that loop for games, plus the checks a ROM collection needs:
+
+| In Radarr / Sonarr | In ROMarr |
+|---|---|
+| Movies / Series | Games across 70+ platforms, from Atari 2600 to Switch, PS3 and PC |
+| Quality profiles | Profiles with preferred regions (or region-strict), NTSC/PAL, size limits and preferred file formats per platform |
+| Release scoring | A score per release, **with the reasons printed beside it**, so you can see why one outranked another |
+| Import and rename | Import **verified against No-Intro and Redump DATs**: verified, bad dump or unknown; renamed to the DAT name when it matches |
+| Plex / Jellyfin library | A plain folder, or RomM, Gaseous and Retrom; exports for ES-DE, RetroPie, Batocera, Steam Deck and Android handhelds |
+| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads and sandboxed ROM Hub source plugins |
+| Collections | DAT set comparison with 1G1R: what a set has that your library is missing, with staged downloads from a set torrent |
+
+ROMarr is not the only *arr for games, and the others are good at different things: [Questarr](https://github.com/Doezer/Questarr) for PC game discovery and backlogs, [Gamarr](https://github.com/gamarr-app/Gamarr) for Radarr-style tracking of PC and console versions, updates and DLC, and [RetroArr](https://github.com/RiDDiX/RetroArr) for a library with in-browser emulation. Choose ROMarr when you want each file checked against a known-good dump, set-completion reports, and RomM or emulator-frontend libraries.
+
 > [!NOTE]
 > **Community & Support:**  
 > Join the official **[ROMarr Discord](https://discord.gg/ywNFceuAd)**, follow or sponsor the project on **[Open Collective](https://opencollective.com/romarr)**, or hang out on Reddit in **[r/romm](https://www.reddit.com/r/romm)** and **[r/arr](https://www.reddit.com/r/arr)**. Connect companion game request workflows via **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** and frontend setups via **[RomM](https://github.com/rommapp/romm)**.
@@ -32,7 +94,7 @@ Find games, verify ROMs, and import them into your library.
 > [!TIP]
 > **Android Beta, Handhelds & Argosy Launcher Integration!**  
 > Run ROMarr natively on your phone, tablet, or gaming handheld (Ayn Odin, Retroid Pocket, Anbernic, Logitech G Cloud):  
-> - **Google Play Test Track:** [Join the Android Beta on Google Play](https://play.google.com/apps/internaltest/4700888732790045566) (12 testers needed)  
+> - **Google Play Test Track:** [join the ROMarr Testers group](https://groups.google.com/g/romarr-testers), then [opt in on Google Play](https://play.google.com/apps/testing/org.romarr.android) (12 testers needed)  
 > - **Direct APK Sideload:** [Download the Standalone APK](https://github.com/BlizzHacker/romarr/releases) with bundled Chaquopy Python runtime — no Termux or Docker required.  
 > - **Argosy Launcher & Emulator Pairing:** Connect [Argosy Launcher](https://github.com/rommapp/argosy-launcher) directly to ROMarr via native RomM API support, and launch games into RetroArch, Dolphin, PPSSPP, NetherSX2, DuckStation, and Citra with one tap!
 
@@ -52,6 +114,7 @@ Forks and code reuse are welcome; independent projects should use their own bran
 | Report a suspicious or unwanted file | **Activity → Reports & Help** | A relative library path; available scanners record evidence, quarantine is your choice. [How reporting works](docs/REPORTING.md). |
 | Connect an AI assistant | **Hub → Library Shell → AI agents (MCP)** | Your server URL and API key. [Claude, Codex, Hermes and Antigravity setup](docs/MCP.md). |
 | Chat with your own model about your library | **Hub → Chat Agent** | Ollama, an OpenAI-compatible endpoint or an Anthropic key. Searches, explains refusals and finds set gaps; asks before grabbing or changing Wanted. [How it works](docs/CHAT-AGENT.md). |
+| Discord bot | **Hub → Plugins** | Optional slash commands for library and plugin search, Wishlist requests, and AI chat. Can post GG Requestz and import activity. [Set up Discord](docs/DISCORD.md). |
 | Back up, offload, mount or import from cloud storage | **Settings → Cloud & File Hosts** | Google Drive, OneDrive, Dropbox, MEGA, S3 and 70+ more through rclone, or the built-in Google Drive and OneDrive. Also Rapidgator and 1fichier premium accounts and MultiUp mirrors for downloads. [Guide](docs/CLOUD-STORAGE.md). |
 | Reclaim space taken by exact duplicates | **Stats → Audit** | A local library; review the preview before moving duplicates to quarantine. Restore is available. |
 | Add another game source | **Hub → Plugins** | ROM Hub, included in the Windows app and amd64/arm64 Docker images. [Details](docs/PLUGINS.md). |
@@ -128,7 +191,7 @@ The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) 
 | **Docker Compose** | Most servers, NAS hosts, or Docker Desktop | [Quick start below](#docker-compose-quick-start) |
 | **Windows app** | Windows 10/11 on x64 | [Download the Windows ZIP](docs/INSTALL.md#windows-app), extract it and double-click **ROMarr.exe**. No Python, PowerShell or .NET installation required. |
 | **macOS, Linux & SteamOS** | Desktop PCs, MacBooks, Steam Deck & Handhelds (Non-Server) | [Standalone Desktop Launcher](docs/INSTALL.md#macos-linux--steamos-standalone-launcher-non-server-users): run `./scripts/start-desktop.sh` |
-| **Android & Handhelds** | Android 7+ on ARM64/x86_64 (Odin, Retroid, phones, tablets) | [Join Google Play Beta](https://play.google.com/apps/internaltest/4700888732790045566) or download APK from [Releases](https://github.com/BlizzHacker/romarr/releases). Embedded Chaquopy core, emulator handoff, and [Argosy Launcher](docs/ANDROID.md#argosy-launcher-and-frontend-integration) compatibility. Read [Android setup](docs/ANDROID.md). |
+| **Android & Handhelds** | Android 7+ on ARM64/x86_64 (Odin, Retroid, phones, tablets) | [Join the beta testers group](https://groups.google.com/g/romarr-testers) (then [opt in](https://play.google.com/apps/testing/org.romarr.android)) or download APK from [Releases](https://github.com/BlizzHacker/romarr/releases). Embedded Chaquopy core, emulator handoff, and [Argosy Launcher](docs/ANDROID.md#argosy-launcher-and-frontend-integration) compatibility. Read [Android setup](docs/ANDROID.md). |
 | **Proxmox LXC** | A Proxmox host | [LXC installer](docs/INSTALL.md#proxmox-lxc) |
 | **Chrome / ChromeOS** | A running ROMarr server | [Install the web app or server-launcher extension](docs/CHROME.md). Online connection required. |
 | **Linux/macOS source checkout** | Development or an existing Python host | [Source instructions](docs/INSTALL.md#from-source) |
@@ -221,6 +284,7 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 
 ## Community & Support
 
+- **Security:** Read the [security policy](SECURITY.md) for private vulnerability reporting.
 - **Discord:** Join the [ROMarr Discord server](https://discord.gg/ywNFceuAd) for release help, plugin tips, and troubleshooting.
 - **Open Collective:** Back ROMarr on [opencollective.com/romarr](https://opencollective.com/romarr) ([contributors badge](https://opencollective.com/romarr/tiers/backer/badge.svg?label=Backer&color=brightgreen)).
 
@@ -242,7 +306,7 @@ If something fails, [open an issue](https://github.com/BlizzHacker/romarr/issues
 
 ## Contribute
 
-Bug reports, documentation fixes and integration field reports are welcome. For code changes, install the [source environment](docs/INSTALL.md#from-source), install `pytest`, and run `python -m pytest tests/ -q`. The [CI workflow](.github/workflows/docker.yml) runs the suite and image smoke checks.
+Bug reports, documentation fixes and integration field reports are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. For code changes, install the [source environment](docs/INSTALL.md#from-source), install `pytest`, and run `python -m pytest tests/ -q`. The [CI workflow](.github/workflows/docker.yml) runs the suite and image smoke checks. How releases are scanned, signed and verified is in [docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md).
 
 Source plugins live in [ROM Hub](https://github.com/BlizzHacker/rom-hub); see its [contribution guide](https://github.com/BlizzHacker/rom-hub/blob/master/CONTRIBUTING.md). ROMarr's API schema is available at `/api/v1/openapi.json` on your own install.
 

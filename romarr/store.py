@@ -698,25 +698,39 @@ class Store:
     # -- wanted ------------------------------------------------------------
 
     def want(self, game: str, platform: str, monitored: bool = True,
-             parts=None) -> WantedItem:
+             parts=None, *, durable: bool = False) -> WantedItem:
         """Add to Wanted, or return the existing entry.
 
         Requesting the same game twice is a retry, not a second entry.
         `parts` (validated by the caller) replaces the package parts the entry
         wants; None leaves them as they are. The game alone is stored empty.
+        Durable callers roll back the change if it cannot be saved.
         """
         stored = None if parts is None else ([] if tuple(parts) == ("base",) else list(parts))
         with self._lock:
             item = next((w for w in self.wanted
                          if w.game.lower() == game.lower() and w.platform == platform), None)
             if item is not None and (stored is None or item.parts == stored):
+                if durable:
+                    self.save(raise_on_error=True)
                 return item
+            previous_parts = item.parts if item is not None else None
             if item is None:
                 item = WantedItem(game=game, platform=platform, monitored=monitored,
                                   parts=stored or [])
                 self.wanted.append(item)
             else:
                 item.parts = stored
+            if durable:
+                try:
+                    self.save(raise_on_error=True)
+                except OSError:
+                    if previous_parts is None:
+                        self.wanted.remove(item)
+                    else:
+                        item.parts = previous_parts
+                    raise
+                return item
         self.save()
         return item
 
@@ -865,7 +879,7 @@ class Store:
         return f"{platform}/{game.strip().lower()}"
 
     def set_game_meta(self, platform: str, game: str, *, status=None,
-                      rating=None, notes=None) -> dict:
+                      rating=None, notes=None, preferred_version=None) -> dict:
         """Update the fields that were sent and leave the rest alone.
 
         `None` means "not in this request"; empty string (or 0) means
@@ -890,8 +904,18 @@ class Store:
                 row["rating"] = rating
             if notes is not None:
                 row["notes"] = str(notes)
+            if preferred_version is not None:
+                # {"source", "id"} of the library entry this game opens to;
+                # {} clears it. Only a reference: no file is touched.
+                if not isinstance(preferred_version, dict):
+                    raise ValueError("preferred_version is {source, id} or {}")
+                pick = {k: str(preferred_version.get(k) or "")
+                        for k in ("source", "id")}
+                if any(len(v) > 4096 for v in pick.values()):
+                    raise ValueError("preferred_version source and id are at most 4096 characters")
+                row["preferred_version"] = pick if pick["id"] else {}
             fields = {k: v for k, v in row.items()
-                      if k in ("status", "rating", "notes", "identity")
+                      if k in ("status", "rating", "notes", "identity", "preferred_version")
                       and v not in ("", 0, None, {})}
             if fields:
                 row = {**fields, "game": game, "platform": platform}
