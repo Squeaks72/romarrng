@@ -21,6 +21,7 @@ download client and a database.
 
 from html import escape
 import json
+import os
 import struct
 import zlib
 from functools import lru_cache
@@ -644,6 +645,62 @@ html:not(.sidebar-ready):has(#fallback-accent-2:checked){--accent:#c084fc;}
 html:not(.sidebar-ready):has(#fallback-accent-3:checked){--accent:#5aa2f0;}
 html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
+/* System → Update */
+.update-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.update-head h2{font-size:24px;line-height:1.2}
+.card .update-head p.help{margin:6px 0 0;line-height:1.45}
+.update-check-controls{display:grid;justify-items:end;gap:4px;max-width:100%}
+#up-msg{max-width:30ch;color:var(--dim);font-size:12px}
+#up-msg:empty,#up-plugin-msg:empty,#up-advanced-message:empty{display:none}
+.update-action-error{color:var(--warn)}
+.update-comparison{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
+.update-comparison>div{display:grid;align-content:start;gap:4px;padding:10px 12px;overflow-wrap:anywhere}
+.update-comparison>div+div{border-left:1px solid var(--line)}
+.update-comparison span{font-size:12px;line-height:1.25;color:var(--fg-2)}
+.update-comparison strong{font-size:16px;line-height:1.25}
+.card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
+.card p.update-install+p.update-install{margin-top:4px}
+#page:has(>.update-overview){max-width:1200px}
+.update-installation-card{container-type:inline-size}
+.update-settings{display:table;width:100%;table-layout:fixed}
+.update-settings th,.update-settings td{padding:.55rem .75rem;line-height:1.4;vertical-align:middle;overflow-wrap:anywhere}
+.update-settings thead th:first-child{width:31%}
+.update-settings thead th:nth-child(2){width:14%}
+.update-settings tr>:nth-child(2){text-align:center}
+.update-settings tbody th{font-size:.8125rem;font-weight:550;color:var(--fg);text-transform:none;letter-spacing:normal;background:transparent}
+.update-settings tbody td:last-child{color:var(--fg-2)}
+.update-settings tbody tr:last-child>*{border-bottom:0}
+.update-package-mobile,.update-pause-mobile{display:none}
+@container (max-width:34rem){
+  .update-settings tr>:nth-child(3){display:none}
+  .update-package-mobile,.update-pause-mobile{display:block;margin-top:4px;font-weight:400}
+  .update-settings thead th:first-child{width:auto}
+  .update-settings thead th:nth-child(2){width:28%}
+  .update-settings th,.update-settings td{padding-inline:.5rem}
+  .update-settings tbody td:nth-child(2){color:var(--fg)}
+}
+#page .update-advanced{margin:0 0 16px;padding:0}
+#page .update-advanced>summary{display:flex;align-items:center;gap:10px;padding:13px 20px;color:var(--fg);font-size:14px;font-weight:650;line-height:1.35}
+#page .update-advanced>summary::before{content:"▸";flex:none}
+#page .update-advanced[open]>summary{margin-bottom:0;border-bottom:0}
+#page .update-advanced[open]>summary::before{content:"▾"}
+.update-advanced-section{border-top:1px solid var(--line);padding:14px 20px}
+.update-advanced-section h3{margin-bottom:6px}
+.card .update-advanced-section p.help,.update-plugins>p.help{margin:0 0 10px}
+#up-release-list,#up-pr-result,#up-advanced-message,#up-plugin-msg{margin-top:10px}
+.update-plugin-header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.update-plugin-header h3{margin:0}
+.update-plugin-table{overflow:auto}
+.update-plugin-table td{overflow-wrap:anywhere}
+.update-container-guide ol{margin:8px 0 12px;padding-inline-start:24px}
+.update-container-guide li+li{margin-top:6px}
+@media(max-width:620px){
+  .update-check-controls{justify-items:start}
+  .update-comparison{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .update-comparison>div:nth-child(odd){border-left:0}
+  .update-comparison>div:nth-child(n+3){border-top:1px solid var(--line)}
+  #page .update-advanced>summary,.update-advanced-section{padding:12px 14px}
+}
 """
 
 
@@ -687,6 +744,28 @@ CSS += """
   .modal .box{padding:18px 14px;max-height:calc(100dvh - 32px);overflow:auto}
   .page{padding-bottom:max(36px,env(safe-area-inset-bottom))}
   .grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
+}
+
+/* The version comparison reads as one card per version on a phone. A
+   horizontally scrolling eight-column table hid the actions off-screen. */
+.vtable td.vact{min-width:14rem}
+.vtable td.vact .mini{white-space:nowrap}
+.vtable tr[aria-current=true]{background:var(--accent-soft,rgba(142,174,210,.10))}
+ul.vcand{list-style:none;margin:0 0 10px;padding:0}
+ul.vcand li{padding:8px 0;border-bottom:1px solid var(--line-soft)}
+@media(max-width:700px){
+  table.vtable,table.vtable tbody,table.vtable tr,table.vtable td{display:block;max-width:100%;overflow:visible}
+  table.vtable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  table.vtable tr{border:1px solid var(--line);border-radius:var(--r-sm);margin:0 0 12px;padding:4px 0}
+  table.vtable tr[aria-current=true]{border-color:var(--accent-line);box-shadow:inset 3px 0 0 var(--accent)}
+  table.vtable td{border:0;padding:6px 12px;min-width:0;display:grid;grid-template-columns:7rem minmax(0,1fr);gap:8px;white-space:normal}
+  table.vtable td::before{content:attr(data-label);color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding-top:2px}
+  table.vtable td.vfile{display:block}
+  table.vtable td.vfile::before,table.vtable td.vact::before{content:none}
+  table.vtable td.vact{display:flex;flex-wrap:wrap;gap:8px;padding-top:10px;white-space:normal}
+  table.vtable td.vact .mini{white-space:normal;flex:1 1 9rem;display:inline-flex;align-items:center;justify-content:center;text-align:center}
+  #game-recovery .row>*{flex:1 1 9rem;text-align:center}
+  table.vtable .mini,#game-recovery .btn,#game-recovery .mini{min-height:44px}
 }
 """
 
@@ -1393,7 +1472,10 @@ let metadataCachedFilename='', metadataCachedResult=null;
 let metadataProviderRevision='';
 function metadataInvalidate(){metadataCachedFilename='';metadataCachedResult=null;}
 let ROUTE_ARGS=[], ROUTE_SPEC="";
-function gameHref(platform,id,title,source=""){return "#game/"+encodeURIComponent(platform||"")+"/"+encodeURIComponent(id?String(id):"~"+title)+"/"+encodeURIComponent(source);}
+function gameHref(platform,id,title,source="",libraryId=""){
+  const route="#game/"+encodeURIComponent(platform||"")+"/"+encodeURIComponent(id?String(id):"~"+title)+"/"+encodeURIComponent(source);
+  return libraryId?route+"/"+encodeURIComponent(libraryId)+"/"+encodeURIComponent(id?title||"":""):route;
+}
 function go(pageSpec){
   const parts=String(pageSpec).split("/");
   let page=parts[0];
@@ -1704,7 +1786,18 @@ RENDER.hub=async()=>{
         +'<div class="row"><button class="mini accent" type="submit">Save</button>'
         +(cm.api_key_set&&cm.source!=='env'?'<button class="mini" id="cm-clear" type="button">Clear API key</button>':'')
         +'</div></form>'
-        +'<p class="help">'+esc(cm.credit||'')+'</p></div>' : '';
+        +'<p class="help">'+esc(cm.credit||'')+'</p></div>'
+        +'<div style="margin-top:12px"><b>Format preview</b>'
+        +'<p class="help">See which format each file would become for a platform and player, '
+        +'what cannot be done and why, and the estimated saving. Read-only: nothing is converted, '
+        +'written or removed. Running a conversion and cleaning up originals are separate API '
+        +'requests (see docs/CONVERSION.md).</p>'
+        +'<form id="fp-form" autocomplete="off"><div class="row">'
+        +'<input id="fp-dir" placeholder="/library/psx" maxlength="1024" required>'
+        +'<input id="fp-platform" placeholder="platform, e.g. psx" maxlength="64">'
+        +'<input id="fp-player" placeholder="player, e.g. duckstation" maxlength="64"></div>'
+        +'<div class="row"><button class="mini accent" type="submit">Preview</button></div></form>'
+        +'<div id="fp-out"></div></div>' : '';
     const md=hs.mdm||{};
     const mdOpt=(value,label,current)=>'<option value="'+esc(value)+'"'
       +(current===value?' selected':'')+'>'+esc(label)+'</option>';
@@ -2173,6 +2266,31 @@ RENDER.hub=async()=>{
     if(cmClear) cmClear.onclick=async()=>{
       await submitCm({clear_api_key:true},'Compressatorium API key cleared');
     };
+    const fpF=$('#fp-form');
+    if(fpF) fpF.onsubmit=async e=>{
+      e.preventDefault();
+      const out=$('#fp-out');
+      out.innerHTML='<p class="help">Reading the folder...</p>';
+      let d;
+      try{
+        d=await j('/api/v1/conversion/preview',{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({directory:$('#fp-dir').value.trim(),
+            platform:$('#fp-platform').value.trim(),player:$('#fp-player').value.trim()})});
+      }catch(err){out.innerHTML='<p class="help">Could not read the folder.</p>';return;}
+      if(d.error){out.innerHTML='<p class="help">'+esc(d.error)+'</p>';return;}
+      const t=d.totals||{},sv=t.estimated_saving_bytes||[0,0];
+      const rows=(d.items||[]).map(i=>'<tr><td>'+esc(i.source.split(/[\/]/).pop())+'</td><td>'
+        +esc(i.status)+'</td><td>'+esc(i.format||'')+'</td><td>'
+        +esc(i.reason||i.verification||'')+(i.code?' ['+esc(i.code)+']':'')+'</td></tr>').join('');
+      const sets=(d.sets||[]).map(s=>'<li><b>'+esc(s.title)+'</b>: '
+        +esc((s.problems||[]).join('; ')||'playlist ties the discs together')+'</li>').join('');
+      out.innerHTML='<p class="help">'+esc(String(t.items||0))+' file(s). Estimated saving '
+        +fmtBytes(sv[0])+' to '+fmtBytes(sv[1])+' ('+esc(t.estimate_basis||'')+').</p>'
+        +(rows?'<table><thead><tr><th>File</th><th>Status</th><th>Format</th><th>Why / how it is checked</th></tr></thead><tbody>'
+          +rows+'</tbody></table>':'<p class="help">Nothing there ROMarr can convert.</p>')
+        +(sets?'<p class="help">Multi-disc sets</p><ul>'+sets+'</ul>':'');
+    };
     const mdF=$('#md-form');
     const mdClear=$('#md-clear');
     const submitMd=pluginSaver(mdF,mdClear,'/api/v1/hub/mdm',
@@ -2533,7 +2651,7 @@ RENDER.library=async()=>{
   const moreBtn=p.querySelector('#lib-more');
   if(moreBtn) moreBtn.onclick=()=>{LIB.limit+=240;go('library');};
   document.querySelectorAll('[data-shelf]').forEach(t=>{
-    const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"").slice(1));};
+    const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};
     t.onclick=open;t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
   });
 };
@@ -2840,57 +2958,83 @@ RENDER.search=async()=>{
 /** Every library entry behind one game page, best first, with the reason. */
 function gameVersionsCard(d){
   const v=d.versions||[];
-  if(v.length<2)return '';
-  const safeUrl=u=>{try{const x=new URL(u);return ['http:','https:'].includes(x.protocol)?x.href:'';}catch{return '';}};
+  if(!v.length)return '';
+  const identities=new Map();
+  for(const x of v){
+    const name=x.library_name||x.source||'';
+    if(!identities.has(name))identities.set(name,new Set());
+    identities.get(name).add(x.library_id||'');
+  }
+  const at=v.findIndex(x=>x.current);
   const rows=v.map(x=>{
     const badges=[x.recommended?'<span class="pill" style="background:var(--ok);color:#08210d">Recommended</span>':'',
       x.preferred?'<span class="pill">Your default</span>':'',
       x.current?'<span class="pill">Showing</span>':'',
       x.duplicate_of?'<span class="pill" title="The same file name is also in '+esc(x.duplicate_of)+'">Also in '+esc(x.duplicate_of)+'</span>':''].join(' ');
-    const romm=safeUrl(x.romm_url||'');
-    return `<tr${x.current?' aria-current="true"':''}><td><b>${esc(x.file_name)}</b> ${badges}
+    const romm=gameDetailURL(x.romm_url),play=gameDetailURL(x.play_url),download=gameDetailURL(x.download_url);
+    const name=x.library_name||x.source||'';
+    const distinct=identities.get(name).size>1&&x.library_id;
+    return `<tr role="row"${x.current?' aria-current="true" data-ver-current="1" tabindex="-1"':''}><td role="cell" class="vfile"><b>${esc(x.file_name)}</b> ${badges}
         ${(x.warnings||[]).map(w=>'<div class="help" style="margin:2px 0;color:var(--warn)">'+esc(w)+'</div>').join('')}</td>
-      <td>${esc(x.source||'—')}</td><td>${esc((x.regions||[]).join(', ')||'—')}${x.revision?' · '+esc(x.revision):''}</td>
-      <td>${esc(x.content||x.extension||'—')}</td><td>${x.verified?'Yes':'—'}</td><td>${x.local?'On disk':'Catalogued'}</td>
-      <td style="white-space:nowrap">${x.current?'':`<a class="mini" href="${esc(gameHref(d.platform,x.id,'',x.source))}">Open</a>`}
+      <td role="cell" data-label="Library">${esc(name||'—')}${distinct?`<div class="help">Library ${esc(x.library_id.slice(-8))}</div>`:''}</td>
+      <td role="cell" data-label="Region">${esc((x.regions||[]).join(', ')||'—')}${x.revision?' · '+esc(x.revision):''}</td>
+      <td role="cell" data-label="Language">${esc((x.languages||[]).join(', ')||'—')}</td>
+      <td role="cell" data-label="Format / size">${esc(x.content||x.extension||'—')}${x.size_bytes==null?'':`<div class="help">${esc(fmtBytes(x.size_bytes))}</div>`}</td>
+      <td role="cell" data-label="Good dump tag">${x.verified?'Yes':'—'}</td><td role="cell" data-label="Where">${x.local?'On disk':'Catalogued'}</td>
+      <td role="cell" class="vact">${x.current?'':`<a class="mini" href="${esc(gameHref(d.platform,x.id,x.name,x.source,x.library_id))}">Open</a>`}
         ${x.preferred?`<button class="mini" data-prefer-id="" data-prefer-source="">Clear default</button>`
-          :`<button class="mini" data-prefer-id="${esc(x.id)}" data-prefer-source="${esc(x.source)}" title="Open this version whenever this game's page is opened">Make default</button>`}
+          :`<button class="mini" data-prefer-id="${esc(x.id)}" data-prefer-source="${esc(x.source)}" data-prefer-library="${esc(x.library_id||'')}" title="Use this version when opening a title link">Make default</button>`}
+        ${play?`<a class="mini" href="${esc(play)}" target="_blank" rel="noopener noreferrer">Play in RomM</a>`:''}
+        ${download?`<a class="mini" href="${esc(download)}" target="_blank" rel="noopener noreferrer">Download from RomM</a>`:''}
         ${romm?`<a class="mini" href="${esc(romm)}" target="_blank" rel="noopener noreferrer" title="Fix the match or metadata in RomM">RomM</a>`:''}</td></tr>`;
   }).join('');
-  return `<div class="card"><h3>${v.length} versions in your libraries</h3>
-    <p class="help">${esc(d.recommended_reason||'')} Nothing here changes or deletes a file; warnings point at entries worth checking in your library server.</p>
-    <div class="tablewrap"><table><thead><tr><th>File</th><th>Library</th><th>Region</th><th>Format</th><th>Verified</th><th>Where</th><th></th></tr></thead>
-    <tbody>${rows}</tbody></table></div></div>`;
+  const where=at>=0&&v.length>2?`<p class="help" id="ver-where">Showing version ${at+1} of ${v.length}. <button class="mini" type="button" data-ver-jump>Jump to it</button></p>`:'';
+  return `<div class="card"><h3>${v.length} ${v.length===1?'version':'versions'} in your libraries</h3>
+    <p class="help">${esc(d.recommended_reason||'')}</p>${where}
+    <div class="tablewrap" tabindex="0" role="region" aria-label="Compare library versions" style="overflow-x:auto"><table class="vtable" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">File</th><th role="columnheader">Library</th><th role="columnheader">Region</th><th role="columnheader">Language</th><th role="columnheader">Format / size</th><th role="columnheader">Good dump tag</th><th role="columnheader">Where</th><th role="columnheader"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody role="rowgroup">${rows}</tbody></table></div>
+    <p><a href="#reports">Report an incorrect match</a></p></div>`;
+}
+
+/** Why a link opened nothing, what the operator can do, and what it might have meant. Nothing here is opened for them. */
+function gameRecoveryCard(d){
+  const r=d.recovery;
+  if(!r)return '';
+  const heading={reading:'ROMarr is still reading your libraries',
+    'library-removed':'This library was removed','library-not-found':'This library name no longer exists',
+    'library-offline':'This library is offline',missing:'This version is no longer listed'}[r.kind]||'This version is unavailable';
+  const others=(r.offline||[]).filter(o=>!(r.library&&r.library.id===o.id&&o.id));
+  const offline=others.length?`<p class="help">Libraries that could not be read right now: ${others.map(o=>'<b>'+esc(o.name)+'</b>').join(', ')}.</p>`:'';
+  const showList=r.basis==='record-id'&&!(d.versions||[]).length&&(r.candidates||[]).length;
+  const list=showList?`<h4>Entries with the same record number</h4>
+    <p class="help">They share a record number, which only means something inside one library, so they may be different games. Nothing was opened for you.</p>
+    <ul class="vcand">${r.candidates.map(c=>`<li><a href="${esc(gameHref(d.platform,c.id,c.name,c.source,c.library_id))}"><b>${esc(c.name)}</b></a>
+      <span class="help"> ${esc(c.library_name||c.source||'')}${c.file_name?' · '+esc(c.file_name):''}</span></li>`).join('')}</ul>`:'';
+  const versions=(d.versions||[]).length?'<p class="help">These versions of the same title are in the libraries that answered. Pick one to open it.</p>':'';
+  return `<div class="card" role="status" id="game-recovery"><h2>${esc(heading)}</h2>
+    ${d.title?`<p><b>${esc(d.title)}</b> <span class="help">${esc(d.platform_name||'')}</span></p>`:''}
+    <p>${esc(r.message||'')}</p>${offline}${versions}${list}
+    <div class="row"><button class="btn ghost" id="game-retry">Check again</button>
+    <a class="btn ghost" href="#library">Browse games</a><a class="btn ghost" href="#libraries">Manage libraries</a></div></div>`;
+}
+
+function gameDetailURL(value, allowRelative=false){
+  if(!value)return '';
+  try{
+    const relative=allowRelative&&value.startsWith('/');
+    const url=relative?new URL(value,location.origin):new URL(value);
+    if(relative&&url.origin!==location.origin)return '';
+    return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';
+  }catch{return '';}
 }
 
 let GAME_PREF_SAVE=null;
-RENDER.game=async()=>{
-  const version=pageVersion,[slug,idOrTitle,source]=ROUTE_ARGS;
-  const current=()=>version===pageVersion&&activePage==='game';
-  // Opening another version while a default is saving must not read the old one.
-  if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
-  if(!current())return;
-  const isTitle=(idOrTitle||'').startsWith('~');
-  const d=await j('/api/v1/game/detail?platform='+encodeURIComponent(slug||'')+(isTitle?'&title='+encodeURIComponent(idOrTitle.slice(1)):'&id='+encodeURIComponent(idOrTitle||''))+'&source='+encodeURIComponent(source||'')).catch(()=>null);
-  if(!current())return;
-  if(!d||!d.title){$('#page').innerHTML='<div class="empty">'+esc(d?.error||'Game not found.')+'</div>';return;}
-  const w=d.wanted,it=d.item||{};
-  $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${esc(d.platform_name)} · ${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
-    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
-    ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
-    ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
-    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
-    <p class="help">${esc(it.summary||'')}</p></div>
-    ${gameVersionsCard(d)}
-    ${(d.in_library&&d.rom_id)?'<div id="g-extras"></div>':''}
-    <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
-    <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
-  if(d.in_library&&d.rom_id) extrasCards(d,version);
+function wireVersionActions(d,current){
   const preferButtons=[...$('#page').querySelectorAll('[data-prefer-id]')];
   preferButtons.forEach(b=>b.onclick=async()=>{
     // One save at a time: overlapping saves could leave the shown default stale.
     preferButtons.forEach(x=>{x.disabled=true;});
-    const pick=b.dataset.preferId?{source:b.dataset.preferSource,id:b.dataset.preferId}:{};
+    const pick=b.dataset.preferId?{source:b.dataset.preferSource,id:b.dataset.preferId,library_id:b.dataset.preferLibrary}:{};
     const saving=j('/api/v1/game/meta',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({platform:d.platform,game:d.preference_title||d.title,preferred_version:pick})}).catch(()=>({error:'unreachable'}));
     GAME_PREF_SAVE=saving;
@@ -2901,7 +3045,60 @@ RENDER.game=async()=>{
     toast(r&&!r.error?(pick.id?'This version now opens by default':'Default version cleared'):(r?.error||'Could not save'));
     if(r&&!r.error)go(ROUTE_SPEC);
   });
-  const romm=$('#game-romm');if(romm){try{const url=new URL(d.romm_url);if(['http:','https:'].includes(url.protocol))romm.href=url.href;else romm.remove();}catch{romm.remove();}}
+  const jump=$('#page').querySelector('[data-ver-jump]');
+  if(jump)jump.onclick=()=>{const r=$('#page').querySelector('[data-ver-current]');if(r){r.scrollIntoView({block:'center'});r.focus({preventScroll:true});}};
+}
+
+RENDER.game=async()=>{
+  const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
+  const current=()=>version===pageVersion&&activePage==='game';
+  // Opening another version while a default is saving must not read the old one.
+  if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
+  if(!current())return;
+  const isTitle=(idOrTitle||'').startsWith('~');
+  const query=new URLSearchParams({platform:slug||'',source:source||'',library_id:libraryId||''});
+  if(isTitle)query.set('title',idOrTitle.slice(1));
+  else{
+    query.set('id',idOrTitle||'');
+    if(fallbackTitle)query.set('title',fallbackTitle);
+  }
+  const d=await j('/api/v1/game/detail?'+query).catch(()=>null);
+  if(!current())return;
+  if(!d||(!d.title&&!d.recovery)){
+    $('#page').innerHTML=`<div class="card"><h2>Game unavailable</h2><p class="help">${esc(d?.error||'ROMarr could not load this game.')}</p>
+      <div class="row"><button class="btn ghost" id="game-retry">Try again</button><a class="btn ghost" href="#library">Browse games</a></div></div>`;
+    $('#game-retry').onclick=()=>go(ROUTE_SPEC);
+    return;
+  }
+  const explicitLibrary=Boolean(!isTitle||libraryId||source);
+  if(d.recovery&&explicitLibrary){
+    $('#page').innerHTML=gameRecoveryCard(d)+gameVersionsCard(d);
+    $('#game-retry').onclick=()=>go(ROUTE_SPEC);
+    wireVersionActions(d,current);
+    return;
+  }
+  const w=d.wanted,it=d.item||{};
+  const cover=gameDetailURL(it.cover,true);
+  const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
+  const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
+  $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
+    ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
+    <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
+    ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
+    ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
+    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
+    ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
+    ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
+    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
+    <p class="help">${esc(it.summary||'')}</p></div>
+    ${gameVersionsCard(d)}
+    ${(d.in_library&&d.rom_id)?'<div id="g-extras"></div>':''}
+    <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
+    <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
+  wireVersionActions(d,current);
+  if(d.in_library&&d.rom_id) extrasCards(d,version);
+  const romm=$('#game-romm');
+  if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
   $('#game-search').onclick=()=>{go('search');$('#s-name').value=d.title;$('#s-plat').value=d.platform;$('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();};
   const save=async(monitored,search)=>{
@@ -3159,7 +3356,7 @@ RENDER.lists=async()=>{
       return;
     }
     const rows=games.map(game=>{
-      if(mode==='roms')return `<tr><td><a href="${esc(gameHref(game.platform_slug||game.platform,game.id,game.name,game.source))}">${esc(game.name)}</a></td>
+      if(mode==='roms')return `<tr><td><a href="${esc(gameHref(game.platform_slug||game.platform,game.id,game.name,game.source,game.library_id))}">${esc(game.name)}</a></td>
         <td>${esc(game.platform||'—')}</td><td>${esc(game.source||'ROM library')}</td></tr>`;
       const steamId=game.provider==='steam'&&/^[1-9][0-9]{0,9}$/.test(game.store_id||'')?game.store_id:'';
       const installed=game.installed_on?.length?`<small class="help" style="display:block">Installed on ${esc(game.installed_on.join(', '))}</small>`:'';
@@ -5133,14 +5330,13 @@ const updateVerdict=check=>{
   }
   return {state:'unknown',label:'unknown',note:'Update status could not be verified.'};
 };
+const hasUpdateBuildIdentity=build=>!!build&&['release','development'].includes(build.type)
+  &&typeof build.source_ref==='string'&&build.source_ref.startsWith('refs/')
+  &&typeof build.source_revision==='string'&&/^[0-9a-f]{40}$/i.test(build.source_revision)
+  &&typeof build.source_repository==='string'&&/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(build.source_repository);
 const buildIdentityLine=build=>{
-  const type=build&&build.type,ref=build&&build.source_ref;
-  const sha=build&&build.source_revision,repo=build&&build.source_repository;
-  if(!['release','development'].includes(type)
-      ||typeof ref!=='string'||!ref.startsWith('refs/')
-      ||typeof sha!=='string'||!/^[0-9a-f]{40}$/i.test(sha)
-      ||typeof repo!=='string'||!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
-    return '<p class="help">Build identity: unverified</p>';
+  if(!hasUpdateBuildIdentity(build))return '<p class="help">Build identity: unverified</p>';
+  const {type,source_ref:ref,source_revision:sha}=build;
   return '<p class="help">Build: <b>'+esc(type==='development'?'Development':'Release')
     +'</b> &middot; <code>'+esc(ref)+'</code> &middot; <code>'
     +esc(sha.slice(0,8))+'</code></p>';
@@ -7624,7 +7820,10 @@ RENDER.blocklist=async()=>{
        +'A release lands here when a download fails or you reject it.</div>')
     +'</div>';
   $('#page').querySelectorAll('button[data-un]').forEach(b=>b.onclick=async()=>{
-    await fetch('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'});
+    b.disabled=true;
+    const d=await j('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'}).catch(()=>({}));
+    if(d.message) toast(d.message);
+    refreshCounts();
     RENDER.blocklist();
   });
 };
@@ -7680,7 +7879,7 @@ RENDER.connections=async()=>{
 RENDER.emulators=async()=>{
   const version=pageVersion;
   const current=()=>version===pageVersion && activePage==='emulators';
-  let offset=0, query='', mode='projects', hostPlatform='', request=0, inspection=0;
+  let offset=0, query='', mode='projects', hostPlatform='', systemFamily='', request=0, inspection=0;
   $('#page').innerHTML=`<div class="card" style="border:1px solid #3b82f6;"><h3>Cartridge &amp; Plug-and-Play Setup</h3>
     <p>Turnkey integration between ROMarr and Cartridge. Auto-install the Cartridge Player, launch it directly, or configure all emulators with one click.</p>
     <div class="row">
@@ -7691,6 +7890,72 @@ RENDER.emulators=async()=>{
       <a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a>
     </div>
     <pre id="cartridge-status-result" role="status" style="margin-top:8px;"></pre></div>
+    <div class="row" id="emu-tabs" style="margin:8px 0 12px 0;gap:6px;flex-wrap:wrap;">
+      <button class="btn" data-emu-tab="hub">Emulators</button>
+      <button class="btn ghost" data-emu-tab="systems">Systems &amp; Presets</button>
+      <button class="btn ghost" data-emu-tab="storefronts">PC Storefronts</button>
+      <button class="btn ghost" data-emu-tab="runners">Server Runners (Wine &amp; Proxmox VM)</button>
+    </div>
+    <div id="emu-panel-systems" style="display:none;">
+      <div class="card"><h3>Systems &amp; Out-of-the-Box Presets</h3>
+        <p>Choose your preferred emulator per system, configure or auto-find your BIOS/saves/emulator folders, and apply ready-to-play configs.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="dir-bios" placeholder="BIOS / Firmware folder" aria-label="BIOS directory" style="min-width:220px;">
+          <input id="dir-saves" placeholder="Saves folder" aria-label="Saves directory" style="min-width:200px;">
+          <input id="dir-emus" placeholder="Emulators folder" aria-label="Emulators directory" style="min-width:200px;">
+          <button class="btn ghost" id="dir-save">Save Folders</button>
+          <button class="btn" id="dir-autofind">Auto-Find Emulators &amp; BIOS</button>
+        </div>
+        <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
+          <select id="sys-quality" aria-label="Preset quality">
+            <option value="recommended">Recommended Preset</option>
+            <option value="performance">Performance Preset</option>
+            <option value="high_res">High-Res (4K) Preset</option>
+            <option value="handheld">Handheld / Crisp Pixels</option>
+          </select>
+          <input id="sys-filter" type="search" placeholder="Filter 33 systems (e.g. ps2, switch, xbox)" aria-label="Filter systems">
+          <button class="btn ghost" id="sys-refresh">Refresh</button>
+        </div>
+        <div id="sys-readiness-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="sys-sf-status" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-storefronts" style="display:none;">
+      <div class="card"><h3>PC Storefronts (GOG · Epic · Steam · Battle.net · EA · Ubisoft · Amazon)</h3>
+        <p>Connect your PC game launchers to browse, install, and launch your owned PC games directly from ROMarr.</p>
+        <div id="sf-list" class="pgrid" style="margin-top:8px;"></div>
+        <div id="sf-auth-box" style="margin-top:8px;"></div>
+        <div id="sf-games-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="sf-status" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-runners" style="display:none;">
+      <div class="card"><h3>Linux Wine / Proton Runner</h3>
+        <p>Create isolated Wine/Proton/umu-launcher prefixes with out-of-the-box DXVK, VKD3D, and launcher recipes for Windows games on Linux servers.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="wine-prefix-name" placeholder="Prefix name (e.g. battlenet-main)">
+          <select id="wine-recipe" aria-label="Wine recipe">
+            <option value="generic">Standard Windows Game (DXVK + VKD3D)</option>
+            <option value="gog">GOG Windows Games</option>
+            <option value="epic">Epic Games Store</option>
+            <option value="battlenet">Battle.net Desktop Agent</option>
+            <option value="ea">EA App</option>
+          </select>
+          <button class="btn" id="wine-create-btn">Create Prefix</button>
+          <button class="btn ghost" id="wine-refresh-btn">Check Host Wine Status</button>
+        </div>
+        <pre id="wine-status-out" role="status" style="margin-top:8px;"></pre></div>
+      <div class="card"><h3>Proxmox VE Windows Gaming VM Controller</h3>
+        <p>Connect to your Proxmox VE host to list, start, stop, or clone a Windows Gaming VM template on demand.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="pve-host" placeholder="Proxmox host (e.g. 192.168.0.5)">
+          <input id="pve-node" placeholder="Node (e.g. slimmer)">
+          <input id="pve-token-id" placeholder="Token ID (user@pam!romarr)">
+          <input id="pve-token-secret" type="password" placeholder="Token Secret">
+          <button class="btn" id="pve-list-btn">List VMs</button>
+        </div>
+        <div id="pve-vm-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="pve-status-out" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-hub">
     <div class="card"><h3>Emulator Hub</h3>
     <p>Find an emulator, check its setup guide, then add your games. Install buttons install on the
     <b>ROMarr host</b>. Use the upstream downloads on a different gaming device.</p>
@@ -7698,7 +7963,8 @@ RENDER.emulators=async()=>{
     Experimental projects and forks can have limited compatibility. A catalog entry is not a gameplay test.</p>
     <div class="row"><select id="emu-mode" aria-label="Catalog"><option value="projects">Emulators and tools</option>
     <option value="cores">RetroArch cores</option><option value="resources">Sources and references</option></select>
-    <select id="emu-host" aria-label="Emulator device"><option value="">All devices</option><option value="android">Android</option><option value="linux">Linux</option><option value="windows">Windows</option><option value="macos">macOS</option></select>
+    <select id="emu-family" aria-label="System family"><option value="">All system families (2,090)</option><option value="Nintendo">Nintendo (957)</option><option value="Classic Computers">Classic Computers (310)</option><option value="Tools & Compatibility">Tools &amp; Compatibility (198)</option><option value="PlayStation">PlayStation (166)</option><option value="Multi-System & Frontends">Multi-System &amp; Frontends (136)</option><option value="Sega">Sega (114)</option><option value="Atari">Atari (72)</option><option value="Arcade & Neo Geo">Arcade &amp; Neo Geo (50)</option><option value="Mobile & Handheld">Mobile &amp; Handheld (48)</option><option value="Xbox">Xbox (39)</option></select>
+    <select id="emu-host" aria-label="Emulator device"><option value="">All devices &amp; builds</option><option value="windows">Windows (321)</option><option value="linux">Linux (276)</option><option value="macos">macOS (199)</option><option value="web">Web / Browser (135)</option><option value="android">Android (133)</option><option value="ios">iOS (44)</option><option value="source">Source / Build from Repo (979)</option><option value="external">External / Classic Sites (490)</option></select>
     <input id="emu-search" type="search" placeholder="Search name, system, license or source" aria-label="Search emulators">
     <button class="btn" id="emu-find">Search</button></div>
     <p><a href="https://emulation.gametechwiki.com/index.php/Main_Page" target="_blank" rel="noopener">Emulation General Wiki</a>
@@ -7708,6 +7974,7 @@ RENDER.emulators=async()=>{
     <button class="btn ghost" id="emu-next">Next</button><button class="btn ghost" id="core-config">Prepare RetroArch folders</button></div>
     <pre id="core-config-result" role="status"></pre></div>
     <div id="emu-cards" class="pgrid"></div>
+    </div>
     <div class="card"><h3>Inspect a file with your security lab</h3>
       <p class="help">Enter a file path visible to ROMarr and MWM. Arkana copies the selected
       file to your configured analysis lab. Follow its job in MWM.</p>
@@ -7719,7 +7986,7 @@ RENDER.emulators=async()=>{
     const serial=++request;
     $('#emu-count').textContent='Loading catalog…';
     try{
-      const d=await j('/api/v1/emulators'+(mode==='cores'?'/cores':mode==='resources'?'/resources':'')+'?q='+encodeURIComponent(query)+'&host_platform='+encodeURIComponent(hostPlatform)+'&offset='+offset);
+      const d=await j('/api/v1/emulators'+(mode==='cores'?'/cores':mode==='resources'?'/resources':'')+'?q='+encodeURIComponent(query)+'&host_platform='+encodeURIComponent(hostPlatform)+'&system_family='+encodeURIComponent(systemFamily)+'&offset='+offset);
       if(!current()||serial!==request)return;
       if(d.error)throw new Error(d.error);
       $('#emu-count').textContent=d.total+' matches · '+d.available+' catalog entries · showing '+(d.total?offset+1:0)+'–'+Math.min(offset+d.items.length,d.total)+' · snapshot '+d.verified_date;
@@ -7736,14 +8003,27 @@ RENDER.emulators=async()=>{
         <button class="btn ghost" data-ready="${esc(item.id)}">Check firmware</button>
         <a class="btn ghost" href="${esc(item.source)}" target="_blank" rel="noopener">Core details</a></div>
         <pre data-assets="${esc(item.id)}" role="status"></pre></div>`:`<div class="card">
-        <h3>${esc(item.name)}</h3><p>${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
-        <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}</p>
+        <h3>${esc(item.name)}</h3><p>${item.system_family?('<b>'+esc(item.system_family)+'</b> · '):''}${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
+        <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}${(item.host_platforms&&item.host_platforms.length)?' · '+esc(item.host_platforms.join(', ')):''}</p>
         <p class="help">${item.installed.length?'Installed '+esc(item.installed.join(', ')):'Open the setup guide or check a host release.'}</p>
-        <div class="row"><a class="btn ghost" href="${esc(item.website)}" target="_blank" rel="noopener">Source / downloads</a>
+        <div class="row"><button class="btn" data-autoinstall="${esc(item.id)}">Auto-Install</button>
+        <a class="btn ghost" href="${esc(item.website)}" target="_blank" rel="noopener">Source / downloads</a>
         <a class="btn ghost" href="${esc(item.guide)}" target="_blank" rel="noopener">Setup guide</a>
-        ${item.managed_releases?`<button class="btn" data-release="${esc(item.id)}">Check release</button><button class="btn ghost" data-forks="${esc(item.id)}">Browse forks</button>`:''}</div>
+        ${item.managed_releases?`<button class="btn ghost" data-release="${esc(item.id)}">Check release</button><button class="btn ghost" data-forks="${esc(item.id)}">Browse forks</button>`:''}</div>
         ${item.flatpak?'<p><a href="'+esc(item.flatpak)+'" target="_blank" rel="noopener">Flatpak for Linux / SteamOS</a></p>':''}
         <div data-assets="${esc(item.id)}" role="status"></div><div data-fork-list="${esc(item.id)}"></div></div>`).join('');
+      document.querySelectorAll('[data-autoinstall]').forEach(button=>button.onclick=async()=>{
+        button.disabled=true;
+        const id=button.dataset.autoinstall, output=document.querySelector('[data-assets="'+id+'"]');
+        output.textContent='Auto-installing '+id+' for this host…';
+        try{
+          const res=await j('/api/v1/emulators/auto-install',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+          if(!current()||serial!==request)return;
+          if(res.error)throw new Error(res.error);
+          output.textContent=res.ok?('Installed via '+(res.method||'portable')+(res.binary?' → '+res.binary:res.path?' → '+res.path:'')):(res.note||'Manual download needed.');
+        }catch(error){if(current()&&serial===request)output.textContent=error.message;}
+        finally{if(current())button.disabled=false;}
+      });
       document.querySelectorAll('[data-release]').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         const id=button.dataset.release, output=document.querySelector('[data-assets="'+id+'"]');
@@ -7804,8 +8084,9 @@ RENDER.emulators=async()=>{
   const search=()=>{query=$('#emu-search').value;offset=0;load();};
   $('#emu-find').onclick=search;
   $('#emu-search').onkeydown=e=>{if(e.key==='Enter')search();};
-  $('#emu-mode').onchange=()=>{mode=$('#emu-mode').value;$('#emu-host').disabled=mode!=='projects';search();};
+  $('#emu-mode').onchange=()=>{mode=$('#emu-mode').value;$('#emu-host').disabled=mode!=='projects';if($('#emu-family'))$('#emu-family').disabled=mode!=='projects';search();};
   $('#emu-host').onchange=()=>{hostPlatform=$('#emu-host').value;search();};
+  if($('#emu-family'))$('#emu-family').onchange=()=>{systemFamily=$('#emu-family').value;search();};
   $('#emu-prev').onclick=()=>{offset=Math.max(0,offset-60);load();};
   $('#emu-next').onclick=()=>{offset+=60;load();};
   $('#core-config').onclick=async()=>{
@@ -7843,7 +8124,180 @@ RENDER.emulators=async()=>{
     }catch(error){if(current()&&inspectVersion===inspection)output.textContent=error.message;}
     finally{if(current())button.disabled=false;}
   });
-  await load();
+  let cachedSystems=[];
+  const renderSystemCards=()=>{
+    const sysBox=$('#sys-readiness-list'), out=$('#sys-sf-status');
+    if(!sysBox)return;
+    const f=(($('#sys-filter')&&$('#sys-filter').value)||'').trim().toLowerCase();
+    const list=cachedSystems.filter(s=>!f||(s.system_name+' '+s.platform+' '+(s.selected_emulator||'')).toLowerCase().includes(f));
+    sysBox.innerHTML=list.map(s=>{
+      const opts=(s.available_emulators||[]).map(e=>`<option value="${esc(e.id)}"${e.id===s.selected_emulator?' selected':''}>${esc(e.label)}</option>`).join('');
+      const biosNote=(s.bios&&s.bios.missing&&s.bios.missing.length)?(' · Missing BIOS: '+s.bios.missing.join(', ')):'';
+      return `<div class="card"><strong>${esc(s.system_name)}</strong>
+        <p class="help">${esc(s.status)}${esc(biosNote)}</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <select data-emu-pick="${esc(s.platform)}" aria-label="Emulator for ${esc(s.system_name)}">${opts}</select>
+          <button class="btn" data-setup-sys="${esc(s.platform)}">Setup &amp; Configure</button>
+        </div></div>`;
+    }).join('');
+    sysBox.querySelectorAll('[data-setup-sys]').forEach(btn=>btn.onclick=async()=>{
+      btn.disabled=true;
+      const plat=btn.dataset.setupSys;
+      const pick=sysBox.querySelector('[data-emu-pick="'+plat+'"]');
+      const emu=pick?pick.value:'';
+      out.textContent='Installing & configuring '+plat+(emu?' ('+emu+')':'')+'…';
+      try{
+        const res=await j('/api/v1/systems/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({platform:plat,emulator:emu,quality:$('#sys-quality').value})});
+        if(current()){out.textContent=JSON.stringify(res,null,2);await loadSystemsAndStorefronts();}
+      }catch(e){if(current())out.textContent='Setup error: '+e.message;}
+      finally{if(current())btn.disabled=false;}
+    });
+  };
+  const loadSystemsAndStorefronts=async()=>{
+    const sysBox=$('#sys-readiness-list'), sfBox=$('#sf-list'), out=$('#sys-sf-status');
+    if(!sysBox||!sfBox)return;
+    try{
+      const [sysData,sfData]=await Promise.all([j('/api/v1/systems/readiness'),j('/api/v1/storefronts')]);
+      if(!current())return;
+      cachedSystems=sysData.systems||[];
+      if(sysData.directories){
+        if($('#dir-bios'))$('#dir-bios').value=sysData.directories.bios_dir||'';
+        if($('#dir-saves'))$('#dir-saves').value=sysData.directories.saves_dir||'';
+        if($('#dir-emus'))$('#dir-emus').value=sysData.directories.emulators_dir||'';
+      }
+      renderSystemCards();
+      sfBox.innerHTML=(sfData.storefronts||[]).map(s=>`<div class="card"><strong>${esc(s.name)}</strong>
+        <p class="help">${s.authenticated?('Connected'+(s.account?' ('+esc(s.account)+')':'')):'Not connected'} · ${s.local_installed_count||0} local</p>
+        <div class="row"><button class="btn ghost" data-sf-auth="${esc(s.store)}">Connect</button>
+        <button class="btn ghost" data-sf-games="${esc(s.store)}">Games</button></div></div>`).join('');
+      sfBox.querySelectorAll('[data-sf-auth]').forEach(btn=>btn.onclick=async()=>{
+        const store=btn.dataset.sfAuth, box=$('#sf-auth-box');
+        try{
+          const info=await j('/api/v1/storefronts/auth-url?store='+encodeURIComponent(store));
+          if(!current())return;
+          if(box){
+            const isSteam=store==='steam';
+            box.innerHTML=`<div class="card"><strong>Connect ${esc(store.toUpperCase())}</strong>
+              <p class="help">${esc(info.instructions||'')}</p>
+              <div class="row" style="flex-wrap:wrap;gap:6px;">
+                ${info.url?`<a class="btn ghost" href="${esc(info.url)}" target="_blank" rel="noopener">Open Login Page ↗</a>`:''}
+                ${isSteam?'<input id="sf-steam-id" placeholder="17-digit SteamID64"><input id="sf-api-key" placeholder="Steam Web API Key">'
+                  :'<input id="sf-code-in" placeholder="Paste authorizationCode or redirect URL" style="min-width:280px;">'}
+                <button class="btn" id="sf-auth-submit">Save &amp; Connect</button>
+              </div></div>`;
+            $('#sf-auth-submit').onclick=async()=>{
+              out.textContent='Connecting '+store+'…';
+              const payload=isSteam?{store,steam_id:$('#sf-steam-id').value,api_key:$('#sf-api-key').value}
+                :{store,code:$('#sf-code-in').value,url:$('#sf-code-in').value};
+              try{
+                const res=await j('/api/v1/storefronts/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+                if(current()){out.textContent=JSON.stringify(res,null,2);box.innerHTML='';await loadSystemsAndStorefronts();}
+              }catch(err){if(current())out.textContent='Auth error: '+err.message;}
+            };
+          }
+        }catch(e){if(current())out.textContent=e.message;}
+      });
+      sfBox.querySelectorAll('[data-sf-games]').forEach(btn=>btn.onclick=async()=>{
+        const gBox=$('#sf-games-list');
+        if(gBox)gBox.innerHTML='<p class="help">Loading '+esc(btn.dataset.sfGames)+' library…</p>';
+        try{
+          const g=await j('/api/v1/storefronts/games?store='+encodeURIComponent(btn.dataset.sfGames));
+          if(!current())return;
+          const rows=g.games||[];
+          out.textContent=btn.dataset.sfGames.toUpperCase()+': '+rows.length+' games ('+(g.installed||0)+' installed)';
+          if(gBox){
+            gBox.innerHTML=rows.slice(0,24).map(item=>`<div class="card"><strong>${esc(item.title)}</strong>
+              <p class="help">${esc(item.store)} · ${item.installed?'Installed':'Cloud library'}</p>
+              <div class="row">
+                <button class="btn" data-sf-play="${esc(item.store)}" data-app-id="${esc(item.app_id)}">Play</button>
+                <button class="btn ghost" data-sf-inst="${esc(item.store)}" data-app-id="${esc(item.app_id)}">Install</button>
+              </div></div>`).join('')||'<p class="help">No games found yet.</p>';
+            gBox.querySelectorAll('[data-sf-play]').forEach(pb=>pb.onclick=async()=>{
+              out.textContent='Launching '+pb.dataset.appId+'…';
+              try{
+                const r=await j('/api/v1/storefronts/launch',{method:'POST',headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({store:pb.dataset.sfPlay,app_id:pb.dataset.appId})});
+                if(current())out.textContent=JSON.stringify(r,null,2);
+              }catch(e){if(current())out.textContent='Launch error: '+e.message;}
+            });
+            gBox.querySelectorAll('[data-sf-inst]').forEach(ib=>ib.onclick=async()=>{
+              out.textContent='Installing '+ib.dataset.appId+'…';
+              try{
+                const r=await j('/api/v1/storefronts/install',{method:'POST',headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({store:ib.dataset.sfInst,app_id:ib.dataset.appId})});
+                if(current())out.textContent=JSON.stringify(r,null,2);
+              }catch(e){if(current())out.textContent='Install error: '+e.message;}
+            });
+          }
+        }catch(e){if(current())out.textContent=e.message;}
+      });
+    }catch(e){if(current()&&out)out.textContent='Could not load systems/storefronts: '+e.message;}
+  };
+  if($('#sys-filter'))$('#sys-filter').oninput=renderSystemCards;
+  if($('#sys-refresh'))$('#sys-refresh').onclick=loadSystemsAndStorefronts;
+  if($('#dir-save'))$('#dir-save').onclick=async()=>{
+    const out=$('#sys-sf-status');
+    try{
+      const r=await j('/api/v1/systems/directories',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({bios_dir:$('#dir-bios').value,saves_dir:$('#dir-saves').value,emulators_dir:$('#dir-emus').value})});
+      if(current()){out.textContent='Saved folders.\n'+JSON.stringify(r.directories,null,2);await loadSystemsAndStorefronts();}
+    }catch(e){if(current())out.textContent=e.message;}
+  };
+  if($('#dir-autofind'))$('#dir-autofind').onclick=async()=>{
+    const out=$('#sys-sf-status');out.textContent='Scanning folders for emulators and BIOS files…';
+    try{
+      const r=await j('/api/v1/systems/autofind',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+      if(current()){out.textContent=JSON.stringify(r,null,2);await loadSystemsAndStorefronts();}
+    }catch(e){if(current())out.textContent=e.message;}
+  };
+  const loadWineStatus=async()=>{
+    const out=$('#wine-status-out');if(!out)return;
+    try{const r=await j('/api/v1/backends/wine/status');if(current())out.textContent=JSON.stringify(r,null,2);}
+    catch(e){if(current())out.textContent=e.message;}
+  };
+  if($('#wine-refresh-btn'))$('#wine-refresh-btn').onclick=loadWineStatus;
+  if($('#wine-create-btn'))$('#wine-create-btn').onclick=async()=>{
+    const out=$('#wine-status-out');out.textContent='Provisioning Wine/Proton prefix…';
+    try{
+      const r=await j('/api/v1/backends/wine/prefix',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:$('#wine-prefix-name').value,recipe:$('#wine-recipe').value})});
+      if(current())out.textContent=JSON.stringify(r,null,2);
+    }catch(e){if(current())out.textContent='Wine prefix error: '+e.message;}
+  };
+  if($('#pve-list-btn'))$('#pve-list-btn').onclick=async()=>{
+    const out=$('#pve-status-out'), listBox=$('#pve-vm-list');
+    const creds=()=>({host:$('#pve-host').value,node:$('#pve-node').value,token_id:$('#pve-token-id').value,token_secret:$('#pve-token-secret').value});
+    out.textContent='Querying Proxmox VE VMs…';
+    try{
+      const r=await j('/api/v1/backends/proxmox/vm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...creds(),action:'list'})});
+      if(!current())return;
+      out.textContent='Found '+(r.vms||[]).length+' VMs on '+$('#pve-node').value;
+      if(listBox){
+        listBox.innerHTML=(r.vms||[]).map(v=>`<div class="card"><strong>${esc(v.name)} (VM ${esc(v.vmid)})</strong>
+          <p class="help">${esc(v.status)}${v.template?' · template':''} · ${esc(v.cpus||0)} vCPU</p>
+          <div class="row">
+            <button class="btn" data-pve-op="start" data-vmid="${esc(v.vmid)}">Start VM</button>
+            <button class="btn ghost" data-pve-op="stop" data-vmid="${esc(v.vmid)}">Shutdown</button>
+          </div></div>`).join('')||'<p class="help">No QEMU VMs found on this node.</p>';
+        listBox.querySelectorAll('[data-pve-op]').forEach(b=>b.onclick=async()=>{
+          out.textContent='Sending '+b.dataset.pveOp+' to VM '+b.dataset.vmid+'…';
+          try{
+            const res=await j('/api/v1/backends/proxmox/vm',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({...creds(),action:b.dataset.pveOp,vmid:Number(b.dataset.vmid)})});
+            if(current())out.textContent=JSON.stringify(res,null,2);
+          }catch(err){if(current())out.textContent=err.message;}
+        });
+      }
+    }catch(e){if(current())out.textContent='Proxmox error: '+e.message;}
+  };
+  document.querySelectorAll('[data-emu-tab]').forEach(btn=>btn.onclick=()=>{
+    const tab=btn.dataset.emuTab;
+    document.querySelectorAll('[data-emu-tab]').forEach(b=>b.className=b===btn?'btn':'btn ghost');
+    ['hub','systems','storefronts','runners'].forEach(k=>{const p=$('#emu-panel-'+k);if(p)p.style.display=k===tab?'':'none';});
+    if(tab==='runners')loadWineStatus();
+  });
+  await Promise.all([load(),loadSystemsAndStorefronts()]);
 };
 
 // --- Metadata --------------------------------------------------------------
@@ -9124,11 +9578,20 @@ RENDER.manualimport=async()=>{
   $('#miscan').onclick=async()=>{
     const out=$('#mires');
     out.innerHTML='<div class="empty">Scanning…</div>';
-    const d=await j('/api/v1/manualimport?path='
-      +encodeURIComponent($('#mipath').value)).catch(()=>({error:'scan failed'}));
+    let d;
+    try{
+      const r=await fetch('/api/v1/manualimport?path='+encodeURIComponent($('#mipath').value));
+      const text=await r.text();
+      try{ d=JSON.parse(text); }catch(_){ d={error:'Scan failed (HTTP '+r.status+'): '+(text.slice(0,200)||r.statusText||'empty response')}; }
+      if(!r.ok && !d.error) d.error='Scan failed (HTTP '+r.status+' '+r.statusText+')';
+    }catch(err){
+      d={error:'Scan request failed: '+(err&&err.message?err.message:String(err))};
+    }
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
     const c=d.candidates||[];
-    out.innerHTML='<p class="help">'+c.length+' importable, '+(d.skipped||0)+' skipped.</p>'
+    const warns=Array.isArray(d.warnings)&&d.warnings.length
+      ? '<div class="panel-note panel-warn">'+d.warnings.map(w=>esc(w)).join('<br>')+'</div>' : '';
+    out.innerHTML=warns+'<p class="help">'+c.length+' importable, '+(d.skipped||0)+' skipped.</p>'
       +(c.length
         ?'<div class="row" style="margin-bottom:10px">'
          +'<button class="btn ghost" id="miall">Import everything verified</button></div>'
@@ -9453,163 +9916,988 @@ RENDER.tasks=async()=>{
 let LOG_TIMER=null;
 RENDER.update=async()=>{
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
-  const d=await j('/api/v1/update').catch(()=>null);
-  if((typeof activePage==='string'&&activePage!=='update')
-      ||(viewVersion!==null&&pageVersion!==viewVersion))return;
-  if(!d){$('#page').innerHTML='<div class="panel-note panel-warn">Could not read update status.</div>';return;}
-  const inst=d.install||{}, st=d.settings||{}, verdict=updateVerdict(d.check_status);
-  const check=d.check_status||{}, nightly=check.channel==='nightly';
-  const validSha=sha=>typeof sha==='string'&&/^[0-9a-f]{40}$/i.test(sha);
-  const runningLabel=nightly&&validSha(check.running_revision)
-    ?'Nightly · '+check.running_revision.slice(0,8):(d.running_version||'unknown');
-  const candidate=nightly
-    ?(validSha(check.latest_revision)?check.latest_revision:'')
-    :d.latest_version;
-  const latestLabel=(nightly&&candidate?candidate.slice(0,8):candidate)||'—';
-  const applyTarget=verdict.state==='available'&&!check.in_progress&&!d.preview
-    &&typeof check.channel==='string'&&check.channel&&typeof candidate==='string'&&candidate
-    ?{channel:check.channel,candidate}:null;
-  const latestTitle=nightly?'Latest Nightly revision'
-    :(verdict.state==='available'||verdict.state==='current'?'Latest on GitHub':'Last known release');
-  const kindLabel={git:'git checkout (self-update possible)',
-    docker:'container image (updates come from the host)',
-    none:'unknown install shape'}[inst.kind]||inst.kind;
-  const badge=(on)=>on
-    ?'<span class="pill" style="background:var(--ok);color:#08210d">ON</span>'
-    :'<span class="pill">off</span>';
-  const plugins=Object.entries(d.plugins||{});
-  $('#page').innerHTML=
-    '<div class="card"><h3>This install</h3>'
-    +'<div class="st">'
-    +'<div><b>'+esc(runningLabel)+'</b><span>Running</span></div>'
-    +'<div><b>'+esc(latestLabel)+'</b><span>'+esc(latestTitle)+'</span></div>'
-    +'<div><b>'+(verdict.state==='available'?'<span style="color:var(--warn)">yes</span>':esc(verdict.label))+'</b><span>Update available</span></div>'
-    +'</div>'
-    +'<p class="help">Install shape: <b>'+esc(kindLabel)+'</b>'
-    +(inst.branch?' — branch <code>'+esc(inst.branch)+'</code> at <code>'+esc(inst.commit||'')+'</code>':'')+'</p>'
-    +buildIdentityLine(d.build)
-    +'<p class="help">Update check: '+esc(verdict.note)+'</p>'
-    +'</div>'
-    +'<div class="card"><h3>Automatic updates</h3>'
-    +'<p class="help">Settings live under Settings → General; this page shows and acts. '
-    +'Check now only checks for updates. Automatic application depends on this installation\'s verified capability; '
-    +'a Docker image must be updated through its host deployment.</p>'
-    +'<table><tbody>'
-    +'<tr><td>Daily update check</td><td>'+badge(st.update_check)+'</td></tr>'
-    +'<tr><td>Auto-apply ROMarr updates</td><td>'+badge(st.auto_update)
-    +' <span class="help">'+esc(autoApplyDetail(st,inst))+'</span></td></tr>'
-    +'<tr><td>Channel</td><td>'+esc(st.update_channel||'stable')+'</td></tr>'
-    +'<tr><td>Auto-update ROM Hub plugins</td><td>'+badge(st.auto_update_plugins)+'</td></tr>'
-    +'</tbody></table>'
-    +'<div class="row" style="gap:8px;margin-top:10px">'
-    +'<button class="btn ghost" id="up-check">Check now</button>'
-    +(inst.can_apply&&applyTarget?'<button class="btn" id="up-apply">Update now</button>':'')
-    +(plugins.length?'<button class="btn ghost" id="up-plugins">Update plugins now</button>':'')
-    +'</div>'
-    +'<div id="up-msg" style="margin-top:10px"></div>'
-    +'</div>'
-    +'<details class="adv"><summary>Advanced: Release channels &amp; pull request previews</summary>'
-    +'<div class="card"><h3>Choose a release channel</h3><p class="help">Stable is the regular release. RC is the last testing stage before release; Beta is for wider testing; Alpha is the earliest preview. Each also includes more stable releases. Nightly follows main. Alpha, Beta, RC and PR previews require a deliberate update.</p>'
-    +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">Channel</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(st.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save">Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div></div>'
-    +'<div class="card"><h3>Try a pull request</h3><p class="help">This runs a contributor’s code on your own installation. Review the author, diff and checks first. A clean source install can apply a passing PR that fast-forwards its current build; divergent branches need a separate preview build. Docker and bundled apps use separately built packages.</p>'
-    +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div>'
-    +(d.preview?'<div class="panel-note"><b>Active preview: PR #'+esc(String(d.preview.number))+'</b> · '+esc(d.preview.head.slice(0,12))+'<p>Automatic updates are disabled. Your private configuration backup is retained separately; restoring code does not erase current settings.</p><button class="btn ghost" id="up-pr-restore">Restore previous code</button></div>':'')+'</div></details>'
-    +((d.docker_guidance||[]).length
-      ?'<div class="card"><h3>How to update this container</h3><p class="help">'
-       +'ROMarr runs from an image. Verify the original host deployment before changing it:</p><pre style="font:12px/1.6 ui-monospace,Menlo,monospace;color:var(--dim)">'
-       +esc(d.docker_guidance.join('\n'))+'</pre></div>'
-      :'')
-    +(plugins.length
-      ?'<div class="card"><h3>ROM Hub plugins</h3><table><thead><tr>'
-       +'<th>Plugin</th><th>Source</th><th>Ref</th><th>Commit</th></tr></thead><tbody>'
-       +plugins.map(([slug,info])=>'<tr><td>'+esc(slug)+'</td>'
-         +'<td style="color:var(--dim);font-size:12px">'+esc(info.source||'—')+'</td>'
-         +'<td>'+esc(info.ref||'latest')+'</td>'
-         +'<td><code>'+esc((info.commit||'').slice(0,8))+'</code></td></tr>').join('')
-       +'</tbody></table></div>'
-      :'')
-    +((d.update_log||'')
+  const updateRequest=async(url,options,timeout=60000)=>{
+    const controller=new AbortController();
+    const deadline=timeout===null?null:globalThis.setTimeout(()=>controller.abort(),timeout);
+    try{
+      const response=await fetch(url,{...options,signal:controller.signal});
+      if(!response.ok){
+        const body=await response.json().catch(()=>null);
+        const error=Error(body?.error||body?.message||'HTTP '+response.status);
+        error.responseStatus=response.status;
+        throw error;
+      }
+      return await response.json();
+    }catch(error){
+      if(controller.signal.aborted)throw Error('The update request timed out.');
+      throw error;
+    }finally{
+      if(deadline!==null)globalThis.clearTimeout(deadline);
+    }
+  };
+  const readUpdateStatus=timeout=>updateRequest('/api/v1/update',undefined,timeout).catch(()=>null);
+  const currentUpdate=()=>((typeof activePage!=='string'||activePage==='update')
+    &&(viewVersion===null||pageVersion===viewVersion));
+  if(!currentUpdate())return;
+  $('#page').innerHTML='<div class="empty" role="status">Reading update status…</div>';
+  let d=await readUpdateStatus();
+  if(!currentUpdate())return;
+  if(!d||d.error||typeof d.running_version!=='string'){
+    $('#page').innerHTML='<div class="panel-note panel-warn">Could not read update status. <button class="btn ghost" id="up-status-retry">Retry status</button></div>';
+    $('#up-status-retry').onclick=()=>{if(currentUpdate())go('update');};
+    return;
+  }
+  let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
+  let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
+  let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
+  let unverifiedPreviewRequest=null, previewRetryVerified=false, legacyCheckReady=false, verifiedWorkerLog=null;
+  const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
+  const workerStatusBlocks=data=>data.preview_request_pending===true
+    ||data.worker_reserved===true||data.worker_reserved===null;
+  const operationBlocked=(checkOnly=false)=>actionPending()||pendingWorker!==null||workerStatusBlocks(d)
+    ||d.check_status?.in_progress===true||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
+  const pluginBatchActive=data=>updatingPlugins||pluginStatusUnverified||data.plugin_update_pending===true;
+  const applyBlocked=()=>operationBlocked()||pluginBatchActive(d);
+  const pluginBlocked=()=>pluginBatchActive(d)||pluginInventoryStale
+    ||applyPending||previewPending||statusRetryRequired||pendingWorker!==null||workerStatusBlocks(d);
+  const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
+  const canRetryPreview=data=>!pluginBatchActive(data)&&previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
+    &&data.preview_request_guard===unverifiedPreviewRequest.guard
+    &&data.preview_request_pending===false&&data.worker_reserved===false
+    &&data.check_status?.in_progress!==true;
+  const inst=d.install||{};
+  const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
+  const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
+  const timeLabel=value=>{
+    if(typeof value!=='string')return '';
+    const date=_parseUtc(value);
+    if(!date)return '';
+    return '<time datetime="'+date.toISOString()+'" title="'+esc(value)+'">'+esc(fmtDateTime(value))+'</time>';
+  };
+  const badge=label=>'<span class="pill'+(label==='ON'?' imported':'')+'">'+esc(label)+'</span>';
+  const boolLabel=value=>value===true?'ON':value===false?'OFF':'Unknown';
+  const cell=(status,detail,links='')=>'<td>'+status+'</td><td>'+esc(detail)+links+'</td></tr>';
+  const releasesLink='<a href="https://github.com/BlizzHacker/romarr/releases" target="_blank" rel="noopener noreferrer">ROMarr Releases</a>';
+  const upgradeGuide='<a href="https://github.com/BlizzHacker/romarr/blob/main/docs/INSTALL.md#upgrading" target="_blank" rel="noopener noreferrer">Official upgrade guide</a>';
+  const packageDetails={
+    windows:['Get the latest Windows package from',' '+releasesLink+'.'],
+    android:['Use the',' <a href="https://play.google.com/apps/internaltest/4700888732790045566" target="_blank" rel="noopener noreferrer">closed Google Play beta</a> or get the APK from '+releasesLink+'.']
+  };
+  const channelDetails={
+    stable:'Stable releases only.',
+    rc:'Release candidates and stable releases.',
+    beta:'Beta and later release stages.',
+    alpha:'Alpha and later release stages.',
+    nightly:'Checks for newer commits on the main branch.'
+  };
+  const canInstall=install=>install?.worker_tools_available??install?.can_apply;
+  const displayedTarget=data=>{
+    const receipt=data.check_status?.last_success_id;
+    if(data.check_status?.apply_check_consumed||typeof receipt!=='string'||!receipt.trim())return null;
+    const channel=data.settings?.update_channel||data.check_status?.channel||'stable';
+    const candidate=channel==='nightly'?data.check_status?.latest_revision:data.latest_version;
+    return candidate?{channel,candidate,check_id:receipt}:null;
+  };
+  const automatic=(settings,install,preview)=>{
+    if(!install.method&&(!install.kind||install.kind==='none'))return 'Unknown';
+    if(install.can_apply!==true)return 'N/A';
+    if(preview)return 'Paused';
+    if(['nightly','rc','beta','alpha'].includes(settings.update_channel))return 'N/A';
+    if(settings.auto_update_effective===true)return 'ON';
+    if(settings.auto_update===false)return 'OFF';
+    return settings.auto_update_effective===false?'Paused':'Unknown';
+  };
+  const automaticDetail=(label,settings,install,preview)=>{
+    if(label==='ON')return 'Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service.';
+    if(label==='OFF')return 'Automatic installation is off.';
+    if(install.method==='windows')return 'On Windows, install ROMarr updates manually.';
+    if(install.kind==='docker')return 'Update the container image from your Docker host.';
+    if(label==='Unknown')return 'ROMarr couldn’t verify automatic update support.';
+    if(install.method==='android')return 'Google Play handles beta updates. Update APK installs manually.';
+    if(install.method==='lxc')return 'Run the Proxmox LXC updater.';
+    if(!install.can_apply)return 'Install ROMarr updates using your original installer.';
+    if(preview)return 'Automatic installation is paused during a pull request preview.';
+    if(label==='N/A')return 'Use Update now when an update is available.';
+    if(settings.auto_update_reason==='update_check_disabled')return 'Turn on daily checks to install updates automatically.';
+    if(settings.auto_update_reason==='development_build')return 'Switch to a Stable release build to use automatic installation.';
+    return autoApplyDetail(settings,install);
+  };
+  const pluginMarkup=data=>{
+    const plugins=Object.entries(data.plugins||{});
+    if(!plugins.length)return '';
+    return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
+      +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub plugins</h3>'
+      +'<button class="btn ghost" id="up-plugins">Update plugins now</button></div>'
+      +'<p class="help">Select Update plugins now to refresh your installed plugins. If you pinned a plugin to a version, it stays on that version.</p>'
+      +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table><thead><tr>'
+      +'<th scope="col">Plugin</th><th scope="col">Source</th><th scope="col">Branch or tag</th><th scope="col">Installed commit</th></tr></thead><tbody>'
+      +plugins.map(([name,plugin])=>'<tr><td>'+esc(name)+'</td><td>'+esc(plugin.source||'—')+'</td><td>'
+        +esc(plugin.ref||'Default')+'</td><td>'+(plugin.commit?'<code>'+esc(plugin.commit.slice(0,8))+'</code>':'—')+'</td></tr>').join('')
+      +'</tbody></table></div></section>';
+  };
+  let settingsMarkup='';
+  const renderSummary=data=>{
+    const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
+    const channel=settings.update_channel||check.channel||'stable';
+    const nightly=channel==='nightly', hasPlugins=Object.keys(data.plugins||{}).length>0;
+    const stale=(check.channel&&check.channel!==channel)
+      ||['build_or_channel_changed','nightly_build_changed'].includes(check.reason);
+    const positive=['available','current'].includes(check.state);
+    const nightlyMatch=validSha(check.running_revision)&&validSha(check.latest_revision)
+      &&(check.running_revision===check.latest_revision)===(check.state==='current');
+    const verdict=updateVerdict({...check,channel,
+      state:stale||(positive&&(freshCheckRequired||(nightly&&!nightlyMatch)))?'unknown':check.state});
+    const state=check.in_progress?'checking':verdict.state;
+    const labels={available:'Update available',current:'Up to date',error:'Update check failed',
+      unknown:'Update status unverified',never_checked:'Update check pending',checking:'Checking for updates'};
+    const build=data.build||{};
+    const known=hasUpdateBuildIdentity(build);
+    const buildType=!known?'Unknown':build.type==='release'?'Release'
+      :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
+    const nightlyRevision=buildType==='Nightly'?build.source_revision
+      :!known&&!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
+    const running=nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8):(data.running_version||'Unknown');
+    const verified=['available','current'].includes(verdict.state);
+    const comparable=verified||check.last_success_channel===channel;
+    const release=verified?data.latest_version:check.last_success_version;
+    const latest=nightly?(verified&&validSha(check.latest_revision)?check.latest_revision.slice(0,8):'—')
+      :(!stale&&comparable&&release?release:'—');
+    const marker=$('#page').dataset?.romarrUpdateMethod;
+    const packaged=install.kind==='none'||(install.kind==='git'&&marker==='lxc')?marker:'';
+    const method=install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
+    const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
+      android:'Android',lxc:'Proxmox LXC'}[method]||'Unknown installation';
+    const note=data.worker_reserved?'An updater is running or needs recovery. See the self-update log.'
+      :data.worker_reserved===null?'ROMarr could not verify the updater status.'
+      :check.in_progress?'Comparing the installed build with the selected channel.'
+      :stale?'The installed build or update channel changed. A fresh check is needed.'
+      :state==='never_checked'?'ROMarr hasn’t checked for updates yet.'
+      :state==='available'&&channel!=='stable'&&!nightly?'A newer release is available on this channel.'
+      :state==='current'&&nightly?'Your installed commit matches the last verified commit on main.'
+      :verdict.note;
+    const info=(title,value)=>'<div><span>'+esc(title)+'</span><strong>'+value+'</strong></div>';
+    const lastSuccess=!stale&&comparable&&timeLabel(check.last_success_at);
+    const canApply=canInstall(install);
+    const detected={...install,can_apply:canApply,method:method==='none'?'':method};
+    const auto=automatic({...settings,update_channel:channel},detected,data.preview);
+    const autoDetail=automaticDetail(auto,settings,detected,data.preview);
+    const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
+    const packageDetail=packageDetails[method];
+    const methodDetail=packageDetail?.[0]||(method==='lxc'?'Run the Proxmox LXC updater.'
+      :canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
+      :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
+      :method==='docker'?'Update the container image from your Docker host.'
+      :install.detail)||'ROMarr couldn’t identify the update method.';
+    const methodLinks=packageDetail?.[1]||((method==='lxc'||kind==='Unknown installation')?' '+upgradeGuide:'');
+    const mobileMethod=packageDetail||methodLinks||method==='git'
+      ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
+    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
+    const focusedAction=typeof document==='undefined'?null:
+      ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
+        const action=$(selector);
+        return action&&action===document.activeElement;
+      });
+    $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>'
+      +(canApply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
+        ?'<button class="btn" id="up-apply"'+(applyBlocked()?' disabled':'')+'>Update now</button>':'')
+      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress||checkRecovery)&&!actionPending()
+        ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
+      +(canRetryPreview(data)&&!actionPending()
+        ?'<button class="btn ghost" id="up-preview-retry"'+(canInstall(data.install)?'':' disabled')+'>Retry preview action</button>'
+          +'<button class="btn ghost" id="up-preview-dismiss">Dismiss preview retry</button>':'');
+    const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
+      .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+    if(focusTarget)focusTarget.focus({preventScroll:true});
+    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
+      +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
+      +info('Build type',esc(buildType))
+      +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
+      +'</div><p class="help update-install">'+esc(kind)+(known?' · <code>'+esc(build.source_ref)+'</code>':'')+'</p>'
+      +(lastSuccess?'<p class="help update-install">Last successful check · '+lastSuccess+'</p>':'');
+    const installationMarkup='<section class="card update-installation-card"><h3>About this installation</h3>'
+      +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
+      +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
+      +'<th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
+      +'<tr><th scope="row">Update method'+mobileMethod+'</th>'
+      +cell(canApply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,methodLinks)
+      +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
+        :settings.update_check===false?'Use Check now to check manually.':'Schedule could not be verified.')
+      +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
+      +'<tr><th scope="row">Channel</th>'+cell(esc(channels.find(([value])=>value===channel)?.[1]||channel),channelDetails[channel]||'Channel could not be verified.')
+      +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins?boolLabel(settings.auto_update_plugins):'N/A'),hasPlugins
+        ?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
+        :settings.auto_update_plugins===false?'Use Update plugins now to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins are installed.')
+      +'</tbody></table></section>';
+    if(installationMarkup!==settingsMarkup){
+      $('#up-settings-card').innerHTML=installationMarkup;
+      settingsMarkup=installationMarkup;
+    }
+    $('#up-update-log').innerHTML=data.update_log
       ?'<div class="card"><h3>Last self-update log</h3>'
        +'<pre style="font:12px/1.6 ui-monospace,Menlo,monospace;color:var(--dim);white-space:pre-wrap;max-height:40vh;overflow:auto">'
-       +esc(d.update_log)+'</pre></div>'
-      :'');
-  const msg=$('#up-msg');
-  const say=(t,bad)=>{msg.innerHTML='<div class="panel-note '+(bad?'panel-warn':'')+'">'+esc(t)+'</div>';};
-  const run=(name,fn)=>async e=>{
-    e.target.disabled=true; e.target.textContent='Running…';
-    say('Working…');
+       +esc(data.update_log)+'</pre></div>'
+      :'';
+  };
+  const shell='<section class="card update-overview" aria-labelledby="update-heading"><div class="update-head">'
+    +'<div id="up-update-heading"></div><div class="update-check-controls">'
+    +'<div id="up-update-actions" class="row"></div><div id="up-msg" role="status" aria-live="polite"></div>'
+    +'<div id="up-poll-msg" role="status" aria-live="polite"></div>'
+    +'</div></div><p class="help update-install">Check now only checks for updates.</p>'
+    +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
+  $('#page').innerHTML=shell
+    +'<details class="card adv update-advanced"><summary>Advanced: Release channels &amp; PR previews</summary>'
+    +'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the best choice for most people. Pick RC for a release that’s almost ready, Beta to try changes early, or Alpha for the earliest previews. Nightly follows the latest code on main. Prerelease channels also include stable releases. You install prerelease and Nightly updates manually.</p>'
+    +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">Channel</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save">Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div><div id="up-release-message" role="status" aria-live="polite"></div></div>'
+    +'<div class="update-advanced-section"><h3>Try a pull request</h3><p class="help">Try a change before it’s released. Review the changes and test results before running it. ROMarr can apply some pull requests directly to a Git checkout. For Docker, packaged apps, or a checkout ROMarr can’t update, use a separate preview build.</p>'
+    +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div><div id="up-pr-inspection-message" role="status" aria-live="polite"></div>'
+    +'<div id="up-active-preview"></div><div id="up-advanced-message" role="status" aria-live="polite"></div></div></details>'
+    +((inst.method||inst.kind)==='docker'
+      ?'<section class="card update-container-guide"><h3>How to update this container</h3>'
+       +'<p class="help">Update the ROMarr image on the Docker host using the tool that deployed it.</p>'
+       +'<ol><li>Find the existing deployment and record its image digest, mounts, environment, ports and restart policy. Back up its configuration.</li>'
+       +'<li>Verify the replacement image. If Compose pins a version tag or digest, replace that pin with the verified image reference first. Then pull and recreate the service from the existing project. For other setups, use your original deployment tool.</li>'
+       +'<li>Check that ROMarr is healthy and running the intended build. Keep the previous image and configuration for rollback.</li></ol>'
+       +upgradeGuide
+       +((d.docker_guidance||[]).length?'<ul>'+d.docker_guidance.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>':'')
+       +'</section>'
+      :'')
+    +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
+    +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
+    +'<div id="up-update-log"></div>';
+  const say=(text,bad=false,selector='#up-msg')=>{
+    if(!currentUpdate())return;
+    const message=$(selector);
+    if(message)message.innerHTML='<p class="'+(bad?'update-action-error':'')+'">'+esc(text)+'</p>';
+  };
+  const cmd=(name,target,timeout,requestId)=>updateRequest('/api/v1/command',
+    {method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify(requestId?{name,request_id:requestId}:target?{name,target}:{name})},timeout);
+  const newRequestId=()=>Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    byte=>byte.toString(16).padStart(2,'0')).join('');
+  const workerStatusUnverified=()=>workerStatusBlocks(d)&&(verifiedWorkerLog===null||d.update_log!==verifiedWorkerLog);
+  const startWorker=(result,selector)=>{
+    // A status request started before acknowledgement cannot describe this worker.
+    request++;
+    pendingWorker={id:result.run_id,selector};
+    verifiedWorkerLog=null;
+    say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
+  };
+  const observeWorker=()=>{
+    if(!pendingWorker)return;
+    const {id,selector}=pendingWorker;
+    const lines=String(d.update_log||'').trimEnd().split('\n');
+    const start=lines.filter(line=>line.startsWith('START: ')).pop()||'';
+    const terminal=lines.at(-1)||'';
+    const succeeded=terminal==='STATUS: APPLIED; two health passes succeeded';
+    const recovery=/^(ERROR:.*RECOVERY REQUIRED|STATUS: CODE ROLLED BACK.*RECOVERY REQUIRED|STATUS: ROLLBACK BLOCKED)/.test(terminal);
+    if(typeof id==='string'&&start.startsWith('START: '+id+';')&&(succeeded||recovery)){
+      pendingWorker=null;
+      verifiedWorkerLog=d.update_log;
+      say(terminal,recovery,selector);
+    }else if(d.worker_reserved===false){
+      pendingWorker=null;
+      say('The updater stopped. Check the running build and self-update log to verify the result.',false,selector);
+    }
+  };
+  let request=0, pollGeneration=0, polling=false, pollRequestInFlight=false;
+  let updatingPlugins=false, pluginRefreshPending=false;
+  let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0, pluginPollWarning=false;
+  const successId=data=>data.check_status?.last_success_id||'';
+  const requireFreshCheck=(requestId='')=>{
+    freshCheckAfter=successId(d);
+    freshCheckRequest=requestId;
+    if(checkRecovery?.id!==requestId)checkRecovery=null;
+    freshCheckRequired=true;
+    legacyCheckReady=false;
+    request++;
+  };
+  const checkResultVerified=(result,refreshed,channel)=>refreshed&&(result.state==='unknown'
+    ?d.check_status?.state==='unknown'&&!d.check_status.in_progress&&d.check_status.channel===channel
+    :!freshCheckRequired);
+  const refresh=async(background=false,timeout)=>{
+    const generation=++request, inventoryGeneration=pluginInventoryGeneration;
+    const data=await readUpdateStatus(timeout);
+    if(!currentUpdate()||generation!==request||(background&&actionPending())
+        ||!data||data.error||typeof data.running_version!=='string')return false;
+    const savedChannel=data.settings?.update_channel||'stable';
+    if(submittedChannel===savedChannel){
+      submittedChannel=null;
+      if(channelSelect.value===savedChannel)channelEdited=false;
+    }
+    if(!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
+      channelSelect.value=savedChannel;
+      resetReleaseList();
+    }
+    d=data;
+    const check=d.check_status;
+    if(freshCheckRequired&&check?.channel===savedChannel&&check.last_success_channel===savedChannel
+        &&!check.in_progress&&['available','current'].includes(check.state)&&successId(d)&&successId(d)!==freshCheckAfter
+        &&(!freshCheckRequest||check.last_success_request_id===freshCheckRequest)){
+      if(checkRecovery?.id===freshCheckRequest){
+        say(checkRecovery.text,false,checkRecovery.selector);
+        checkRecovery=null;
+      }
+      freshCheckRequired=false;
+      freshCheckRequest='';
+    }
+    if(unverifiedPreviewRequest){
+      previewRetryVerified=true;
+      if(unverifiedPreviewRequest.id===d.last_preview_request_id){
+        unverifiedPreviewRequest=null;
+        say('ROMarr received the previous preview request. Check the running build and self-update log to verify the result.',false,'#up-advanced-message');
+      }else if(validPreviewGuard(d.preview_request_guard)&&d.preview_request_guard!==unverifiedPreviewRequest.guard
+          &&d.preview_request_pending===false&&d.worker_reserved===false){
+        if(unverifiedPreviewRequest.inspection===inspection)clearInspection();
+        unverifiedPreviewRequest=null;
+        say('The previous preview outcome could not be verified. Review the running build and active preview before starting a new action.',true,'#up-advanced-message');
+      }
+    }
+    if(inventoryGeneration===pluginInventoryGeneration&&!d.plugin_update_pending){
+      if(d.plugin_update_pending===false)pluginStatusUnverified=false;
+      pluginInventoryStale=false;
+    }
+    if(!pluginStatusUnverified&&!pluginInventoryStale&&d.plugin_update_pending!==true)pluginPollWarning=false;
+    legacyCheckReady=d.worker_reserved===undefined;
+    if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
+    observeWorker();
+    if(!pendingWorker&&!statusRetryRequired&&!workerStatusUnverified()&&!check?.in_progress){
+      $('#up-poll-msg').replaceChildren();
+    }
+    renderSummary(d);
+    bindCheck();
+    renderPreview();
+    renderPlugins(d);
+    const deferred=RENDER.update.deferredChannelCheck;
+    if(deferred?.channel===savedChannel){
+      if(!operationBlocked(true))void run($('#up-check'),'UpdateCheck',null,'#up-advanced-message',deferred);
+    }else{
+      if(deferred)delete RENDER.update.deferredChannelCheck;
+      scheduleInvalidatedCheck();
+    }
+    return true;
+  };
+  const refreshPlugins=async()=>{
+    pluginRefreshPending=actionPending();
+    if(!pluginRefreshPending)await refresh();
+  };
+  const flushPluginRefresh=()=>{
+    if(pluginRefreshPending)void refreshPlugins();
+  };
+  const verifyWorkerStatus=async timeout=>{
+    statusRetryRequired=true;
+    await refresh(false,timeout);
+  };
+  const invalidateCheck=(inProgress=false)=>{
+    if(!currentUpdate())return;
+    requireFreshCheck(freshCheckRequest);
+    d={...d,check_status:{...d.check_status,state:'error',reason:'request_failed',in_progress:inProgress,latest_revision:''}};
+    renderSummary(d);
+    bindCheck();
+  };
+  const waitingForCheck=()=>{
+    const check=d.check_status||{};
+    return pendingWorker!==null||(statusRetryRequired&&!legacyCheckReady)||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale
+      ||check.in_progress||checkRecovery!==null||!!RENDER.update.deferredChannelCheck||(d.settings?.update_check===true&&(
+      check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
+  };
+  const poll=async(force=false)=>{
+    if(polling&&(!force||pollRequestInFlight))return;
+    const generation=++pollGeneration;
+    if(force)request++;
+    const expires=Date.now()+45000;
+    polling=true;
     try{
-      const r=await fn();
-      say(r.message||(r.error?r.error:'done'), !r.ok&&!!r.error);
-      setTimeout(()=>go('update'), r.ok&&name==='ApplyUpdate'?2500:0);
-    }catch(err){say('request failed: '+err, true);}
-    e.target.disabled=false;
+      for(let attempt=0;attempt<45&&currentUpdate()&&(force||waitingForCheck());attempt++){
+        if(!force||attempt>0)await new Promise(resolve=>setTimeout(resolve,1000));
+        const remaining=expires-Date.now();
+        if(!currentUpdate()||generation!==pollGeneration||remaining<=0)return;
+        if(!actionPending()){
+          pollRequestInFlight=true;
+          try{
+            if(await refresh(true,remaining))force=false;
+          }finally{
+            pollRequestInFlight=false;
+          }
+        }
+      }
+    }finally{
+      if(generation===pollGeneration){
+        polling=false;
+        if(currentUpdate()&&pendingWorker){
+          say('The updater has not reported a result yet. Use Refresh status to check again.',false,'#up-poll-msg');
+        }else if(currentUpdate()){
+          if(statusRetryRequired||workerStatusUnverified()||d.check_status?.in_progress){
+            say('Status is still unverified. Use Refresh status to check again.',false,'#up-poll-msg');
+          }else if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true){
+            pluginPollWarning=true;
+            renderPlugins(d);
+          }
+        }
+      }
+    }
   };
-  const cmd=(name,target)=>j('/api/v1/command',{method:'POST',
-    headers:{'content-type':'application/json'},
-    body:JSON.stringify(target?{name,target}:{name})});
-  $('#up-check').onclick=run('UpdateCheck',()=>cmd('UpdateCheck'));
-  if($('#up-apply'))$('#up-apply').onclick=async e=>{
-    if(!confirm('Update ROMarr now? Downloads in flight will defer the update; otherwise ROMarr restarts itself.'))return;
-    await run('ApplyUpdate',()=>cmd('ApplyUpdate',applyTarget))(e);
+  const checkCommand=async timeout=>{
+    const id=newRequestId();
+    freshCheckRequest=id;
+    const result=await cmd('UpdateCheck',null,timeout,id);
+    if(result.busy||result.ok===false||result.error)freshCheckRequest='';
+    return result;
   };
-  if($('#up-plugins'))$('#up-plugins').onclick=run('PluginUpdate',()=>cmd('PluginUpdate'));
-  const currentUpdate=()=>activePage==='update'&&(viewVersion===null||pageVersion===viewVersion);
+  const run=async(button,name,target=null,selector='#up-msg',deferred=null)=>{
+    const manualCheck=name==='UpdateCheck';
+    if(!currentUpdate()||operationBlocked(manualCheck))return;
+    const checkChannel=d.settings?.update_channel||d.check_status?.channel||'stable';
+    if(!manualCheck){
+      applyPending=true;
+      $('#up-check').disabled=true;
+      $('#up-channel-save').disabled=true;
+    }
+    const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
+    if(manualCheck){
+      if(RENDER.update.deferredChannelCheck?.channel===checkChannel)delete RENDER.update.deferredChannelCheck;
+      manualCheckPending=true;
+      requireFreshCheck();
+      const apply=$('#up-apply');
+      if(apply)apply.disabled=true;
+    }
+    syncAdvancedActions();
+    button.disabled=true;
+    say('Working…',false,selector);
+    try{
+      const result=await (manualCheck?checkCommand():cmd(name,target));
+      if(result.busy&&deferred&&RENDER.update.channelSave===deferred&&!RENDER.update.deferredChannelCheck){
+        RENDER.update.deferredChannelCheck=deferred;
+      }
+      if(!currentUpdate())return;
+      if(name==='UpdateCheck'){
+        if(result.error&&!result.busy)throw Error(result.error);
+        const refreshed=await refresh();
+        if(!currentUpdate())return;
+        if(result.busy){
+          if(!refreshed){
+            statusRetryRequired=true;
+            invalidateCheck();
+          }
+          void poll(true);
+        }else if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
+        if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed,checkChannel)){
+          if(!refreshed&&['available','current'].includes(result.state)&&freshCheckRequest){
+            checkRecovery={id:freshCheckRequest,selector,text:'Update check complete.'};
+          }
+          say('Could not verify the update check. '+(checkRecovery?'Use Refresh status to check again.':'Try Check now again.'),true,selector);
+          return;
+        }
+      }else if(result.stale){
+        invalidateCheck();
+        say(result.error,true,selector);
+        return;
+      }else if(result.ok&&result.state==='launched'){
+        requireFreshCheck();
+        startWorker(result,selector);
+        return;
+      }else if(!result.ok){
+        if(result.check_required)requireFreshCheck();
+        await verifyWorkerStatus();
+      }
+      const completed=name==='UpdateCheck'&&result.ok!==false&&['available','current'].includes(result.state);
+      say(completed?'Update check complete.':result.error||result.message||'Done.',result.ok===false&&!result.busy,selector);
+    }catch(error){
+      if(!currentUpdate())return;
+      if(manualCheck){
+        const recoveringRequest=freshCheckRequest;
+        const refreshed=await refresh(false,5000);
+        if(!currentUpdate())return;
+        if(!refreshed){
+          statusRetryRequired=true;
+          invalidateCheck();
+        }
+        const recovered=refreshed&&recoveringRequest&&!freshCheckRequired
+          &&d.check_status?.last_success_request_id===recoveringRequest;
+        if(recovered)say('Update check complete.',false,selector);
+        else{
+          if(recoveringRequest)checkRecovery={id:recoveringRequest,selector,text:'Update check complete.'};
+          say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector);
+        }
+      }else{
+        if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
+        await verifyWorkerStatus();
+        say(error.message+(freshCheckRequired?' Check status and run Check now before trying again.':''),true,selector);
+      }
+    }
+    finally{
+      if(manualCheck){
+        manualCheckPending=false;
+        if(currentUpdate()){
+          const focused=document.activeElement;
+          renderSummary(d);
+          bindCheck();
+          const check=$('#up-check');
+          if(restoreFocus&&(focused===document.body||focused===button)){
+            const focusTarget=check.disabled?$('#up-status-retry'):check;
+            if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
+          }
+          if(d.check_status?.in_progress||checkRecovery)void poll();
+        }
+      }else{
+        applyPending=false;
+        if(currentUpdate()){
+          const focused=restoreFocus?document.activeElement:null;
+          $('#up-channel-save').disabled=false;
+          renderSummary(d);
+          bindCheck();
+          if(restoreFocus&&(focused===document.body||focused===button)){
+            const focusTarget=['#up-apply','#up-status-retry','#up-check']
+              .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+            if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
+          }
+          if(pendingWorker||statusRetryRequired||workerStatusBlocks(d))void poll();
+        }
+      }
+      if(currentUpdate())flushPluginRefresh();
+    }
+  };
+  function syncAdvancedActions(){
+    $('#up-channel-save').disabled=operationBlocked();
+    const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
+    const previewBlocked=applyBlocked()||!validPreviewGuard(d.preview_request_guard);
+    if(restore){
+      const toolsAvailable=!!canInstall(d.install);
+      restore.disabled=previewBlocked||!toolsAvailable;
+      const help=$('#up-pr-restore-help');
+      if(help)help.hidden=toolsAvailable;
+    }
+    if(preview)preview.disabled=previewBlocked||!canInstall(d.install)||!!d.preview;
+    const plugins=$('#up-plugins');
+    if(plugins)plugins.disabled=pluginBlocked();
+  }
+  function bindCheck(){
+    syncAdvancedActions();
+    $('#up-check').onclick=event=>run(event.currentTarget||event.target,'UpdateCheck');
+    const retry=$('#up-status-retry');
+    if(retry)retry.onclick=()=>{if(currentUpdate()&&!actionPending())void poll(true);};
+    const previewRetry=$('#up-preview-retry');
+    if(previewRetry)previewRetry.onclick=()=>{
+      if(!currentUpdate()||actionPending()||!canInstall(d.install)||!canRetryPreview(d))return;
+      const retry=unverifiedPreviewRequest;
+      const target=retry.path==='/apply'
+        ?'applying PR #'+retry.payload.number+' at '+retry.payload.head.slice(0,12)
+        :'restoring the previous code for PR #'+retry.previewNumber;
+      if(confirm('Retry '+target+'?'))return runPreview(previewRetry,retry);
+    };
+    const dismiss=$('#up-preview-dismiss');
+    if(dismiss)dismiss.onclick=()=>{
+      if(!currentUpdate()||actionPending()||!canRetryPreview(d))return;
+      if(unverifiedPreviewRequest.inspection===inspection)clearInspection();
+      unverifiedPreviewRequest=null;
+      previewRetryVerified=false;
+      statusRetryRequired=false;
+      advancedSay('Preview retry dismissed. No new request was sent.');
+      renderSummary(d);
+      bindCheck();
+    };
+    const target=displayedTarget(d);
+    if($('#up-apply'))$('#up-apply').onclick=async event=>{
+      if(!currentUpdate()||applyBlocked()||freshCheckRequired||!target)return;
+      const candidate=target.channel==='nightly'?target.candidate.slice(0,8):target.candidate;
+      if(!confirm('Update ROMarr to '+candidate+' ('+target.channel+')? Downloads in flight will defer the update; otherwise ROMarr restarts itself.'))return;
+      await run(event.currentTarget||event.target,'ApplyUpdate',target);
+    };
+  }
+  let pluginPanelMarkup=pluginMarkup(d);
+  function renderPlugins(data){
+    const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
+    const inventoryNote=$('#up-plugin-inventory-note');
+    inventoryNote.hidden=!pluginInventoryStale&&!pluginPollWarning;
+    inventoryNote.textContent=pluginPollWarning?'Plugin status is still unverified. Use Refresh status to check again.':pluginInventoryStale?
+      'Installed plugin revisions could not be refreshed. Use Refresh status.':'';
+    const button=$('#up-plugins');
+    if(markup!==pluginPanelMarkup){
+      const restoreFocus=button&&document.activeElement===button;
+      panel.innerHTML=pluginPanelMarkup=markup;
+      if(restoreFocus)$('#up-plugins')?.focus?.({preventScroll:true});
+    }
+    bindPlugins();
+  }
+  function bindPlugins(){
+    const button=$('#up-plugins');
+    if(!button)return;
+    button.disabled=pluginBlocked();
+    button.onclick=async()=>{
+      if(!currentUpdate()||pluginBlocked())return;
+      const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
+      updatingPlugins=true;
+      button.disabled=true;
+      renderSummary(d);
+      bindCheck();
+      say('Updating ROM Hub plugins…',false,'#up-plugin-msg');
+      try{
+        // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
+        const result=await cmd('PluginUpdate',null,300000);
+        if(!currentUpdate())return;
+        pluginInventoryStale=true;
+        pluginInventoryGeneration++;
+        await refreshPlugins();
+        if(!currentUpdate())return;
+        const names=Object.keys(result.failed||{});
+        const updated=Array.isArray(result.updated)?result.updated.length:0;
+        const failed=result.ok===false;
+        const message=failed?(result.error||result.message||'Plugin update failed.'):result.message||'Plugin update complete.';
+        say(names.length?'Updated '+updated+'. Failed: '+names.join(', ')+'.':message,
+          names.length>0||failed,'#up-plugin-msg');
+      }catch(error){
+        if(currentUpdate()){
+          pluginStatusUnverified=true;
+          pluginInventoryStale=true;
+          pluginInventoryGeneration++;
+          if(actionPending())pluginRefreshPending=true;
+          else await refresh(false,5000);
+          say(error.message+' The plugin update outcome could not be verified.',true,'#up-plugin-msg');
+        }
+      }finally{
+        updatingPlugins=false;
+        if(currentUpdate()){
+          const focused=restoreFocus?document.activeElement:null;
+          renderSummary(d);
+          bindCheck();
+          renderPlugins(d);
+          if(restoreFocus&&(focused===document.body||focused===button)){
+            const focusTarget=['#up-plugins','#up-status-retry','#up-check']
+              .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+            if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
+          }
+          if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true)void poll();
+        }
+      }
+    };
+  }
+  renderSummary(d);
+  bindCheck();
+  bindPlugins();
+  let invalidatedCheckScheduled=false;
+  const canRecheck=()=>currentUpdate()&&d.settings?.update_check===true&&!operationBlocked(true)
+    &&['build_or_channel_changed','nightly_build_changed'].includes(d.check_status?.reason);
+  function scheduleInvalidatedCheck(){
+    if(invalidatedCheckScheduled||!canRecheck())return;
+    invalidatedCheckScheduled=true;
+    setTimeout(()=>{
+      if(!canRecheck()){
+        invalidatedCheckScheduled=false;
+        return;
+      }
+      const deferred=RENDER.update.deferredChannelCheck;
+      const channel=d.settings?.update_channel||d.check_status?.channel||'stable';
+      if(deferred?.channel===channel){
+        void run($('#up-check'),'UpdateCheck',null,'#up-advanced-message',deferred);
+      }else{
+        void run($('#up-check'),'UpdateCheck');
+      }
+    },0);
+  }
+  if(waitingForCheck())void poll(!!RENDER.update.deferredChannelCheck);
+  scheduleInvalidatedCheck();
+  const advancedSay=(text,bad)=>say(text,bad,'#up-advanced-message');
   $('#up-channel-save').onclick=async e=>{
-    e.target.disabled=true;const channel=$('#up-channel').value;
-    try{
-      const saved=await j('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
-      if(saved.error)throw Error(saved.error);
-      const result=await cmd('UpdateCheck');if(!currentUpdate())return;
-      say(result.message||result.error||'Channel saved',!!result.error);go('update');
-    }catch(error){if(currentUpdate()){say(error.message,true);e.target.disabled=false;}}
-  };
-  $('#up-releases').onclick=async e=>{
-    const channel=$('#up-channel').value;if(channel==='nightly'){say('Nightly follows main by commit, rather than release tags. Use Check now.');return;}
+    if(!currentUpdate()||operationBlocked())return;
+    channelSavePending=true;
     e.target.disabled=true;
+    const select=$('#up-channel'),channel=select.value;
+    const save={channel};
+    RENDER.update.channelSave=save;
+    submittedChannel=channel;
+    select.disabled=true;
+    requireFreshCheck();
+    renderSummary(d);
+    bindCheck();
+    let confirmed=false, busyDeadline=null, saveStatus=null;
     try{
-      const result=await j('/api/v1/update/releases?channel='+encodeURIComponent(channel));if(!currentUpdate())return;
+      let saved;
+      try{
+        saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
+      }catch(error){
+        if(!currentUpdate()||error.responseStatus)throw error;
+        saveStatus=await refresh(false,5000);
+        if(!currentUpdate()||!saveStatus||d.settings?.update_channel!==channel)throw error;
+      }
+      submittedChannel=null;
+      if(saved?.error)throw Error(saved.error);
+      confirmed=true;
+      if(RENDER.update.channelSave!==save)return;
+      delete RENDER.update.deferredChannelCheck;
+      if(currentUpdate()){
+        channelEdited=false;
+        requireFreshCheck();
+        d={...d,settings:{...d.settings,update_channel:channel},
+          check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
+        renderSummary(d);
+        bindCheck();
+      }
+      let result=await checkCommand();
+      if(result.busy){
+        if(currentUpdate())advancedSay('Channel saved. Waiting for the current check to finish…');
+        busyDeadline=Date.now()+15000;
+        for(let attempt=0;attempt<10&&Date.now()<busyDeadline;attempt++){
+          await new Promise(resolve=>setTimeout(resolve,Math.min(1000,busyDeadline-Date.now())));
+          const remaining=busyDeadline-Date.now();
+          if(remaining<=0)break;
+          const status=currentUpdate()?(await refresh(false,remaining)?d:null):await readUpdateStatus(remaining);
+          if(RENDER.update.channelSave!==save)return;
+          if(!status||status.error||typeof status.running_version!=='string')continue;
+          if(status.settings?.update_channel!==channel){
+            if(currentUpdate()){
+              select.value=status.settings?.update_channel||'stable';
+              resetReleaseList();
+              advancedSay('The saved channel changed before this check could start.',true);
+            }
+            return;
+          }
+          if(!status.check_status?.in_progress){
+            const timeLeft=busyDeadline-Date.now();
+            if(timeLeft>0){
+              if(currentUpdate())requireFreshCheck();
+              result=await checkCommand(timeLeft);
+              if(!result.busy)break;
+            }
+          }
+        }
+        if(result.busy){
+          if(RENDER.update.channelSave===save)RENDER.update.deferredChannelCheck=save;
+          if(!currentUpdate())return;
+          statusRetryRequired=true;
+          invalidateCheck(d.check_status?.in_progress===true);
+          advancedSay('Channel saved. Its update check will start when the current check finishes. Use Refresh status to check again.',true);
+          return;
+        }
+      }
+      if(!currentUpdate())return;
+      if(result.error&&!result.busy)throw Error(result.error);
+      const remaining=busyDeadline===null?60000:busyDeadline-Date.now();
+      const refreshed=remaining>0&&await refresh(false,remaining);
+      if(!currentUpdate())return;
+      if(!refreshed&&busyDeadline!==null)statusRetryRequired=true;
+      const savedChannel=d.settings?.update_channel||'stable';
+      if(refreshed&&savedChannel!==channel){
+        select.value=savedChannel;
+        resetReleaseList();
+        const label=channels.find(([value])=>value===savedChannel)?.[1]||savedChannel;
+        advancedSay('The saved channel changed to '+label+' before this check finished.',true);
+        return;
+      }
+      if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
+      const verified=checkResultVerified(result,refreshed,channel);
+      if(!refreshed&&result.ok!==false&&['available','current'].includes(result.state)&&freshCheckRequest){
+        checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
+      }
+      const unverified='Channel saved. Could not verify its update status.'+(checkRecovery?' Use Refresh status to check again.':'');
+      advancedSay(!verified&&result.ok!==false?unverified:result.error||result.message||'Channel saved',!verified||result.ok===false);
+    }catch(error){
+      if(currentUpdate()){
+        const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
+        const refreshed=saveStatus??(remaining>0&&await refresh(false,remaining));
+        if(!currentUpdate())return;
+        if(!refreshed)statusRetryRequired=true;
+        if(!confirmed&&saveStatus===false&&RENDER.update.channelSave===save&&!RENDER.update.deferredChannelCheck){
+          RENDER.update.deferredChannelCheck=save;
+        }
+        const persisted=d.settings?.update_channel||'stable';
+        if(refreshed&&select.value!==persisted){
+          select.value=persisted;
+          channelEdited=false;
+          submittedChannel=null;
+          resetReleaseList();
+        }
+        const verified=confirmed&&refreshed&&!freshCheckRequired
+          &&(d.settings?.update_channel||'stable')===channel;
+        if(verified){
+          advancedSay('Channel saved. Update check complete.');
+        }else{
+          invalidateCheck(refreshed&&d.check_status?.in_progress===true);
+          if(confirmed&&freshCheckRequest){
+            checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
+          }
+          advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
+        }
+      }
+    }finally{
+      channelSavePending=false;
+      if(currentUpdate()){
+        e.target.disabled=false;
+        select.disabled=false;
+        renderSummary(d);
+        bindCheck();
+        if(statusRetryRequired||d.check_status?.in_progress||checkRecovery)void poll();
+        flushPluginRefresh();
+      }
+    }
+  };
+  const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');
+  let releaseRequest=0;
+  const releaseSay=(message,bad)=>say(message,bad,'#up-release-message');
+  const resetReleaseList=()=>{
+    releaseRequest++;
+    releaseList.replaceChildren();
+    releaseSay('');
+    releaseButton.disabled=false;
+  };
+  channelSelect.onchange=()=>{
+    submittedChannel=null;
+    channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
+    resetReleaseList();
+  };
+  releaseButton.onclick=async()=>{
+    const channel=channelSelect.value, generation=++releaseRequest;
+    releaseSay('');
+    const isCurrent=()=>currentUpdate()&&generation===releaseRequest&&channel===channelSelect.value;
+    releaseList.replaceChildren();
+    if(channel==='nightly'){
+      const saved=d.settings?.update_channel||d.check_status?.channel;
+      releaseSay('Nightly follows commits on main. '+(saved==='nightly'?'Use Check now.':'Select Save and check to switch to Nightly.'));
+      return;
+    }
+    releaseButton.disabled=true;
+    try{
+      const result=await updateRequest('/api/v1/update/releases?channel='+encodeURIComponent(channel));
+      if(!isCurrent())return;
       if(result.error)throw Error(result.error);
-      $('#up-release-list').innerHTML=(result.items||[]).map(r=>'<p><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.tag)+'</a> · '+esc(r.stage)+'</p>').join('')||'No recent releases in this channel.';
-    }catch(error){if(currentUpdate())say(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
+      releaseList.innerHTML=(result.items||[]).map(r=>'<p><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.tag)+'</a> · '+esc(r.stage)+'</p>').join('')||'No recent releases in this channel.';
+    }catch(error){if(isCurrent())releaseSay(error.message,true);}
+    finally{if(isCurrent())releaseButton.disabled=false;}
   };
   $('#up-pr-list').onclick=async e=>{
+    const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message');
     e.target.disabled=true;
+    catalogueSay('');
     try{
-      const result=await j('/api/v1/update/prs');if(!currentUpdate())return;if(result.error)throw Error(result.error);
+      const result=await updateRequest('/api/v1/update/prs');if(!currentUpdate())return;if(result.error)throw Error(result.error);
       const choices=$('#up-pr-choices');choices.replaceChildren(new Option('Choose a PR',''));
       for(const pr of result.items||[])choices.add(new Option('#'+pr.number+' · '+pr.title,String(pr.number)));
-      if(!(result.items||[]).length)say('There are no open PRs. You can still inspect a specific open PR number.');
-    }catch(error){if(currentUpdate())say(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
+      if(!(result.items||[]).length)catalogueSay('There are no open PRs. You can still inspect a specific open PR number.');
+    }catch(error){if(currentUpdate())catalogueSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
   };
-  $('#up-pr-choices').onchange=e=>{$('#up-pr-number').value=e.target.value;};
-  const previewPost=(path,payload)=>j('/api/v1/update/pr'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  $('#up-pr-inspect').onclick=async e=>{
-    const number=Number($('#up-pr-number').value);if(!Number.isInteger(number)||number<1||number>999999){say('Enter a valid PR number.',true);return;}
-    e.target.disabled=true;
+  const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result'),inspectButton=$('#up-pr-inspect');
+  let inspection=0, pendingInspection=null;
+  const inspectionSay=(message,bad)=>say(message,bad,'#up-pr-inspection-message');
+  const clearInspection=()=>{
+    inspection++;
+    pendingInspection=null;
+    inspectButton.disabled=false;
+    prResult.replaceChildren();
+    inspectionSay('');
+  };
+  prNumber.oninput=clearInspection;
+  $('#up-pr-choices').onchange=e=>{prNumber.value=e.target.value;clearInspection();};
+  const previewPost=(path,payload,request)=>{
+    const headers={'Content-Type':'application/json'};
+    if(request?.id)headers['X-ROMarr-Preview-Request']=request.id;
+    if(request?.guard)headers['X-ROMarr-Preview-Guard']=request.guard;
+    return updateRequest('/api/v1/update/pr'+path,{method:'POST',headers,body:JSON.stringify(payload)});
+  };
+  const runPreview=async(button,request)=>{
+    if(!currentUpdate()||actionPending()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard))return false;
+    if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : applyBlocked())return false;
+    const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
+    previewPending=true;
+    previewRetryVerified=false;
+    button.disabled=true;
+    $('#up-channel-save').disabled=true;
+    renderSummary(d);
+    bindCheck();
     try{
-      const pr=await previewPost('',{number});if(!currentUpdate())return;if(pr.error)throw Error(pr.error);
+      if(!request.id){
+        const id=Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+          byte=>byte.toString(16).padStart(2,'0')).join('');
+        request={...request,id,guard:d.preview_request_guard};
+      }
+      const result=await previewPost(request.path,request.payload,request);
+      if(!currentUpdate())return false;
+      if(result.ok===true){
+        unverifiedPreviewRequest=null;
+        startWorker(result,'#up-advanced-message');
+        return true;
+      }
+      await verifyWorkerStatus(5000);
+      advancedSay(result.message||result.error||'Preview action failed.',true);
+      return false;
+    }catch(error){
+      if(currentUpdate()){
+        const uncertain=request.id&&![400,401,403].includes(error.responseStatus);
+        if(uncertain){
+          unverifiedPreviewRequest=request;
+          advancedSay(error.message+' The preview outcome could not be verified.',true);
+        }else{
+          advancedSay(error.message,true);
+        }
+        await verifyWorkerStatus(5000);
+      }
+      return false;
+    }
+    finally{
+      previewPending=false;
+      if(currentUpdate()){
+        const focused=restoreFocus?document.activeElement:null;
+        renderSummary(d);
+        bindCheck();
+        if(restoreFocus&&(focused===document.body||focused===button)){
+          const focusTarget=['#up-preview-retry','#up-status-retry','#up-check']
+            .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+          if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
+        }
+        if(pendingWorker||statusRetryRequired||workerStatusBlocks(d))void poll();
+        flushPluginRefresh();
+      }
+    }
+  };
+  inspectButton.onclick=async e=>{
+    clearInspection();
+    const inspected=inspection,number=Number(prNumber.value);
+    if(!Number.isInteger(number)||number<1||number>999999){inspectionSay('Enter a valid PR number.',true);return;}
+    e.target.disabled=true;
+    pendingInspection=inspected;
+    try{
+      const pr=await previewPost('',{number});
+      if(!currentUpdate()||inspected!==inspection)return;
+      if(pr.error)throw Error(pr.error);
       $('#up-pr-result').innerHTML='<h4><a href="'+esc(pr.url)+'" target="_blank" rel="noopener">#'+pr.number+' '+esc(pr.title)+'</a></h4><p>Author: '+esc(pr.author)+' · '+(pr.draft?'Draft':pr.checks_passed?'Checks passed':'Checks not ready')+'</p><p>Exact head: <code>'+esc(pr.head)+'</code><br>Base: <code>'+esc(pr.base)+'</code></p>'
         +(pr.checks||[]).map(c=>'<p class="help">'+esc(c.name)+': '+esc(c.conclusion||c.status)+'</p>').join('')
         +'<p class="help">'+esc(pr.build_guidance)+'</p>'
-        +(inst.can_apply&&pr.checks_passed&&!pr.draft?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
+        +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
-        event.target.disabled=true;
-        try{
-          const result=await previewPost('/apply',{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value});
-          if(!currentUpdate())return;
-          say(result.message||result.error||(result.ok?'Preview worker launched. Wait for restart and health checks.':'Preview not applied'),!result.ok);
-          if(result.ok)setTimeout(()=>{if(currentUpdate())go('update');},3000);
-        }catch(error){if(currentUpdate())say(error.message,true);}finally{if(currentUpdate())event.target.disabled=false;}
+        if(!currentUpdate()||inspected!==inspection||event.target.disabled||applyBlocked()||!canInstall(d.install)||d.preview)return;
+        const launched=await runPreview(event.target,{path:'/apply',inspection:inspected,
+          payload:{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value}});
+        if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
-    }catch(error){if(currentUpdate())say(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
+      syncAdvancedActions();
+    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.message,true);}
+    finally{
+      if(pendingInspection===inspected){
+        pendingInspection=null;
+        if(currentUpdate())e.target.disabled=false;
+      }
+    }
   };
-  if($('#up-pr-restore'))$('#up-pr-restore').onclick=async e=>{
-    if(!confirm('Restore the previous code? Current settings are kept. The private configuration backup remains available.'))return;
-    e.target.disabled=true;
-    try{const result=await previewPost('/restore',{confirm:true,backup_id:d.preview.backup_id});if(currentUpdate())say(result.message||result.error||'Restore worker launched',!result.ok);}
-    catch(error){if(currentUpdate())say(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
-  };
+  let shownPreview=null;
+  function renderPreview(){
+    const preview=d.preview||null;
+    if(preview?.backup_id===shownPreview?.backup_id&&preview?.head===shownPreview?.head)return;
+    const reinspectionNeeded=pendingInspection===inspection||!!prResult.innerHTML;
+    clearInspection();
+    if(reinspectionNeeded)inspectionSay('The active preview changed. Inspect the PR again to see its actions.');
+    shownPreview=preview;
+    $('#up-active-preview').innerHTML=preview
+      ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))
+       +'<p>Automatic ROMarr installation was turned off for this preview. After restoring, you can turn it back on in Settings → General. Restoring keeps your current settings.</p>'
+       +'<button class="btn ghost" id="up-pr-restore"'+(applyBlocked()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore previous code</button>'
+       +'<p class="help" id="up-pr-restore-help"'+(canInstall(d.install)?' hidden':'')+'>Restore the updater tools before trying again. '+upgradeGuide+'</p></div>'
+      :'';
+    const restore=$('#up-pr-restore');
+    if(restore)restore.onclick=async e=>{
+      if(!currentUpdate()||e.target.disabled||applyBlocked()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard)
+          ||d.preview?.backup_id!==preview.backup_id
+          ||!confirm('Restore the previous code for PR #'+preview.number+'? Current settings are kept.'))return;
+      await runPreview(e.currentTarget||e.target,{path:'/restore',previewNumber:preview.number,payload:{confirm:true,backup_id:preview.backup_id}});
+    };
+  }
+  renderPreview();
 
 };
 
@@ -10329,6 +11617,12 @@ RELEASE_ANNOUNCEMENT_JS = """
 
 def page() -> str:
     """Render the shared web, desktop and mobile interface."""
+    # Installers mark their own backend so packaged guidance is explicit.
+    update_method = ""
+    if os.environ.get("ROMARR_DESKTOP") == "1":
+        update_method = ' data-romarr-update-method="windows"'
+    elif os.environ.get("ROMARR_INSTALL_METHOD") == "lxc":
+        update_method = ' data-romarr-update-method="lxc"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>
@@ -10344,7 +11638,7 @@ def page() -> str:
   <div id="top"><label id="sidebar-menu-native" for="sidebar-native-toggle">☰</label>
   <button id="sidebar-menu" type="button" aria-label="Open navigation"
     aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" autocomplete="off"></div>
-  <div class="page" id="page"></div>
+  <div class="page" id="page"{update_method}></div>
 </div>
 <button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant">✦ AI Chat</button>
 <aside id="chat-dock" aria-label="AI Assistant" hidden>

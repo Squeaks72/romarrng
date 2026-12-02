@@ -80,6 +80,7 @@ from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
+from . import conversion_api
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress
 from .switch_report import report as build_switch_report
@@ -333,6 +334,12 @@ def _find_dats(root: "Path") -> tuple[list["Path"], str]:
     return sorted(found), ""
 
 
+
+
+#: How a recovery kind is reported in `game_detail["result"]`.
+RECOVERY_RESULT = {"reading": "reading", "library-removed": "source-unavailable",
+                   "library-not-found": "source-unavailable",
+                   "library-offline": "source-unavailable", "missing": "missing"}
 
 
 def _read_failure(err: Exception) -> str:
@@ -1022,6 +1029,7 @@ class ROMarr:
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
         self._last_preview_request_id = ""
+        self._preview_request_guard = uuid.uuid4().hex
         # First-run setup claims serialize here after pre-hashing so concurrent
         # claimants cannot both observe an unclaimed install and mint sessions.
         self._setup_lock = threading.Lock()
@@ -1472,7 +1480,7 @@ class ROMarr:
             "PluginUpdate", "Update ROM Hub plugins from their sources",
             lambda: (86400 if self.store.settings.get(
                 "auto_update_plugins", False) else 0),
-            lambda: hub.update_plugins()["message"])
+            lambda: self.update_plugins()["message"])
         # Netplay is useless without hashes, and a shelf this size takes
         # minutes to read. Nobody should have to know that, or press a
         # button for it, so it runs daily and once at startup.
@@ -1584,6 +1592,8 @@ class ROMarr:
             generation = getattr(self, "_library_generation", 0)
             for cfg, backend in self.game_libraries:
                 label = cfg.get("name") or getattr(backend, "name", "library")
+                library_id = str(cfg.get("id") or "")
+                reason_key = library_id or label
                 self._library_scan.update(library=label, stage="counting")
                 streamer = getattr(backend, "iter_games", None)
                 if callable(streamer):
@@ -1607,8 +1617,8 @@ class ROMarr:
                             except Exception as err:
                                 read_error = err
                             if batch:
-                                shelf.extend(replace(g, source=label) if multiple else g
-                                             for g in batch)
+                                shelf.extend(replace(g, source=label if multiple else g.source,
+                                                     library_id=library_id) for g in batch)
                                 read += len(batch)
                                 total += len(batch)
                                 if on_disk is not None:
@@ -1626,7 +1636,7 @@ class ROMarr:
                     except Exception as err:
                         ok = False
                         failures.append(f"{label}: {err.__class__.__name__}")
-                        reasons[label] = _read_failure(err)
+                        reasons[reason_key] = _read_failure(err)
                         log.warning("library refresh failed for %s: %s",
                                     label, err.__class__.__name__)
                     finally:
@@ -1684,8 +1694,8 @@ class ROMarr:
                         if not batch:
                             break
                         shelf.extend(
-                            replace(g, source=label) if multiple else g
-                            for g in batch)
+                            replace(g, source=label if multiple else g.source,
+                                    library_id=library_id) for g in batch)
                         offset += len(batch)
                         self._library_scan["read"] = len(shelf)
                         self._publish_if_current(generation, shelf, "", partial=True)
@@ -1701,7 +1711,7 @@ class ROMarr:
                 except Exception as err:
                     ok = False
                     failures.append(f"{label}: {err.__class__.__name__}")
-                    reasons.setdefault(label, _read_failure(err))
+                    reasons.setdefault(reason_key, _read_failure(err))
                     log.warning("library refresh failed for %s: %s",
                                 label, err.__class__.__name__)
 
@@ -2012,7 +2022,8 @@ class ROMarr:
         # Rows from a server that is no longer configured must not answer for
         # its replacement: RomM game ids are only unique per server.
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
-                          str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""))
+                          str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""),
+                          str(cfg.get("name") or ""))
                          for cfg, _backend in built)
         if getattr(self, "_library_identity", identity) != identity:
             # Refresh passes already reading the old server check this before publishing.
@@ -2201,6 +2212,7 @@ class ROMarr:
         for cfg, backend in self.game_libraries:
             root = self.library_root(cfg)
             name = cfg.get("name") or getattr(backend, "name", "")
+            detail = self._library_reasons.get(str(cfg.get("id") or name), "")
             out.append({
                 "id": cfg.get("id"),
                 "name": name,
@@ -2218,8 +2230,8 @@ class ROMarr:
                 # does not stall the page; that makes it a liveness check, not
                 # a verdict on whether the library works.
                 "ok": bool(backend.reachable()),
-                "readable": name not in self._library_reasons,
-                "detail": self._library_reasons.get(name, ""),
+                "readable": not detail,
+                "detail": detail,
             })
         return out
 
@@ -4775,14 +4787,11 @@ class ROMarr:
         return result
 
     def game_detail(self, platform_slug: str, game_id: str = "", title: str = "",
-                    source: str = "") -> dict:
+                    source: str = "", library_id: str = "") -> dict:
         """Everything the game page shows, assembled from what ROMarr already has.
 
-        Library ids are only unique within one source. When a title or an id
-        matches several entries, the page shows them all side by side
-        (`versions`) and opens the one the operator chose for this game, or
-        else the recommended one, instead of stopping at "ambiguous". Nothing
-        here deletes or moves a file.
+        Game ids are local to their library. Title links compare the matching
+        versions, and source-qualified links stay within the specified library.
         """
         from .game_versions import compare
 
@@ -4791,42 +4800,52 @@ class ROMarr:
         library, _, _ = self._library_cache
         on_platform = [g for g in (library or [])
                        if self._slug_of(g).casefold() == slug.casefold()]
+        title_key = self._title_key(title)
         matches = [g for g in on_platform
-                   if (not source or str(getattr(g, "source", "")) == source)
-                   and ((game_id and str(getattr(g, "id", "")) == str(game_id))
-                        or (not game_id and self._title_key(g.name) == self._title_key(title)))]
+                   if (g.library_id == library_id if library_id
+                       else not source or g.source == source)
+                   and (str(g.id) == game_id if game_id
+                        else title_key and self._title_key(g.name) == title_key)]
         regions = (self.store.settings.get("preferred_regions")
                    or ("usa", "world", "europe", "japan"))
         row = matches[0] if matches else None
         lookup_title = (row.name if row is not None else title) or ""
         # Every row this link matched (an id two libraries share can name two
         # different games), plus same-title rows from any library.
-        keys = {self._title_key(g.name) for g in matches} or {self._title_key(lookup_title)}
+        keys = {self._title_key(g.name) for g in matches} or ({title_key} if title_key else set())
         matched = {id(g) for g in matches}
         siblings = [g for g in on_platform
                     if id(g) in matched or self._title_key(g.name) in keys]
-        comparison = compare(siblings, regions) if len(siblings) > 1 else {}
+        comparison = compare(siblings, regions) if len(siblings) > 1 or (row is None and siblings) else {}
         chosen = (self.store.game_meta(slug, lookup_title).get("preferred_version")
                   if lookup_title else None) or {}
-        if len(matches) > 1:
-            # Open the operator's chosen version, else the best-ranked one,
-            # but only among the rows this link's source and id allow.
-            allowed = {(str(getattr(g, "source", "") or ""), str(getattr(g, "id", ""))): g
-                       for g in matches}
-            ranked = [v for v in comparison.get("versions", [])
-                      if (v["source"], v["id"]) in allowed]
-            pick = next((v for v in ranked if v["source"] == chosen.get("source")
-                         and v["id"] == chosen.get("id")), ranked[0] if ranked else None)
-            row = allowed[(pick["source"], pick["id"])] if pick else matches[0]
+        if not isinstance(chosen, dict):
+            chosen = {}
+
+        def version_key(game_id, source, library_id):
+            return str(game_id), library_id, "" if library_id else source
+
         versions = comparison.get("versions", [])
+        preferred = [v for v in versions if v["id"] == chosen.get("id")
+                     and (v["library_id"] == chosen["library_id"] if chosen.get("library_id")
+                          else v["source"] == chosen.get("source"))]
+        # A reference saved by an older version only has a display name.
+        # If several libraries now share it, don't apply that default.
+        preferred_row = preferred[0] if len(preferred) == 1 else None
+        if len(matches) > 1:
+            allowed = {version_key(g.id, g.source, g.library_id): g for g in matches}
+            ranked = [v for v in versions
+                      if version_key(v["id"], v["source"], v["library_id"]) in allowed]
+            pick = preferred_row if preferred_row in ranked else (ranked[0] if ranked else None)
+            if pick:
+                row = allowed[version_key(pick["id"], pick["source"], pick["library_id"])]
+
+        current = version_key(row.id, row.source, row.library_id) if row is not None else None
         for v in versions:
-            v["current"] = (row is not None and v["id"] == str(getattr(row, "id", ""))
-                            and v["source"] == str(getattr(row, "source", "") or ""))
-            v["preferred"] = (v["source"] == chosen.get("source") and v["id"] == chosen.get("id"))
-            base = self._romm_link_base(v["source"])
-            v["romm_url"] = (f"{base}/rom/{quote(v['id'], safe='')}"
-                             if base and isinstance(self._library_backend(v["source"]), Romm)
-                             else "")
+            v["library_name"] = self._library_label(v["source"], v["library_id"])
+            v["current"] = version_key(v["id"], v["source"], v["library_id"]) == current
+            v["preferred"] = v is preferred_row
+            v.update(self._romm_version_actions(slug, v))
         name = (row.name if row is not None else title) or ""
         key = self._title_key(name)
         wanted = next((asdict(w) for w in self.store.wanted
@@ -4835,11 +4854,23 @@ class ROMarr:
                  if q.platform == slug and self._title_key(q.game) == key]
         history = [e for e in self.store.history(500)
                    if e.get("platform") == slug and self._title_key(e.get("game")) == key][:25]
-        row_source = str(getattr(row, "source", "") or "") if row is not None else source
-        rom_id = str(getattr(row, "id", "") or "") if row is not None else ""
-        romm = self._romm_link_base(row_source)
+        recovery = (None if row is not None else
+                    self._game_recovery(on_platform, title_key, game_id, source, library_id))
+        link_notice = ""
+        if len(matches) > 1 and game_id and not library_id:
+            link_notice = (f"This older link names record {game_id} without saying which library, and "
+                           f"{len(matches)} libraries have it. ROMarr opened the best-ranked one; "
+                           "the versions below tell them apart.")
+        row_source = row.source if row is not None else source
+        row_library_id = row.library_id if row is not None else library_id
+        rom_id = str(row.id) if row is not None else ""
+        romm = self._romm_link_base(row_source, row_library_id) if rom_id else ""
         return {"platform": slug, "platform_name": platform.name if platform else slug,
                 "title": name, "source": row_source if row is not None else "",
+                "library_id": row_library_id if row is not None else "",
+                "result": "found" if row is not None else RECOVERY_RESULT[recovery["kind"]],
+                "recovery": recovery,
+                "link_notice": link_notice,
                 "in_library": row is not None and self._is_local(row),
                 "item": asdict(row) if row is not None else None,
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
@@ -4854,48 +4885,134 @@ class ROMarr:
                 # row is showing.
                 "preference_title": lookup_title}
 
-    def _library_backend(self, source: str):
-        """The backend behind one library source name, or None.
+    def _library_key(self, cfg: dict, backend: object) -> str:
+        """The key a library failure is recorded under: its ID, else its name."""
+        return str(cfg.get("id") or cfg.get("name") or getattr(backend, "name", ""))
 
-        With one library the refresh leaves `Game.source` empty, so "" means
-        that library; with several, "" stays unresolved.
+    def _offline_libraries(self) -> list[dict]:
+        """Configured libraries whose last read failed, with the reason."""
+        return [{"id": str(cfg.get("id") or ""),
+                 "name": str(cfg.get("name") or getattr(backend, "name", "library")),
+                 "detail": self._library_reasons[self._library_key(cfg, backend)]}
+                for cfg, backend in self.game_libraries
+                if self._library_key(cfg, backend) in self._library_reasons]
+
+    def _library_label(self, source: str, library_id: str) -> str:
+        """The library's current display name, else the label the row carries."""
+        entry = self._library_source(source, library_id)
+        return (entry[0].get("name") or entry[1].name) if entry else source
+
+    def _game_recovery(self, on_platform: list, title_key: str, game_id: str,
+                       source: str, library_id: str) -> dict:
+        """Say why a link opened nothing and list what could be meant instead.
+
+        The candidates are only offered: nothing here picks one, because a
+        record ID from a library that is gone or unreadable can name a
+        different game in the library that does answer.
         """
-        if not source and len(self.game_libraries) == 1:
-            return self.game_libraries[0][1]
-        for cfg, backend in self.game_libraries:
-            if (cfg.get("name") or getattr(backend, "name", "library")) == source:
-                return backend
-        return None
+        offline = self._offline_libraries()
+        detail = {"kind": "missing", "message": "", "library": None, "offline": offline,
+                  "basis": "title" if title_key else "record-id", "candidates": []}
+        label = source or "that library"
+        configured = [(cfg, backend) for cfg, backend in self.game_libraries
+                      if (str(cfg.get("id") or "") == library_id if library_id
+                          else bool(source)
+                          and (cfg.get("name") or getattr(backend, "name", "library")) == source)]
+        if library_id and not configured:
+            detail.update(kind="library-removed", message=(
+                f"The library this link points to ({label}) is no longer configured. "
+                "It was removed or disabled, so ROMarr cannot say which game this was."))
+        elif source and not configured:
+            detail.update(kind="library-not-found", message=(
+                f"No library is named {source}. It was renamed or removed, and this older "
+                "link only carries the name, so ROMarr cannot tell which."))
+        else:
+            ids = {str(cfg.get("id") or "") for cfg, _ in configured}
+            names = {str(cfg.get("name") or "") for cfg, _ in configured}
+            down = [o for o in offline if o["id"] in ids or (not o["id"] and o["name"] in names)]
+            if down:
+                detail.update(kind="library-offline", library={"id": down[0]["id"], "name": down[0]["name"]},
+                              message=(f"{down[0]['name']} could not be read just now, so this "
+                                       f"version is unavailable rather than gone. {down[0]['detail']}"))
+            elif self._library_scan.get("running") or (
+                    self._library_cache[0] is None and not offline):
+                detail.update(kind="reading", message=(
+                    "ROMarr is still reading your libraries, so it cannot tell yet whether "
+                    "this version exists. Try again in a moment."))
+                return detail
+            elif configured:
+                cfg = configured[0][0]
+                detail.update(library={"id": str(cfg.get("id") or ""), "name": str(cfg.get("name") or "")},
+                              message=f"{label} is readable, but it no longer lists this version.")
+            elif offline:
+                detail["message"] = ("No readable library lists this game. "
+                                     f"{len(offline)} could not be read, so it may be in one of those.")
+            else:
+                detail["message"] = "No library lists this game on this platform."
+        if title_key:
+            rows = [g for g in on_platform if self._title_key(g.name) == title_key]
+        elif game_id:
+            rows = [g for g in on_platform if str(g.id) == game_id]
+        else:
+            rows = []
+        detail["candidates"] = [
+            {"id": str(g.id), "name": g.name, "file_name": g.file_name, "source": g.source,
+             "library_id": g.library_id, "library_name": self._library_label(g.source, g.library_id)}
+            for g in rows[:12]]
+        return detail
 
-    def _romm_link_base(self, source: str) -> str:
-        """The RomM address for one library source, without credentials.
+    def _library_source(self, source: str, library_id: str = "") -> tuple[dict, object] | None:
+        """Resolve a library ID or an unambiguous legacy source label."""
+        matches = [(cfg, backend) for cfg, backend in self.game_libraries
+                   if (str(cfg.get("id") or "") == library_id if library_id
+                       else not source or (cfg.get("name") or getattr(backend, "name", "library")) == source)]
+        return matches[0] if len(matches) == 1 else None
 
-        With several RomM libraries the link must come from the row's own
-        source; the global public URL is only trusted when there is one.
-        """
+    def _romm_link_base(self, source: str, library_id: str = "") -> str:
+        """The browser address for the selected RomM, without credentials."""
         settings = self.store.settings
-        candidates = [cfg for cfg, backend in self.game_libraries
-                      if isinstance(backend, Romm)
-                      and (not source
-                           or (cfg.get("name") or getattr(backend, "name", "library")) == source)]
+        entry = self._library_source(source, library_id)
         url = ""
-        if len(candidates) == 1:
-            # A library's own Browser URL wins; the global public URL is only
-            # the fallback for a single library that names none.
-            own = str(candidates[0].get("public_url") or "")
-            url = own or str(candidates[0].get("url") or "")
+        if entry is not None and isinstance(entry[1], Romm):
+            cfg, _ = entry
+            own = str(cfg.get("public_url") or "")
+            url = own or str(cfg.get("url") or "")
             if not own and len(self.game_libraries) == 1:
                 url = str(settings.get("romm_public_url") or url)
-        elif len(self.game_libraries) <= 1 and not source:
+        elif not self.game_libraries and not (source or library_id):
             url = str(settings.get("romm_public_url") or settings.get("_romm_url") or "")
         try:
             parts = urlsplit(url)
         except ValueError:
             return ""
-        if parts.scheme not in ("http", "https"):
+        if parts.scheme not in ("http", "https") or not parts.hostname:
             return ""
         return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1],
                            parts.path.rstrip("/"), "", ""))
+
+    def _romm_version_actions(self, slug: str, version: dict) -> dict:
+        """Use the chosen RomM's own session and existing play and download paths."""
+        from .game_versions import SAVE_EXTENSIONS
+        from .playability import EMULATORJS, LOCAL, RUFFLE
+
+        base = self._romm_link_base(version["source"], version["library_id"])
+        rom_id = version["id"]
+        actions = {"romm_url": "", "play_url": "", "download_url": ""}
+        if not base or not re.fullmatch(r"[0-9]+", rom_id):
+            return actions
+        actions["romm_url"] = f"{base}/rom/{rom_id}"
+        if not version["local"] or version["content"] in SAVE_EXTENSIONS:
+            return actions
+        name = version["file_name"]
+        if version["file_name_known"] and name and name not in (".", "..") and not any(ch in "/\\" or ord(ch) < 32 for ch in name):
+            actions["download_url"] = f"{base}/api/roms/{rom_id}/content/{quote(name, safe='')}"
+        playback = routes_for_file(version["content"] or version["extension"], slug, players=self.players)
+        paths = {EMULATORJS: "ejs", RUFFLE: "ruffle"}
+        for route in playback.routes:
+            if route.kind == LOCAL and route.player in paths:
+                actions["play_url"] = f"{actions['romm_url']}/{paths[route.player]}"
+                break
+        return actions
 
     def drop_request(self, game: str, platform_name: str) -> bool:
         """Take something off Wanted without pretending it arrived.
@@ -4950,10 +5067,15 @@ class ROMarr:
         return entry
 
     def block_id(self, entry_id: str, *, title: str = "", indexer: str = "",
-                 size: int = 0, reason: str = "") -> dict:
+                 size: int = 0, reason: str = "", game: str = "",
+                 platform: str = "", download_client: str = "",
+                 download_id: str = "", manual: bool = False) -> dict:
         """Block one release identity, for callers holding a queue row."""
-        entry = self.blocklist.add_entry(entry_id, title=title, indexer=indexer,
-                                         size=size, reason=reason)
+        entry = self.blocklist.add_entry(
+            entry_id, title=title, indexer=indexer, size=size, reason=reason,
+            game=game, platform=platform, download_client=download_client,
+            download_id=download_id, manual=manual,
+        )
         self.store.put_item("blocklist", entry)
         return entry
 
@@ -5056,7 +5178,10 @@ class ROMarr:
             reason = row.detail or f"download {row.state}"
             self.block_id(row.release_id, title=row.release,
                           indexer=row.indexer, size=row.size,
-                          reason=reason)
+                          reason=reason, game=row.game, platform=row.platform,
+                          download_client=row.download_client,
+                          download_id=row.download_id,
+                          manual=bool(getattr(row, "manual", False)))
             row.blocklisted = True
             blocklisted += 1
             self.store.record(Event(kind="ignored", game=row.game,
@@ -5245,9 +5370,122 @@ class ROMarr:
                 stamped = max(stamped, left)
         return (now - stamped).total_seconds() / 60.0
 
-    def unblock(self, entry_id: str) -> bool:
+    def _find_client_download_for_block(self, entry: dict) -> tuple[str, str, bool]:
+        """Locate an active or completed download matching an unblocked entry.
+
+        Returns ``(client_id, download_id, is_completed)`` or ``("", "", False)``.
+        """
+        entry_id = str(entry.get("id") or "").strip().lower()
+        btih = entry_id[5:] if entry_id.startswith("btih:") else ""
+        wanted_id = str(entry.get("download_id") or "").strip().lower()
+        wanted_title = str(entry.get("title") or "").strip().casefold()
+        preferred_client = str(entry.get("download_client") or "").strip()
+
+        def _matches(row: dict) -> bool:
+            rid = str(row.get("id") or row.get("hash") or "").strip().lower()
+            rname = str(row.get("name") or "").strip().casefold()
+            if wanted_id and rid and rid == wanted_id:
+                return True
+            if btih and rid and rid == btih:
+                return True
+            if wanted_title and rname and rname == wanted_title:
+                return True
+            return False
+
+        # Prefer completed downloads first so an already-finished transfer can
+        # be re-queued and imported immediately.
+        for client in self.clients:
+            cid = str(getattr(client, "client_id", "") or getattr(client, "name", "") or "")
+            if preferred_client and cid and cid != preferred_client:
+                continue
+            try:
+                completed_fn = getattr(client, "completed", None)
+                if callable(completed_fn):
+                    for item in completed_fn() or []:
+                        if isinstance(item, dict) and _matches(item):
+                            rid = str(item.get("id") or item.get("hash") or wanted_id or btih).lower()
+                            return cid or preferred_client, rid, True
+            except Exception as exc:  # noqa: BLE001 - best-effort recovery lookup
+                log.debug("unblock completed lookup failed on %s: %s", cid, exc)
+            try:
+                active_fn = getattr(client, "torrents", None)
+                if callable(active_fn):
+                    for item in active_fn() or []:
+                        if isinstance(item, dict) and _matches(item):
+                            rid = str(item.get("id") or item.get("hash") or wanted_id or btih).lower()
+                            return cid or preferred_client, rid, False
+            except Exception as exc:  # noqa: BLE001 - best-effort recovery lookup
+                log.debug("unblock active lookup failed on %s: %s", cid, exc)
+        return "", "", False
+
+    def unblock_and_recover(self, entry_id: str) -> dict:
+        """Lift a blocklist entry and recover any live/completed download (#369)."""
+        entry = self.blocklist.get(entry_id) or self.store.get_item("blocklist", entry_id)
         self.blocklist.remove(entry_id)
-        return self.store.delete_item("blocklist", entry_id)
+        removed = self.store.delete_item("blocklist", entry_id)
+        if not removed:
+            return {"deleted": False, "requeued": False, "wanted": False, "message": "Entry not found"}
+
+        requeued = False
+        returned_wanted = False
+        imported = 0
+        if isinstance(entry, dict):
+            title = str(entry.get("title") or "").strip()
+            game = str(entry.get("game") or title).strip()
+            platform = str(entry.get("platform") or "").strip()
+            client_id, dl_id, is_completed = self._find_client_download_for_block(entry)
+            if client_id and dl_id:
+                with self.store._lock:
+                    already = any(
+                        (q.download_id and q.download_id.lower() == dl_id)
+                        or (q.release_id and q.release_id == str(entry_id)
+                            and q.state in ("queued", "grabbed", "import-review"))
+                        for q in self.queue
+                    )
+                if not already:
+                    self.store.enqueue(QueueItem(
+                        game=game or title,
+                        platform=platform,
+                        release=title or game,
+                        seeders=0,
+                        state="grabbed",
+                        detail="re-queued after unblock",
+                        indexer=str(entry.get("indexer") or ""),
+                        size=int(entry.get("size") or 0),
+                        release_id=str(entry_id),
+                        download_client=client_id,
+                        download_id=dl_id,
+                        manual=bool(entry.get("manual", False)),
+                    ))
+                requeued = True
+                if is_completed:
+                    try:
+                        done = self.import_finished()
+                        imported = len(done) if isinstance(done, list) else 0
+                    except Exception as exc:  # noqa: BLE001 - row is already re-queued
+                        log.warning("import after unblock failed for %r: %s", title, exc)
+            elif game and platform:
+                self.store.want(game, platform)
+                returned_wanted = True
+
+        if imported:
+            msg = f"Unblocked and imported ({imported} file(s))."
+        elif requeued:
+            msg = "Unblocked and re-queued in Activity for import."
+        elif returned_wanted:
+            msg = "Unblocked and returned to Wanted."
+        else:
+            msg = "Removed from blocklist."
+        return {
+            "deleted": True,
+            "requeued": requeued,
+            "imported": imported,
+            "wanted": returned_wanted,
+            "message": msg,
+        }
+
+    def unblock(self, entry_id: str) -> bool:
+        return bool(self.unblock_and_recover(entry_id).get("deleted"))
 
     def notify(self, message) -> list[dict]:
         """Fan out, and never let a failure here matter.
@@ -5277,18 +5515,32 @@ class ROMarr:
 
     def scan(self, directory: str) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
-        from .sniff import disagrees_with
-
         from .sniff import identify_file, looks_hollow
 
-        result = scan_directory(directory, PLATFORMS, self.dats)
+        try:
+            result = scan_directory(directory, PLATFORMS, self.dats)
+        except Exception as exc:  # noqa: BLE001 - never fail silently with 500
+            log.warning("manual import scan failed for %r: %s", directory, exc, exc_info=True)
+            return {
+                "candidates": [],
+                "skipped": 0,
+                "warnings": [],
+                "error": f"Manual import scan failed for {directory or '(empty path)'}: {exc.__class__.__name__}: {exc}",
+            }
         rows = []
+        warnings = list(getattr(result, "warnings", []) or [])
         for candidate in result.candidates:
             row = vars(candidate).copy()
             # One small read per candidate, and it settles two different
             # problems: a file whose name lies, and a file whose extension is
             # honest but shared.
-            sniffed = identify_file(row.get("path", ""))
+            try:
+                sniffed = identify_file(row.get("path", ""))
+            except OSError as exc:
+                log.warning("manual import header sniff failed for %s: %s", row.get("path", ""), exc)
+                if len(warnings) < 20:
+                    warnings.append(f"Could not inspect header for {row.get('filename', '')}: {exc.strerror or exc}")
+                sniffed = None
             guessed = row.get("platform", "")
             if sniffed is not None and sniffed.platform == guessed:
                 # The guess was right, but on a shared extension it was still
@@ -5318,13 +5570,17 @@ class ROMarr:
             # A file can be the right size, the right name and completely
             # empty. Nothing else in the pipeline notices, because every check
             # upstream is about identity rather than content.
-            hollow = looks_hollow(row.get("path", ""))
+            try:
+                hollow = looks_hollow(row.get("path", ""))
+            except OSError:
+                hollow = ""
             if hollow:
                 row["hollow"] = hollow
             rows.append(row)
         return {
             "candidates": rows,
             "skipped": result.skipped,
+            "warnings": warnings,
             "error": result.error,
         }
 
@@ -9441,7 +9697,7 @@ class ROMarr:
     def _record_update_check(self, state: str, reason: str, *,
                              checked_channel: str, latest: str = "",
                              error: str = "", checked_revision: str = "",
-                             latest_revision: str = "") -> None:
+                             latest_revision: str = "", request_id: str = "") -> None:
         """Persist one completed check without erasing the last good comparison.
 
         The legacy Boolean is cleared for unknown/error outcomes, rather than
@@ -9466,6 +9722,7 @@ class ROMarr:
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
                 settings["_update_last_success_id"] = uuid.uuid4().hex
+                settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
             self.store.save()
@@ -9474,9 +9731,10 @@ class ROMarr:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
         with self._lock:
             settings = dict(self.store.settings)
-        return self._update_check_from_settings(settings)
+            in_progress = self._update_check_lock.locked()
+        return self._update_check_from_settings(settings, in_progress=in_progress)
 
-    def _update_check_from_settings(self, settings: dict) -> dict:
+    def _update_check_from_settings(self, settings: dict, *, in_progress: bool) -> dict:
         """Read a settings snapshot, or live settings while the caller holds _lock."""
         channel = str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
@@ -9503,13 +9761,16 @@ class ROMarr:
         elif state in ("available", "current") and channel != "nightly" and (
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
+        success_id = settings.get("_update_last_success_id") or ""
         return {
             "state": state,
             "reason": reason,
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
-            "last_success_id": settings.get("_update_last_success_id") or "",
+            "last_success_id": success_id,
+            "last_success_request_id": settings.get("_update_last_success_request_id") or "",
+            "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
@@ -9520,14 +9781,15 @@ class ROMarr:
                 settings.get("_update_latest_revision") or ""
                 if channel == "nightly" and state in ("current", "available") else ""),
             "update_available": state == "available",
-            "in_progress": self._update_check_lock.locked(),
+            "in_progress": in_progress,
         }
 
-    def check_update(self, *, manual: bool = False) -> dict:
+    def check_update(self, *, manual: bool = False, request_id: str = "") -> dict:
         """Check release tags or verified Nightly ancestry without stale writes.
 
         A Nightly check is always informational, including scheduled checks.
         Only the existing stable scheduled path may notify or apply.
+        The optional request ID correlates the reply to a browser action.
         """
         import requests as _requests
 
@@ -9577,7 +9839,7 @@ class ROMarr:
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
-                    error=verdict.get("error", ""))
+                    error=verdict.get("error", ""), request_id=request_id)
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
@@ -9587,7 +9849,7 @@ class ROMarr:
                         "update_available": state == "available",
                         "message": message}
             if channel in ("alpha", "beta", "rc"):
-                return release_controls.check_channel(self, channel, VERSION)
+                return release_controls.check_channel(self, channel, VERSION, request_id=request_id)
             if channel != "stable":
                 self._record_update_check("unknown", "unsupported_update_channel",
                                           checked_channel=channel)
@@ -9666,7 +9928,7 @@ class ROMarr:
             newer = compare_key(latest) > compare_key(VERSION)
             state = "available" if newer else "current"
             self._record_update_check(state, "stable_release_version",
-                                      latest=latest, checked_channel=channel)
+                                      latest=latest, checked_channel=channel, request_id=request_id)
 
             if newer and not manual:
                 with self._lock:
@@ -9704,21 +9966,40 @@ class ROMarr:
             self._update_check_lock.release()
 
     def run_preview_request(self, body: dict, *, restore: bool = False,
-                            request_id: str = "") -> dict:
-        """Track a preview request from validation through worker reservation."""
+                            request_id: str = "", guard: str = "") -> dict:
+        """Admit a pinned preview request once, then track it through reservation."""
         if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
             raise ValueError("Invalid preview request ID")
-        with self._lock:
-            if not self._preview_request_lock.acquire(blocking=False):
-                return {"ok": False, "busy": True, "error": "A preview request is still running"}
-        try:
-            action = release_controls.restore_preview if restore else release_controls.apply_pr
-            return action(self, body)
-        finally:
+        if request_id or guard:
+            if not request_id or not re.fullmatch(r"[0-9a-f]{32}", guard):
+                raise ValueError("A preview request ID requires a valid preview request guard")
+        with ExitStack() as admission:
             with self._lock:
-                if request_id:
-                    self._last_preview_request_id = request_id
-                self._preview_request_lock.release()
+                if request_id and request_id == self._last_preview_request_id:
+                    return {"ok": False, "error": "This preview request was already processed. Check update status."}
+                if guard and guard != self._preview_request_guard:
+                    return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
+                if not self._preview_request_lock.acquire(blocking=False):
+                    return {"ok": False, "busy": True, "error": "A preview request is still running"}
+                if not admission.enter_context(hub.plugin_update_guard()):
+                    self._preview_request_lock.release()
+                    return {"ok": False, "busy": True, "error": "A plugin update is still running"}
+                self._preview_request_guard = uuid.uuid4().hex
+            try:
+                action = release_controls.restore_preview if restore else release_controls.apply_pr
+                return action(self, body)
+            finally:
+                with self._lock:
+                    if request_id:
+                        self._last_preview_request_id = request_id
+                    self._preview_request_lock.release()
+
+    def update_plugins(self) -> dict:
+        """Admit plugin writes only when no ROMarr worker can restart the service."""
+        from . import selfupdate
+
+        return hub.update_plugins(
+            updater_reserved=lambda: selfupdate.worker_reserved(selfupdate.detect()))
 
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
@@ -9730,12 +10011,15 @@ class ROMarr:
             return selfupdate.docker_guidance()
         if not env.can_apply:
             return {"ok": False, "error": env.detail}
-        with self._lock:
+        with self._lock, hub.plugin_update_guard() as plugin_idle:
+            if not plugin_idle:
+                return {"ok": False, "busy": True, "error": "A plugin update is still running"}
             if self._preview_request_lock.locked():
                 return {"ok": False, "busy": True, "error": "A preview request is still running"}
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
             revision = ""
+            check_id = None
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
             if displayed_target is not None:
@@ -9744,13 +10028,19 @@ class ROMarr:
                 if release_controls.active_preview(env):
                     return {"ok": False, "stale": True,
                             "error": "A pull request preview is active. Restore your previous build before installing an update."}
-                check = self._update_check_from_settings(self.store.settings)
+                check = self._update_check_from_settings(
+                    self.store.settings, in_progress=self._update_check_lock.locked())
                 candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
                 if (check["state"] != "available" or check["in_progress"]
                         or not candidate or displayed_target.get("channel") != channel
                         or displayed_target.get("candidate") != candidate):
                     return {"ok": False, "stale": True,
                             "error": "The available update changed. Check again before installing."}
+                # Older target objects use the current matching check receipt.
+                check_id = displayed_target.get("check_id", check["last_success_id"])
+                if not check_id or check_id != check["last_success_id"] or check["apply_check_consumed"]:
+                    return {"ok": False, "stale": True,
+                            "error": "The update check is no longer valid for installation. Check again before installing."}
                 if channel == "nightly":
                     revision = candidate
             if expected_channel and (
@@ -9767,9 +10057,10 @@ class ROMarr:
             except (TypeError, ValueError):
                 stall = 0
             if selfupdate.queue_busy(self.queue, stall_minutes=stall):
+                retry = ("the next daily check can try again"
+                         if expected_channel else "try again when downloads and imports finish")
                 return {"ok": False, "deferred": True,
-                        "error": "downloads or imports are in flight; the update "
-                                 "will apply on the next daily check"}
+                        "error": f"Downloads or imports are in flight. No update started; {retry}."}
             if channel in ("alpha", "beta", "rc") and (
                     self.store.settings.get("_update_checked_channel") != channel
                     or self.store.settings.get("_update_state") != "available"):
@@ -9783,8 +10074,24 @@ class ROMarr:
                 return {"ok": False, "error": why}
             # The same lock protects HTTP settings writes. The target remains
             # pinned to the checked release, never re-read as origin/main.
+            # Persist consumption before launch so recovery on the same build
+            # cannot make that browser receipt usable again.
+            if check_id is not None:
+                settings = self.store.settings
+                previous = settings.get("_update_consumed_check_id")
+                settings["_update_consumed_check_id"] = check_id
+                try:
+                    self.store.save(raise_on_error=True)
+                except OSError:
+                    if previous is None:
+                        settings.pop("_update_consumed_check_id", None)
+                    else:
+                        settings["_update_consumed_check_id"] = previous
+                    return {"ok": False, "error": "Could not save the update receipt. No update was started."}
             result = (selfupdate.launch(env, target, expected_revision=revision)
                       if revision else selfupdate.launch(env, target))
+            if check_id is not None and not result.get("ok"):
+                result["check_required"] = True
         if result.get("ok"):
             self.store.record(Event(kind="update", game="", platform="",
                                     release=VERSION,
@@ -9795,21 +10102,22 @@ class ROMarr:
 
     def update_status(self) -> dict:
         """Expose the current verdict separately from cached release and errors."""
-        from . import selfupdate
+        from . import selfupdate, update_safety
 
         env = selfupdate.detect()
+        worker_available = env.can_apply and update_safety.worker_tools_available()
         check = self._update_check_view()
         configured = bool(self.store.settings.get("auto_update", False))
         scheduled = bool(self.store.settings.get("update_check", True))
         development = get_build_info(VERSION).get("type") == "development"
-        effective = (configured and scheduled and env.can_apply
+        effective = (configured and scheduled and worker_available
                      and check["channel"] == "stable"
                      and _comparable_version(VERSION) and not development)
         if not configured:
             capability_reason = "disabled"
         elif not scheduled:
             capability_reason = "update_check_disabled"
-        elif not env.can_apply:
+        elif not worker_available:
             capability_reason = "install_cannot_self_update"
         elif check["channel"] in ("alpha", "beta", "rc"):
             capability_reason = "preview_channel_manual_apply"
@@ -9821,11 +10129,16 @@ class ROMarr:
             capability_reason = "development_build"
         else:
             capability_reason = "enabled"
+        with self._lock:
+            preview_pending = self._preview_request_lock.locked()
+            last_preview_request_id = self._last_preview_request_id
+            preview_request_guard = self._preview_request_guard
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
-            "preview_request_pending": self._preview_request_lock.locked(),
-            "last_preview_request_id": self._last_preview_request_id,
+            "preview_request_pending": preview_pending,
+            "last_preview_request_id": last_preview_request_id,
+            "preview_request_guard": preview_request_guard,
             "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
@@ -9835,7 +10148,8 @@ class ROMarr:
                              if key not in ("latest_version", "update_available")},
             "install": {"kind": env.kind, "detail": env.detail,
                         "branch": env.branch, "commit": env.commit,
-                        "repo": env.repo, "can_apply": env.can_apply},
+                        "repo": env.repo, "can_apply": env.can_apply,
+                        "worker_tools_available": worker_available},
             "settings": {
                 "update_check": scheduled,
                 "auto_update": configured,
@@ -10466,7 +10780,7 @@ class ROMarr:
         if name == "ApplyUpdate":
             return self.apply_update()
         if name == "PluginUpdate":
-            return hub.update_plugins()
+            return self.update_plugins()
         if name == "RefreshLibrary":
             self.request_library_refresh()
             counted, failed = 0, []
@@ -11827,7 +12141,8 @@ def make_handler(service: ROMarr):
                     (query.get("platform") or [""])[0],
                     (query.get("id") or [""])[0],
                     (query.get("title") or [""])[0],
-                    (query.get("source") or [""])[0]))
+                    (query.get("source") or [""])[0],
+                    (query.get("library_id") or [""])[0]))
             if route.path == "/api/v1/queue":
                 return self._json(200, {
                     "items": service.queue_rows(),
@@ -11916,7 +12231,8 @@ def make_handler(service: ROMarr):
                     result = EmulatorHub(service.store.path.parent).catalog(
                         (query.get("q") or [""])[0], int((query.get("offset") or ["0"])[0]),
                         int((query.get("limit") or ["60"])[0]),
-                        host_platform=(query.get("host_platform") or [""])[0])
+                        host_platform=(query.get("host_platform") or [""])[0],
+                        system_family=(query.get("system_family") or [""])[0])
                     return self._json(200, result)
                 except (ValueError, OSError):
                     return self._json(400, {"error": "Could not load this catalog page"})
@@ -11952,6 +12268,50 @@ def make_handler(service: ROMarr):
                     return self._json(200, result)
                 except (ValueError, requests.RequestException):
                     return self._json(400, {"error": "Could not check this upstream release. Use its downloads page."})
+            if route.path == "/api/v1/systems/readiness":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    plat = (query.get("platform") or [""])[0].strip()
+                    result = mgr.system_readiness(plat) if plat else mgr.list_systems()
+                    return self._json(200, result)
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+                except OSError:
+                    return self._json(500, {"error": "Could not inspect system readiness"})
+            if route.path == "/api/v1/storefronts":
+                try:
+                    from .storefronts import StorefrontManager
+                    return self._json(200, StorefrontManager(service.store.path.parent).overview())
+                except Exception as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/games":
+                try:
+                    from .storefronts import StorefrontManager
+                    store_id = (query.get("store") or [""])[0].strip() or None
+                    return self._json(200, StorefrontManager(service.store.path.parent).list_games(store_id))
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/auth-url":
+                try:
+                    from .storefronts import StorefrontManager
+                    store_id = (query.get("store") or [""])[0].strip()
+                    return self._json(200, StorefrontManager(service.store.path.parent).auth_url(store_id))
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/agent/capabilities":
+                try:
+                    from .local_agent import LocalAgent
+                    return self._json(200, LocalAgent(service.store.path.parent).capabilities())
+                except Exception as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/wine/status":
+                try:
+                    from .backends import WineProtonRunner
+                    runner = WineProtonRunner(service.store.path.parent)
+                    return self._json(200, {**runner.status(), "prefixes": runner.list_prefixes()})
+                except Exception as err:
+                    return self._json(400, {"error": str(err)})
             if route.path == "/api/v1/cartridge/status":
                 try:
                     return self._json(200, CartridgeHub(service.store.path.parent).status())
@@ -12595,6 +12955,10 @@ def make_handler(service: ROMarr):
                 return self._json(200, hub.exo2romm_status())
             if route.path == "/api/v1/hub/compressatorium":
                 return self._json(200, _compressatorium_status(service))
+            if route.path == "/api/v1/conversion/formats":
+                return self._json(*conversion_api.formats(query))
+            if route.path == "/api/v1/conversion/runs":
+                return self._json(*conversion_api.runs(service, query))
             if route.path == "/api/v1/hub/mdm":
                 return self._json(200, _mdm_status())
             if route.path == "/api/v1/arcade-punks":
@@ -12909,13 +13273,11 @@ def make_handler(service: ROMarr):
                 try:
                     if not isinstance(body, dict):
                         raise ValueError("Expected an object")
-                    if route.path.endswith("/apply"):
+                    if route.path.endswith(("/apply", "/restore")):
                         result = service.run_preview_request(
-                            body, request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
-                    elif route.path.endswith("/restore"):
-                        result = service.run_preview_request(
-                            body, restore=True,
-                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
+                            body, restore=route.path.endswith("/restore"),
+                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""),
+                            guard=self.headers.get("X-ROMarr-Preview-Guard", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)
@@ -13629,6 +13991,12 @@ def make_handler(service: ROMarr):
                     "ok": got.ok, "url": got.url, "host": got.host,
                     "reason": got.reason,
                 })
+            if route.path == "/api/v1/conversion/preview":
+                return self._json(*conversion_api.preview(service, body))
+            if route.path == "/api/v1/conversion/run":
+                return self._json(*conversion_api.run(service, body))
+            if route.path == "/api/v1/conversion/cleanup":
+                return self._json(*conversion_api.cleanup(service, body))
             if route.path == "/api/v1/hub/compressatorium":
                 from . import compressatorium_plugin
                 payload = body if isinstance(body, dict) else {}
@@ -13885,6 +14253,18 @@ def make_handler(service: ROMarr):
                     log.warning("Core installation failed: %s", type(err).__name__)
                     return self._json(400, {"error": str(err) if isinstance(err, (ValueError, scanners.ScanUnavailable))
                                            else "Could not install this core"})
+            if route.path == "/api/v1/emulators/auto-install":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    slug = str(body.get("id") or "").strip().lower()
+                    if not slug:
+                        raise ValueError("Emulator id is required")
+                    result = mgr._install_emulator_latest(slug, scanner=service.scan_installation)
+                    return self._json(200, result)
+                except (ValueError, OSError, RuntimeError, requests.RequestException, scanners.ScanUnavailable) as err:
+                    log.warning("Emulator auto-install failed: %s", type(err).__name__)
+                    return self._json(400, {"error": str(err) if isinstance(err, (ValueError, RuntimeError, scanners.ScanUnavailable)) else "Emulator auto-install failed"})
             if route.path == "/api/v1/emulators/install":
                 try:
                     emulator_hub = EmulatorHub(service.store.path.parent)
@@ -13914,6 +14294,177 @@ def make_handler(service: ROMarr):
                     result = cartridge_hub.launch(port=port_val, game_id=str(body.get("game_id") or "") or None)
                     return self._json(200, result)
                 except Exception as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/systems/setup":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    prefer = body.get("prefer_standalone")
+                    result = mgr.setup_system(
+                        str(body.get("platform") or ""),
+                        quality=str(body.get("quality") or "recommended"),
+                        prefer_standalone=bool(prefer) if prefer is not None else None,
+                        emulator_override=(str(body.get("emulator") or "").strip() or None),
+                        install_binary=body.get("install_binary", True) is not False,
+                        install_core=body.get("install_core", True) is not False,
+                        fullscreen=bool(body.get("fullscreen", False)),
+                        scanner=service.scan_installation,
+                    )
+                    return self._json(200, result)
+                except (ValueError, OSError, requests.RequestException, scanners.ScanUnavailable) as err:
+                    log.warning("System setup failed: %s", type(err).__name__)
+                    return self._json(400, {"error": str(err) if isinstance(err, (ValueError, scanners.ScanUnavailable)) else "System setup failed"})
+            if route.path == "/api/v1/systems/directories":
+                try:
+                    from . import presets as _presets
+                    return self._json(200, {"ok": True, "directories": _presets.save_directories(service.store.path.parent, dict(body))})
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/systems/autofind":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    extra = body.get("folders") if isinstance(body.get("folders"), list) else []
+                    return self._json(200, mgr.auto_find(extra_folders=[str(x) for x in extra]))
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/systems/preset":
+                try:
+                    from . import presets as _presets
+                    result = _presets.apply_preset(
+                        service.store.path.parent,
+                        str(body.get("platform") or ""),
+                        quality=str(body.get("quality") or "recommended"),
+                        emulator_override=(str(body.get("emulator") or "").strip() or None),
+                        fullscreen=bool(body.get("fullscreen", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err) if isinstance(err, ValueError) else "Could not apply preset"})
+            if route.path == "/api/v1/systems/launch":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    prefer = body.get("prefer_standalone")
+                    fs = body.get("fullscreen")
+                    result = mgr.launch_game(
+                        str(body.get("platform") or ""),
+                        str(body.get("rom_path") or ""),
+                        prefer_standalone=bool(prefer) if prefer is not None else None,
+                        fullscreen=bool(fs) if fs is not None else None,
+                        dry_run=bool(body.get("dry_run", False)),
+                        allowed_roots=[service.store.path.parent],
+                    )
+                    return self._json(200, result)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/auth":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    result = mgr.authenticate(str(body.get("store") or ""), dict(body))
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/logout":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    return self._json(200, mgr.logout(str(body.get("store") or "")))
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/install":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    result = mgr.install_game(
+                        str(body.get("store") or ""),
+                        str(body.get("app_id") or ""),
+                        install_dir=body.get("install_dir"),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/launch":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    result = mgr.launch_game(
+                        str(body.get("store") or ""),
+                        str(body.get("app_id") or ""),
+                        wine_prefix=body.get("wine_prefix"),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/agent/execute":
+                try:
+                    from .local_agent import LocalAgent
+                    agent = LocalAgent(service.store.path.parent)
+                    result = agent.execute_action(str(body.get("action") or ""), body.get("payload") or {})
+                    return self._json(200, result)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/wine/prefix":
+                try:
+                    from .backends import WineProtonRunner
+                    runner = WineProtonRunner(service.store.path.parent)
+                    result = runner.create_prefix(
+                        str(body.get("name") or ""),
+                        recipe=str(body.get("recipe") or "generic"),
+                        proton_path=str(body.get("proton_path") or ""),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/wine/launch":
+                try:
+                    from .backends import WineProtonRunner
+                    runner = WineProtonRunner(service.store.path.parent)
+                    result = runner.launch_windows_exe(
+                        str(body.get("prefix") or ""),
+                        str(body.get("exe_path") or ""),
+                        args=list(body.get("args") or []),
+                        use_umu=body.get("use_umu", True) is not False,
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/proxmox/vm":
+                try:
+                    from .backends import ProxmoxVMController
+                    ctrl = ProxmoxVMController(
+                        str(body.get("host") or ""),
+                        str(body.get("token_id") or ""),
+                        str(body.get("token_secret") or ""),
+                        port=int(body.get("port") or 8006),
+                        verify_ssl=bool(body.get("verify_ssl", False)),
+                    )
+                    op = str(body.get("action") or "list").strip().lower()
+                    node = str(body.get("node") or "").strip()
+                    if op == "nodes":
+                        result = {"ok": True, "nodes": ctrl.list_nodes()}
+                    elif op == "list":
+                        result = {"ok": True, "vms": ctrl.list_vms(node)}
+                    elif op == "status":
+                        result = {"ok": True, "vm": ctrl.vm_status(node, int(body["vmid"]))}
+                    elif op == "start":
+                        result = ctrl.start_vm(node, int(body["vmid"]))
+                    elif op == "stop":
+                        result = ctrl.stop_vm(node, int(body["vmid"]), graceful=body.get("graceful", True) is not False)
+                    elif op == "clone":
+                        result = ctrl.clone_gaming_vm(
+                            node, int(body["template_vmid"]), int(body["new_vmid"]), str(body.get("name") or ""),
+                            full=bool(body.get("full", False)),
+                        )
+                    else:
+                        raise ValueError(f"Unsupported Proxmox action: {op}")
+                    return self._json(200, result)
+                except (ValueError, KeyError, requests.RequestException) as err:
                     return self._json(400, {"error": str(err)})
             if route.path == "/api/v1/emulators/plug-and-play":
                 try:
@@ -13971,11 +14522,17 @@ def make_handler(service: ROMarr):
                         str(body.get("directory") or ""),
                         delete_originals=bool(body.get("delete_originals")),
                         dry_run=bool(body.get("dry_run"))))
+                if name == "UpdateCheck" and "request_id" in body:
+                    request_id = body["request_id"]
+                    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                        return self._json(400, {"error": "Invalid update check request ID"})
+                    return self._json(200, service.check_update(manual=True, request_id=request_id))
                 if name == "ApplyUpdate" and "target" in body:
                     target = body["target"]
                     if (not isinstance(target, dict)
                             or not isinstance(target.get("channel"), str)
-                            or not isinstance(target.get("candidate"), str)):
+                            or not isinstance(target.get("candidate"), str)
+                            or ("check_id" in target and not isinstance(target["check_id"], str))):
                         return self._json(400, {"error": "Invalid update target"})
                     return self._json(200, service.apply_update(displayed_target=target))
                 return self._json(200, service.run_command(name))
@@ -14041,8 +14598,8 @@ def make_handler(service: ROMarr):
                 from urllib.parse import unquote
 
                 entry_id = unquote(route.path[len("/api/v1/blocklist/"):])
-                removed = service.unblock(entry_id)
-                return self._json(200 if removed else 404, {"deleted": removed})
+                outcome = service.unblock_and_recover(entry_id)
+                return self._json(200 if outcome.get("deleted") else 404, outcome)
             if route.path.startswith("/api/v1/library/"):
                 item_id = route.path[len("/api/v1/library/"):]
                 with service._metadata_lock:
