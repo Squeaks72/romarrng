@@ -1573,6 +1573,20 @@ const mdLite=text=>{
   return html;
 };
 
+function pluginBrowserLink(row){
+  if(row.browser_assisted!==true) return '';
+  const value=row.url;
+  if(typeof value==='string' && /^https?:\/\/[^/]/i.test(value) && !/[\u0000-\u0020\u007f\\]/.test(value)){
+    try{
+      const url=new URL(value);
+      if(url.hostname && !url.username && !url.password){
+        return '<div><a href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">Open in browser</a></div>';
+      }
+    }catch{/* A malformed URL cannot be opened. */}
+  }
+  return '<div class="help">Browser link unavailable</div>';
+}
+
 // One installed plugin's own page: what it is, what it still needs, its
 // settings from its manifest, how to use it, a way to try it, and its README.
 const pluginDashboard=async(slug,onBack)=>{
@@ -1683,7 +1697,8 @@ const pluginDashboard=async(slug,onBack)=>{
     b.disabled=false;
     if(r.rows) out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
       +(r.rows.length?'<table class="pd-table"><tr><th>Title</th><th>Platform</th><th>Size</th></tr>'
-        +r.rows.map(x=>'<tr><td>'+esc(x.title||'')+'</td><td>'+esc(x.platform||'')+'</td><td>'
+        +r.rows.map(x=>'<tr><td>'+esc(x.title||'')
+          +pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
           +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td></tr>').join('')+'</table>'
         :'<p class="help">No results from this plugin for that search.</p>');
     else out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
@@ -1881,17 +1896,24 @@ RENDER.hub=async()=>{
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
         +'can reach any host and read any file ROMarr can.</div>');
     const acq=hs.acquisition||'';
+    const browserSources=hs.browser_search_plugins||[];
+    const interactiveSources=(hs.searchable_plugins||[]).filter(slug=>!browserSources.includes(slug));
+    const browserNote=hs.available!==false && browserSources.length
+      ?'<div class="panel-note"><b>Browser-assisted search.</b> Enabled sources: '+esc(browserSources.join(', '))
+        +'. Open the plugin below and use Try it. Sign in to the source in the same browser to continue.</div>'
+      :'';
     const acqNote=hs.available===false
       ?'<div class="panel-note panel-warn"><b>ROM Hub is not available in this install.</b> '
         +'<a href="https://github.com/BlizzHacker/romarr/blob/main/docs/PLUGINS.md" target="_blank" rel="noopener">See the installation guide</a>.</div>'
-      :acq==='ready'
+      :acq==='ready' && interactiveSources.length
         ?'<div class="panel-note" style="border-left:3px solid var(--ok)"><b>Ready for search.</b> Enabled sources: '
-          +esc((hs.searchable_plugins||[]).join(', '))+'. Choose Interactive Search to try one.</div>'
+          +esc(interactiveSources.join(', '))+'. Choose Interactive Search to try one.</div>'
         :acq==='selective'
           ?'<div class="panel-note"><b>MiNERVA is ready for search.</b> Exact files go to your torrent client. '
             +'Set up ROM Hub downloads to use sources that fetch files directly.</div>'
+        :browserSources.length && !interactiveSources.length ? ''
         :'<div class="panel-note"><b>Finish connecting a source.</b> '
-          +((hs.searchable_plugins||[]).length
+          +(interactiveSources.length
             ?'Your sources are enabled. Use Set up ROM Hub downloads above to choose where downloads are saved.'
             :'Install and enable a search source below, then use Set up ROM Hub downloads to choose a download folder.')
           +'</div>';
@@ -1973,7 +1995,7 @@ RENDER.hub=async()=>{
       +'Keep the ROMarr admin interface on a private network. You can also connect Yarr.It to Radarr, Sonarr, and other supported services.</p>'
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr to Yarr.It ↗</a></div>'
-      +botCard+acqNote+'<div class="card"><h3>Plugins'
+      +botCard+acqNote+browserNote+'<div class="card"><h3>Plugins'
       +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +pluginSources(d)
       +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
@@ -5455,7 +5477,8 @@ RENDER.stats=async()=>{
       <p class="help">Verify what is already on the shelf: every file hashed
         against your DATs — <b>bad dump</b> means right size, wrong bytes
         (bit rot or tampering) — and byte-identical duplicates found by
-        hash. One platform per run; it works in the background.</p>
+        hash. ZIP, ZIPX, 7z and RAR are read in place, including disc tracks
+        and multi-file sets. 7z and RAR require libarchive bsdtar. One platform per run.</p>
       <div class="row">
         <select id="au-plat"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
           `<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
@@ -5464,7 +5487,8 @@ RENDER.stats=async()=>{
       <div id="au-quarantine" style="margin-top:10px"></div></div>
     <div class="card"><h3>Fix existing filenames</h3>
       <p class="help">ROMarr suggests canonical names only for files it verifies
-        against an exact, single-file DAT entry. Review the old and new path,
+        against an exact, single-file DAT entry. ZIP, ZIPX and 7z archives keep their format.
+        Review the old and new path,
         select what you want, then confirm. Disc sets and ambiguous matches stay put.
         In flat layouts, files in a subfolder move to the platform folder; empty folders are left alone. Nested layouts are left untouched with an explanation.</p>
       <div class="row"><select id="rn-plat"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
@@ -5519,6 +5543,7 @@ RENDER.stats=async()=>{
       ${a.scanned||0} scanned · ${a.verified||0} verified ·
       <b style="color:${a.bad?'var(--bad)':'inherit'}">${a.bad||0} bad</b> ·
       ${a.unknown||0} unknown · ${allDupes.length} duplicate(s)</p>
+      ${a.archive_skipped?'<p class="help">'+esc(a.archive_skipped)+' archive(s) could not be verified. Check for missing tracks, split volumes, unreadable files, or an unavailable decoder.</p>':''}
       ${(a.bad_files||[]).length?`<details><summary class="help"
         style="cursor:pointer;margin:0">Bad dumps</summary>
         <div style="color:var(--dim);font-size:12px">${a.bad_files.map(f=>
@@ -9487,7 +9512,7 @@ function collectionsPlanHtml(d,platform,passMinutes){
     +'<div style="font-size:22px;font-weight:600;color:'+colour+'">'+n+'</div>'
     +'<div class="help" style="margin:0">'+label+'</div></div>';
   const pill=t=>t.status==='verified'
-    ?'<span class="pill" style="background:var(--ok);color:#08210d" title="On disk and hash-verified against the DAT when it was imported">verified</span>'
+    ?'<span class="pill" style="background:var(--ok);color:#08210d" title="On disk and hash-verified against the DAT">verified</span>'
     :t.status==='bad'
       ?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="On disk, but a DAT marks this dump as bad. Replace it.">bad dump</span>'
       :t.status==='missing'
