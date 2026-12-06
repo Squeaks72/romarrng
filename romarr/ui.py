@@ -1590,13 +1590,15 @@ function pluginBrowserLink(row){
 // One installed plugin's own page: what it is, what it still needs, its
 // settings from its manifest, how to use it, a way to try it, and its README.
 const pluginDashboard=async(slug,onBack)=>{
-  const p=$('#page');
+  const p=$('#page'), version=pageVersion;
+  const current=()=>activePage==='hub'&&pageVersion===version;
   p.innerHTML='<div class="empty">Opening '+esc(slug)+'…</div>';
   let d;
   try{d=await j('/api/v1/hub/plugin/detail?slug='+encodeURIComponent(slug));}
   catch(e){d={ok:false,error:'ROMarr did not answer.'};}
+  if(!current()) return;
   const back='<button class="mini" id="pd-back">&larr; All plugins</button>';
-  const reopen=()=>pluginDashboard(slug,onBack);
+  const reopen=()=>{if(current()) pluginDashboard(slug,onBack);};
   if(!d.ok){
     p.innerHTML=back+'<div class="panel-note panel-warn">'+esc(d.error||'Could not open this plugin.')+'</div>';
     $('#pd-back').onclick=onBack; return;
@@ -1623,6 +1625,7 @@ const pluginDashboard=async(slug,onBack)=>{
       +'" value="'+esc(f.value==null?'':String(f.value))+'">'+help+'</div>';
   };
   const caps=d.capabilities||[];
+  const canSync=caps.includes('sync')&&d.enabled;
   const tries=[];
   if(caps.includes('search')) tries.push('<div class="pd-field"><label>Search this plugin only</label>'
     +'<div class="row"><input type="text" id="pd-q" placeholder="Game title, for example Super Metroid" maxlength="200">'
@@ -1656,6 +1659,11 @@ const pluginDashboard=async(slug,onBack)=>{
       +'<button class="btn" type="submit">Save settings</button></form>'
       :'<p class="help">This plugin has no settings.</p>')
     +'</div>'
+    +(canSync?'<div class="pd-box"><h3>Source sync</h3>'
+      +'<button class="mini" id="pd-sync">Sync now</button>'
+      +'<p id="pd-sync-message" class="help" role="status"></p>'
+      +'<progress id="pd-sync-progress" aria-label="Source sync progress" hidden></progress>'
+      +'<div id="pd-sync-results"></div></div>':'')
     +(tries.length?'<div class="pd-box"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
     +'</div>'
     +(d.terms?'<div class="panel-note"><b>Terms.</b> '+esc(d.terms)+'</div>':'')
@@ -1668,6 +1676,56 @@ const pluginDashboard=async(slug,onBack)=>{
     toast(r.ok?(d.enabled?'Disabled ':'Enabled ')+d.name:(r.err||r.error||'Could not change it'));
     reopen();
   };
+  const sync=$('#pd-sync');
+  const pollInterval=800;
+  let timer, retryDelay=pollInterval, statusRequest=0;
+  const ownsSync=()=>current()&&sync?.isConnected&&$('#pd-sync')===sync;
+  async function pollSync(){
+    if(!ownsSync()) return;
+    clearTimeout(timer);
+    const request=++statusRequest;
+    const status=await j('/api/v1/hub/plugin/sync?slug='+encodeURIComponent(slug)).catch(()=>null);
+    if(!ownsSync()||request!==statusRequest) return;
+    const message=$('#pd-sync-message'), progress=$('#pd-sync-progress'), results=$('#pd-sync-results');
+    const submit=$('#pd-form button[type=submit]');
+    if(!status?.ok){
+      message.textContent='Could not read sync progress. Retrying…';
+      if(ownsSync()) timer=setTimeout(pollSync,retryDelay);
+      retryDelay=Math.min(5000,retryDelay*2);
+      return;
+    }
+    retryDelay=pollInterval;
+    const running=status.state==='running';
+    sync.disabled=running;
+    if(submit) submit.disabled=running;
+    message.textContent=(running&&status.total?status.done+' / '+status.total+' · ':'')+(status.message||'');
+    progress.hidden=!running;
+    if(status.total){
+      progress.max=status.total;
+      progress.value=status.done;
+    }else progress.removeAttribute('value');
+    const rows=status.result?.sources||[];
+    results.innerHTML=rows.length?'<table class="pd-table"><thead><tr><th>Source</th><th>Entries</th>'
+      +'<th>Indexes</th><th>Skipped</th><th>Result</th></tr></thead><tbody>'
+      +rows.map(x=>'<tr><td>'+esc(x.name||x.url||'Source')+'</td><td>'+esc(String(x.entries??'—'))
+        +'</td><td>'+esc(String(x.indexes??'—'))+'</td><td>'+esc(String(x.skipped??'—'))
+        +'</td><td>'+esc(x.error||(x.ok?'Synced':'Failed'))+'</td></tr>').join('')+'</tbody></table>':'';
+    if(running&&ownsSync()) timer=setTimeout(pollSync,pollInterval);
+  }
+  if(sync){
+    sync.onclick=async()=>{
+      sync.disabled=true;
+      clearTimeout(timer);
+      ++statusRequest;
+      const result=await fetch('/api/v1/hub/plugin/sync-start',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({slug})})
+        .then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
+      if(!ownsSync()) return;
+      if(!result.ok) toast(result.error||'Could not start sync.');
+      pollSync();
+    };
+    pollSync();
+  }
   const form=$('#pd-form');
   if(form) form.onsubmit=async e=>{
     e.preventDefault();
@@ -1680,7 +1738,7 @@ const pluginDashboard=async(slug,onBack)=>{
     const btn=form.querySelector('button[type=submit]'); btn.disabled=true;
     const r=await fetch('/api/v1/hub/plugin/config',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug,values,secrets,clear})}).then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
-    if(r.ok){toast('Settings saved'); reopen();}
+    if(r.ok){toast(r.sync?'Settings saved. Sync started.':'Settings saved'); reopen();}
     else{btn.disabled=false; toast(r.error||'Could not save the settings');}
   };
   p.querySelectorAll('button[data-run]').forEach(b=>b.onclick=async()=>{
@@ -1755,11 +1813,16 @@ RENDER.hub=async()=>{
       .catch(()=>({items:[],facets:{capabilities:[],platforms:[]},error:'ROM Hub unreachable'}));
   };
 
+  const repairAction=pl=>'<span class="help">Repair needed</span>'
+    +(pl.repair_available?'<button class="mini accent" data-act="repair" data-slug="'
+      +esc(pl.slug)+'">Repair</button>':'');
   const card=pl=>{
     const caps=(pl.capabilities||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
     const net=(pl.network||[]).slice(0,2).join(', ');
     const action = pl.runnable===false
       ? '<span class="help" style="margin:0" title="Plugins run on a ROMarr server or desktop install.">Server or desktop only</span>'
+      : pl.broken
+      ? repairAction(pl)
       : pl.installed
       ? '<span class="'+(pl.enabled?'dot-ok':'dot-off')+'"></span>'
         +'<span class="help" style="margin:0">'+(pl.enabled?'Enabled':'Disabled')+'</span>'
@@ -1769,7 +1832,7 @@ RENDER.hub=async()=>{
       : '<button class="mini accent" data-act="install" data-slug="'+esc(pl.slug)+'">Install'
         +(pl.key_required?' · key needed':'')+'</button>';
     const ia=hs.archive_org_auth||{};
-    const authForm=(pl.slug==='archive-org'&&pl.installed)
+    const authForm=(pl.slug==='archive-org'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Archive.org login</b>'
         +'<p class="help">'+(ia.external
           ?'Managed by external credentials (read-only here).'
@@ -1787,7 +1850,7 @@ RENDER.hub=async()=>{
           +'</div></form>')
         +'</div>' : '';
     const cm=hs.compressatorium||{};
-    const cmForm=(pl.slug==='compressatorium'&&pl.installed)
+    const cmForm=(pl.slug==='compressatorium'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Compressatorium connection</b>'
         +'<p class="help">'+(cm.source==='env'
           ?'Set by COMPRESSATORIUM_URL ('+esc(cm.url||'')+'); the environment wins over these fields.'
@@ -1819,9 +1882,9 @@ RENDER.hub=async()=>{
       +(current===value?' selected':'')+'>'+esc(label)+'</option>';
     // A failed status request must not show an editable form full of
     // defaults: saving it would overwrite the shared configuration.
-    const mdForm=(pl.slug==='mdm'&&pl.installed&&!hs.mdm)
+    const mdForm=(pl.slug==='mdm'&&pl.installed&&!pl.broken&&!hs.mdm)
       ?'<div style="margin-top:12px"><p class="help">Mister Download Manager settings could not be loaded. Reload the page to change them.</p></div>'
-      :(pl.slug==='mdm'&&pl.installed)
+      :(pl.slug==='mdm'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Mister Download Manager settings</b>'
         +'<p class="help">'+(md.configured
           ?'The Standalone Direct HTTP and BitTorrent (MDM) download clients use these settings ('
@@ -1850,7 +1913,7 @@ RENDER.hub=async()=>{
     const ap=hs.arcade_punks||{};
     const apRoutes=ap.routes||{};
     const apKinds=[['nzb','NZB'],['torrent','Torrent'],['mega','Mega'],['rapidgator','Rapidgator']];
-    const apForm=(pl.slug==='arcade-punks'&&pl.installed)
+    const apForm=(pl.slug==='arcade-punks'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Download an Arcade Punks link</b>'
         +'<p class="help">Members: copy a link from the download area of a post and paste it here. '
         +apKinds.map(([k,label])=>label+' &rarr; '+(apRoutes[k]?esc(apRoutes[k]):'no client set up')).join(' &middot; ')
@@ -1870,7 +1933,7 @@ RENDER.hub=async()=>{
         +((ap.hints||{}).nzbget||[]).map(step=>'<li>'+esc(step)+'</li>').join('')
         +'<li>Newsgroup: '+esc(((ap.hints||{}).newsgroups||[]).join(', '))+'</li></ol></details>'
         +'<p class="help">'+esc(ap.credit||'')+'</p></div>' : '';
-    return '<div class="pcard'+(pl.installed?' installed':'')+'">'
+    return '<div class="pcard'+(pl.installed&&!pl.broken?' installed':'')+'">'
       +'<h4>'+esc(pl.name)+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
       +pluginOrigin(pl)
       +'<div class="desc">'+esc(pl.description||'No description supplied.')+'</div>'
@@ -1878,6 +1941,7 @@ RENDER.hub=async()=>{
       +(String(pl.repository||'').startsWith('https://')
         ?'<a href="'+esc(pl.repository)+'" target="_blank" rel="noopener">Instructions and source</a>':'')
       +(pl.key_required?'<div class="help">Requires an account or key. Check the instructions before installing.</div>':'')
+      +(pl.broken?'<div class="help">'+esc(pl.problem||'The plugin files could not be loaded.')+'</div>':'')
       +'<div class="foot">'+action
       +(net?'<span class="net">reaches '+esc(net)+'</span>':'')+'</div>'
       +authForm+cmForm+mdForm+apForm+'</div>';
@@ -1947,7 +2011,7 @@ RENDER.hub=async()=>{
         const isEn=found?found.enabled:(hs.searchable_plugins||[]).includes(slug);
         return '<div class="proof-pill'+(isInst&&isEn?' ok':'')+'" title="'+esc(hint)+'">'
           +'<span><b>'+esc(label)+'</b></span>'
-          +(isInst
+          +(found?.broken?repairAction(found):isInst
             ?'<span class="pill" style="background:var(--ok);color:#08210d">'+(isEn?'Ready':'Installed')+'</span>'
               +'<button type="button" class="mini" data-open="'+esc(slug)+'">Open</button>'
             :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'">Install</button>')
@@ -2047,7 +2111,7 @@ RENDER.hub=async()=>{
       +'<button class="btn" id="exo-dry">Preview / Dry-Run (check dosbox.conf)</button>'
       +'<button class="btn ghost" id="exo-run">Repackage eXoDOS ZIPs</button>'
       +'<a class="btn ghost" href="https://github.com/derkommutator/eXo2romm" target="_blank" rel="noopener">Upstream: derkommutator/eXo2romm</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub-exo2romm" target="_blank" rel="noopener">ROM Hub Plugin Repo</a>'
+      +'<a class="btn ghost" href="https://git.romarr.app/romarr/rom-hub-exo2romm" target="_blank" rel="noopener">ROM Hub Plugin Repo</a>'
       +'</div>'
       +'<div id="exo-msg"></div></div>'
       +'<div class="panels">'
@@ -2422,6 +2486,7 @@ RENDER.hub=async()=>{
           +(e&&e.message?e.message:'ROMarr did not answer.');
       }
       hs=await j('/api/v1/hub/status').catch(()=>hs);
+      if(action==='repair'&&!actionError) toast('Plugin repaired.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
         return openDashboard(slug);
@@ -5475,7 +5540,7 @@ RENDER.stats=async()=>{
     <details class="adv"><summary>Advanced maintenance: Library audit &amp; Fix existing filenames</summary>
     <div class="card"><h3>Library audit</h3>
       <p class="help">Verify what is already on the shelf: every file hashed
-        against your DATs — <b>bad dump</b> means right size, wrong bytes
+        against your DATs — <b>bad dump</b> means the checksums conflict
         (bit rot or tampering) — and byte-identical duplicates found by
         hash. ZIP, ZIPX, 7z and RAR are read in place, including disc tracks
         and multi-file sets. 7z and RAR require libarchive bsdtar. One platform per run.</p>
@@ -6441,6 +6506,8 @@ RENDER.media=()=>settingsPage('Media Management',
   'Where imported ROMs are filed. This must be the same path your library server scans.',
   fld('library_path','ROM library root',SETTINGS.library_path)
   +fld('dat_path','DAT directory',SETTINGS.dat_path||'')
+  +fld('decompress_path','Decompression folder',SETTINGS.decompress_path||'')
+  +'<p class="dim">Folder scanned by the Decompress task. Use a path ROMarr can access.</p>'
   +sel('library_layout','Folder structure',
      [['flat','Structure A — platform/rom'],['nested','Structure B — platform/roms/rom']],
      SETTINGS.library_layout||'flat',
@@ -6624,6 +6691,7 @@ RENDER.profiles=async()=>{
       ?rawGlobalMax
       :(rawPlatMax||(platInfo?(rawGlobalMax>0?Math.min(platInfo.max_size_mb,rawGlobalMax):platInfo.max_size_mb):rawGlobalMax));
     const minSeeders=getVal('min_seeders',1);
+    const protocol=(!isGlobal&&!(overrides||{}).preferred_protocol)?'':getVal('preferred_protocol','auto');
     const usenetMinAge=getVal('usenet_minimum_age_minutes',0);
     const usenetRetention=getVal('usenet_retention_days',0);
     const sizePref=getVal('size_preference','auto');
@@ -6723,6 +6791,16 @@ RENDER.profiles=async()=>{
           </div>
         </div>
         <div style="flex:1;min-width:260px">
+          <div class="field">
+            <label for="prof-protocol">Download protocol preference</label>
+            <select id="prof-protocol">
+              ${isGlobal?'':'<option value=""'+(protocol===''?' selected':'')+'>Use global setting</option>'}
+              <option value="auto"${protocol==='auto'?' selected':''}>Rank by score</option>
+              <option value="usenet"${protocol==='usenet'?' selected':''}>Prefer Usenet</option>
+              <option value="torrent"${protocol==='torrent'?' selected':''}>Prefer torrents</option>
+            </select>
+            <small>Use the other protocol when no preferred release qualifies.</small>
+          </div>
           <div class="field">
             <label>Usenet Minimum Age (minutes)</label>
             <input type="number" min="0" id="prof-usenet-min-age" value="${esc(usenetMinAge)}" placeholder="0">
@@ -6889,6 +6967,7 @@ RENDER.profiles=async()=>{
         patch.min_size_mb=minSz;
         patch.max_size_mb=maxSz;
         patch.min_seeders=seeders;
+        patch.preferred_protocol=$('#prof-protocol').value;
         patch.usenet_minimum_age_minutes=usenetAge;
         patch.usenet_retention_days=usenetKeep;
         patch.size_preference=sPref;
@@ -6909,6 +6988,7 @@ RENDER.profiles=async()=>{
           min_size_mb:minSz,
           max_size_mb:maxSz,
           min_seeders:seeders,
+          preferred_protocol:$('#prof-protocol').value,
           usenet_minimum_age_minutes:usenetAge,
           usenet_retention_days:usenetKeep,
           size_preference:sPref,
@@ -7379,7 +7459,7 @@ RENDER.general=async()=>{
        placeholder="git.example.com, forge.example.org">
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        Plugins install from GitHub, GitLab, Codeberg, sourcehut, Bitbucket,
-       git.moveweight.com and git.romarr.app. Add the host of your own git forge here, comma separated.
+       git.moveweight.com, git.romarr.app, git.blizzhackers.net and git.blizzhackers.com. Add the host of your own git forge here, comma separated.
        Only https sources are accepted.</div></div>`
   +`<div class="field"><label>GitHub token for ROM Hub plugins</label>
      <input type="password" data-k="_github_token" autocomplete="new-password" maxlength="255"
@@ -8814,7 +8894,14 @@ RENDER.setup=async()=>{
       +added(state.libraries)
       +'<div class="row">'+action('setup-folder','Use a folder')+action('setup-library','Connect a library server')+'</div>'
       +'<p class="help">Choose the path ROMarr can see, such as <code>/roms</code>. If you use Docker, mount your ROM folder into the container first. Use <b>Test</b> in the form to check the path before saving.</p>'
-      +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>';
+      +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>'
+      +'<h4 style="margin-top:20px">New to RomM? Set up a beautiful self-hosted library</h4>'
+      +'<p class="help"><b><a href="https://romm.app" target="_blank" rel="noopener">RomM</a></b> is an open-source, self-hosted ROM manager and browser player that pairs seamlessly with ROMarr. Every verified game you organize can trigger a RomM library scan automatically with box art, metadata, saves, and handheld companions (Argosy, Grout, Playnite). <i>ROMarr is an independent community tool and is not affiliated with or endorsed by the RomM team.</i></p>'
+      +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
+      +'<a class="btn ghost" href="https://docs.romm.app/latest/Getting-Started/Quick-Start-Guide/" target="_blank" rel="noopener">RomM Quick-Start Setup Guide</a>'
+      +'<a class="btn ghost" href="https://github.com/rommapp/romm" target="_blank" rel="noopener">RomM on GitHub</a>'
+      +'<a class="btn ghost" href="https://docs.romm.app/latest/ecosystem/" target="_blank" rel="noopener">RomM Ecosystem Apps</a>'
+      +'</div>';
   }else if(active===2){
     content='<h3>Choose what downloads your files</h3><p class="help">Download on the ROMarr host, or connect an app you already run. Choose the protocol your source provides.</p>'
       +added(state.download_clients)
@@ -8841,9 +8928,18 @@ RENDER.setup=async()=>{
       +'<div id="setup-dat-state">'+setupDatState(state)+'</div>'
       +'<div class="field"><label for="setup-dat-path">Folder containing your DAT files</label><input id="setup-dat-path" value="'+esc(state.dat_path)+'" placeholder="/dats"></div>'
       +action('setup-dats','Check and load DATs')+'<div id="setup-dat-result" role="status" class="testline"></div>'
-      +'<h4 style="margin-top:22px">Explore ROM Hub</h4><p class="help">ROM Hub is the plugin catalogue. Plugins can add supported search sources and download tools. Open a plugin’s details to check what it needs before installing.</p>'
-      +'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
-      +(!state.hub_available?'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>':'');
+      +'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
+      +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. Plugin repositories are hosted on dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) so your sources stay independent, fast, and always available.</p>'
+      +(state.hub_available
+        ?'<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">'
+          +'<button class="btn" id="setup-starter-plugins">1-Click Connect Official Forge &amp; Install Starter Plugins</button>'
+          +'<button class="btn ghost" id="setup-community-forges">Connect Community &amp; Unofficial Catalogs</button>'
+          +'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
+          +'</div>'
+          +'<div id="setup-hub-result" role="status" class="testline"></div>'
+          +'<p class="help"><b>Official starter pack</b> connects <code>git.romarr.app</code> and installs 5 freeware/homebrew sources (Archive.org, Homebrew Hub, Libretro Content, ScummVM Freeware, Universal-DB). <b>Community &amp; Unofficial catalogs</b> adds the MoveWeight, BlizzHackers, and Unofficial listings (all 60 plugins, including separated downloaders). See the <a href="https://github.com/BlizzHacker/rom-hub/wiki/Unofficial-search-plugins" target="_blank" rel="noopener">Unofficial Plugins Wiki</a> or <a href="https://romarr.app/#plugin-contact" target="_blank" rel="noopener">contact the maintainer</a>.</p>'
+        :'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
+          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>');
   }else{
     content='<h3>Choose your first small task</h3><p class="help">You’re ready to try one small task. Finishing this guide saves your choices; check History after your first import to confirm it worked. You can reopen this guide from <b>Settings → Setup Guide</b> whenever you need it.</p>'
       +(SETUP.mode==='organize'
@@ -8914,6 +9010,36 @@ RENDER.setup=async()=>{
     else toast('Could not enable built-in clients: '+errs.join('; '));
     if(btn)btn.disabled=false;
     saved();
+  });
+  bind('setup-starter-plugins',async()=>{
+    const btn=$('#setup-starter-plugins'),out=$('#setup-hub-result');
+    if(btn)btn.disabled=true;
+    if(out)out.textContent='Connecting git.romarr.app and installing starter plugins...';
+    const r=await j('/api/v1/hub/starter-pack',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(e=>({ok:false,error:e.message||'Request failed'}));
+    if(btn)btn.disabled=false;
+    if(r.ok){
+      const count=Object.keys(r.results||{}).length;
+      if(out)out.textContent='Connected git.romarr.app and ready ('+count+' starter plugins verified).';
+      toast('Connected official forge & installed starter plugins');
+    }else{
+      if(out)out.textContent=r.error||'Could not install starter plugins';
+      toast(r.error||'Starter plugin setup failed');
+    }
+  });
+  bind('setup-community-forges',async()=>{
+    const btn=$('#setup-community-forges'),out=$('#setup-hub-result');
+    if(btn)btn.disabled=true;
+    if(out)out.textContent='Connecting MoveWeight, BlizzHackers, and Unofficial catalogs...';
+    const r=await j('/api/v1/hub/catalog/preset',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({presets:['romarr','unofficial','moveweight','blizzhackers']})}).catch(e=>({ok:false,error:e.message||'Request failed'}));
+    if(btn)btn.disabled=false;
+    if(r.ok){
+      if(out)out.textContent='Connected all self-hosted forge catalogs (git.romarr.app, git.moveweight.com, git.blizzhackers.net). Open Plugins to browse all 60.';
+      toast('Connected community & unofficial forge catalogs');
+    }else{
+      if(out)out.textContent=r.error||'Could not connect catalogs';
+      toast(r.error||'Catalog connection failed');
+    }
   });
   bind('setup-newznab',()=>editItem('indexer',{type:'newznab'},saved));
   bind('setup-prowlarr',()=>editItem('indexer',{type:'prowlarr'},saved));
@@ -9426,6 +9552,7 @@ RENDER.collections=async()=>{
     if(!current()||seq!==cplanSeq)return;
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
     out.innerHTML=collectionsPlanHtml(d,previewPolicy.platform,passMinutes);
+    wireCollectionPlanRows(out,d.titles);
     const startBtn=$('#cstart');
     if(!startBtn)return;
     startBtn.onclick=async e=>{
@@ -9511,13 +9638,6 @@ function collectionsPlanHtml(d,platform,passMinutes){
     +(hint?' title="'+esc(hint)+'"':'')+'>'
     +'<div style="font-size:22px;font-weight:600;color:'+colour+'">'+n+'</div>'
     +'<div class="help" style="margin:0">'+label+'</div></div>';
-  const pill=t=>t.status==='verified'
-    ?'<span class="pill" style="background:var(--ok);color:#08210d" title="On disk and hash-verified against the DAT">verified</span>'
-    :t.status==='bad'
-      ?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="On disk, but a DAT marks this dump as bad. Replace it.">bad dump</span>'
-      :t.status==='missing'
-        ?'<span class="pill" style="background:var(--warn);color:#2a1c05" title="Not found in this platform’s library folder">missing</span>'
-        :'<span class="pill" title="Matched by name or ZIP metadata. ROMarr has not verified the file contents.">present</span>';
   const action=c.missing
     ?(platform
       ?'<div class="row" style="align-items:center;gap:10px"><button class="btn" id="cstart">Request '+c.missing
@@ -9545,9 +9665,45 @@ function collectionsPlanHtml(d,platform,passMinutes){
     +(d.policy.region_mode==='strict'?' (strict: titles without a matching-region dump are omitted)':'')+'.</p>'
     +scanned+scanNote
     +action
-    +'<table style="margin-top:14px"><thead><tr><th>Title</th><th>Status</th>'
-    +'<th>Why this dump</th></tr></thead><tbody>'
-    +d.titles.slice(0,300).map(t=>{
+    +'<div class="row" style="margin-top:14px;gap:10px;flex-wrap:wrap">'
+    +'<label>Show <select data-plan-status>'
+    +'<option value="">All statuses</option><option value="missing">Missing only</option>'
+    +'<option value="bad">Bad dumps</option><option value="verified">Verified</option>'
+    +'<option value="unknown">Present only</option></select></label>'
+    +'<label>Sort <select data-plan-order><option value="title">Title</option>'
+    +'<option value="status">Status (missing first)</option></select></label></div>'
+    +'<table style="margin-top:8px"><thead><tr><th>Title</th><th>Status</th>'
+    +'<th>Why this dump</th></tr></thead><tbody data-plan-rows></tbody></table>'
+    +'<div class="row" style="align-items:center;gap:10px">'
+    +'<button class="btn ghost" data-plan-prev type="button">Previous</button>'
+    +'<button class="btn ghost" data-plan-next type="button">Next</button>'
+    +'<span class="help" data-plan-range role="status"></span></div>'
+    +((d.unknown_language_titles||[]).length
+      ?'<details style="margin-top:14px"><summary class="help" style="margin:0;cursor:pointer">'
+       +'Unknown language metadata ('+d.unknown_language_titles.length+' games — not counted as missing)</summary>'
+       +'<table style="margin-top:8px"><thead><tr><th>Title</th><th>Status</th><th>Note</th></tr></thead><tbody>'
+       +d.unknown_language_titles.slice(0,200).map(u=>
+         '<tr><td>'+esc(u.name)+'</td><td><span class="pill">'+esc(u.status||'missing')+'</span></td><td class="help" style="margin:0">'+esc(u.why||'')+'</td></tr>'
+       ).join('')+'</tbody></table></details>':'');
+}
+
+
+function wireCollectionPlanRows(root,titles){
+  const status=root.querySelector('[data-plan-status]'), order=root.querySelector('[data-plan-order]');
+  const prev=root.querySelector('[data-plan-prev]'), next=root.querySelector('[data-plan-next]');
+  const body=root.querySelector('[data-plan-rows]'), range=root.querySelector('[data-plan-range]');
+  const pageSize=300, rank={missing:0,bad:1,unknown:2,verified:3};
+  let offset=0, filtered=[];
+  const pill=t=>t.status==='verified'
+    ?'<span class="pill" style="background:var(--ok);color:#08210d" title="On disk and hash-verified against the DAT">verified</span>'
+    :t.status==='bad'
+      ?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="On disk, but a DAT marks this dump as bad. Replace it.">bad dump</span>'
+      :t.status==='missing'
+        ?'<span class="pill" style="background:var(--warn);color:#2a1c05" title="Not found in this platform’s library folder">missing</span>'
+        :'<span class="pill" title="Matched by name or ZIP metadata. ROMarr has not verified the file contents.">present</span>';
+
+  const draw=()=>{
+    body.innerHTML=filtered.slice(offset,offset+pageSize).map(t=>{
       const clones=(t.discarded||[]).length
         ?'<details><summary class="help" style="margin:0;cursor:pointer">'
          +t.discarded.length+' other dump'+(t.discarded.length>1?'s':'')+'</summary>'
@@ -9558,16 +9714,27 @@ function collectionsPlanHtml(d,platform,passMinutes){
         +(t.outside_preference?' <span class="pill" title="No dump in your preferred regions; kept so the game is not lost">outside regions</span>':'')
         +'</td><td>'+pill(t)+'</td><td class="help" style="margin:0">'+esc(t.why)
         +clones+'</td></tr>';
-    }).join('')+'</tbody></table>'
-    +(d.titles.length>300?'<p class="help">Showing the first 300 of '
-      +d.titles.length+'.</p>':'')
-    +((d.unknown_language_titles||[]).length
-      ?'<details style="margin-top:14px"><summary class="help" style="margin:0;cursor:pointer">'
-       +'Unknown language metadata ('+d.unknown_language_titles.length+' games — not counted as missing)</summary>'
-       +'<table style="margin-top:8px"><thead><tr><th>Title</th><th>Status</th><th>Note</th></tr></thead><tbody>'
-       +d.unknown_language_titles.slice(0,200).map(u=>
-         '<tr><td>'+esc(u.name)+'</td><td><span class="pill">'+esc(u.status||'missing')+'</span></td><td class="help" style="margin:0">'+esc(u.why||'')+'</td></tr>'
-       ).join('')+'</tbody></table></details>':'');
+
+    }).join('')||'<tr><td colspan="3">No titles match this filter.</td></tr>';
+    prev.hidden=next.hidden=filtered.length<=pageSize;
+    prev.disabled=!offset;
+    next.disabled=offset+pageSize>=filtered.length;
+    range.textContent=filtered.length?('Showing '+(offset+1)+'–'
+      +Math.min(offset+pageSize,filtered.length)+' of '+filtered.length+' titles'):'0 titles';
+  };
+  const refresh=()=>{
+    offset=0;
+    filtered=status.value?titles.filter(t=>(t.status||'unknown')===status.value):titles.slice();
+    const byName=(a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true});
+    filtered.sort(order.value==='status'
+      ?(a,b)=>(rank[a.status]??2)-(rank[b.status]??2)||byName(a,b)
+      :byName);
+    draw();
+  };
+  status.onchange=order.onchange=refresh;
+  prev.onclick=()=>{offset=Math.max(0,offset-pageSize);draw();};
+  next.onclick=()=>{offset+=pageSize;draw();};
+  refresh();
 }
 
 RENDER.manualimport=async()=>{
@@ -9636,29 +9803,38 @@ RENDER.manualimport=async()=>{
     }
   }
 
-  $('#miscan').onclick=async()=>{
+  const miView=typeof pageVersion==='number'?pageVersion:null;
+  let miScanId=0;
+  const miPageSize=200;
+  async function scanPage(path, offset){
+    const run=++miScanId;
     const out=$('#mires');
     out.innerHTML='<div class="empty">Scanning…</div>';
     let d;
     try{
-      const r=await fetch('/api/v1/manualimport?path='+encodeURIComponent($('#mipath').value));
+      const params=new URLSearchParams({path,offset,limit:miPageSize});
+      const r=await fetch('/api/v1/manualimport?'+params);
       const text=await r.text();
       try{ d=JSON.parse(text); }catch(_){ d={error:'Scan failed (HTTP '+r.status+'): '+(text.slice(0,200)||r.statusText||'empty response')}; }
       if(!r.ok && !d.error) d.error='Scan failed (HTTP '+r.status+' '+r.statusText+')';
     }catch(err){
       d={error:'Scan request failed: '+(err&&err.message?err.message:String(err))};
     }
+    if(run!==miScanId||(miView!==null&&miView!==pageVersion)||!out.isConnected)return;
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
     const c=d.candidates||[];
     const warns=Array.isArray(d.warnings)&&d.warnings.length
       ? '<div class="panel-note panel-warn">'+d.warnings.map(w=>esc(w)).join('<br>')+'</div>' : '';
-    out.innerHTML=warns+'<p class="help">'+c.length+' importable, '+(d.skipped||0)+' skipped.</p>'
+    out.innerHTML=warns+'<p class="help">'+(c.length?'Showing '+(offset+1)+'–'+(offset+c.length):'No results on this page')+'</p>'
+      +'<div class="row" style="margin-bottom:10px">'
+      +(offset?'<button class="btn ghost" id="miprev">Previous page</button>':'')
+      +(d.next_offset!=null?'<button class="btn ghost" id="minext">Next page</button>':'')+'</div>'
       +(c.length
         ?'<div class="row" style="margin-bottom:10px">'
-         +'<button class="btn ghost" id="miall">Import everything verified</button></div>'
+         +'<button class="btn ghost" id="miall">Import verified files on this page</button></div>'
          +'<table><thead><tr><th>File</th><th>Platform</th><th>Why</th>'
          +'<th>DAT</th><th></th><th></th></tr></thead><tbody>'
-         +c.slice(0,200).map(x=>'<tr data-path="'+esc(x.path||'')+'" '
+         +c.map(x=>'<tr data-path="'+esc(x.path||'')+'" '
            +'data-verdict="'+esc(x.verdict)+'">'
            +'<td>'+esc(x.filename)+'</td>'
            +'<td><select class="mi-pf">'+opts(x.platform)+'</select></td>'
@@ -9670,6 +9846,9 @@ RENDER.manualimport=async()=>{
         :'<div class="empty-cat"><b>Nothing importable there</b>'
          +'Check the path, or that the files carry extensions ROMarr knows.</div>');
 
+    const prev=out.querySelector('#miprev'), next=out.querySelector('#minext');
+    if(prev)prev.onclick=()=>scanPage(path,Math.max(0,offset-miPageSize));
+    if(next)next.onclick=()=>scanPage(path,d.next_offset);
     out.querySelectorAll('.mi-pf').forEach(el=>enhancePlatformSelect(el));
     out.querySelectorAll('tbody tr').forEach(row=>{
       const btn=row.querySelector('.mi-go');
@@ -9685,7 +9864,8 @@ RENDER.manualimport=async()=>{
       }
       all.disabled=false;
     };
-  };
+  }
+  $('#miscan').onclick=()=>scanPage($('#mipath').value,0);
 };
 
 
@@ -9943,7 +10123,7 @@ RENDER.tasks=async()=>{
      +'on the ROM Hub page, and RAR sets and multi-file archives are extracted by '
      +'ROMarr itself. Every output is verified against the DATs, and originals are '
      +'deleted only when they verified and the API call asked for it. Needs '
-     +'decompress_path set in settings.',null]];
+     +'<a href="#media">Decompression folder</a> set under Media Management.',null]];
   $('#page').innerHTML=`<div class="card"><h3>Tasks</h3>
     <p class="help">The service runs these on its own clock &mdash; intervals live
       under Settings &rarr; General. Run starts one now regardless.</p>
