@@ -1995,17 +1995,20 @@ RENDER.hub=async()=>{
     const quickFilters=[['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['github','Open-Source Repos']].map(([kw,label])=>
       '<button type="button" class="chip'+(q===kw?' on':'')+'" data-quick="'+esc(kw)+'" aria-pressed="'+(q===kw?'true':'false')+'">'+esc(label)+'</button>').join('');
     const starters=[
-      ['repacks','FitGirl & DODI Repacks','PC repacks & RSS auto-updates'],
       ['archive-org','Internet Archive','Classic ROM & disc sets'],
-      ['nointro-archive','Myrient / No-Intro','Verified cartridge dumps'],
-      ['vimm-net',"Vimm's Lair",'Curated console classics'],
+      ['homebrew','Homebrew','Open-source console homebrew'],
+      ['libretro-thumbnails','Libretro Thumbnails','Box art & screenshots'],
       ['modrinth','Modrinth','Zero-key mods & modpacks'],
-      ['strategywiki','StrategyWiki','Open community walkthroughs']
+      ['strategywiki','StrategyWiki','Open community walkthroughs'],
+      ['demozoo','Demozoo','Retro demoscene releases']
     ];
-    const starterBar='<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
+    const visibleStarters=starters.filter(([slug])=>
+      items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
+    );
+    const starterBar=visibleStarters.length?'<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
       +'<b>Recommended Zero-Key Starter Sources</b><span class="help" style="margin:0">One click to install or open — no API key required</span></div>'
       +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
-      +starters.map(([slug,label,hint])=>{
+      +visibleStarters.map(([slug,label,hint])=>{
         const found=items.find(x=>x.slug===slug);
         const isInst=found?found.installed:(hs.searchable_plugins||[]).includes(slug);
         const isEn=found?found.enabled:(hs.searchable_plugins||[]).includes(slug);
@@ -2016,7 +2019,7 @@ RENDER.hub=async()=>{
               +'<button type="button" class="mini" data-open="'+esc(slug)+'">Open</button>'
             :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'">Install</button>')
           +'</div>';
-      }).join('')+'</div></div>';
+      }).join('')+'</div></div>':'';
 
     const bot=hs.discord_bot;
     const botCard=bot?'<div class="card"><h3>Discord bot</h3>'
@@ -2702,7 +2705,9 @@ RENDER.library=async()=>{
       ${scanRunning?' · <b>still loading from the library server…</b>':d.partial?' · <b>scan incomplete — see the scan status above</b>':''}
       ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}
       ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
-      ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}</p>`;
+      ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}
+      · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random unplayed game from your library">Backlog Roulette</button></p>
+      <div id="lib-roulette-box"></div>`;
   };
 
   if(!items.length){
@@ -2738,6 +2743,46 @@ RENDER.library=async()=>{
   bindLibraryChips(p);
   const moreBtn=p.querySelector('#lib-more');
   if(moreBtn) moreBtn.onclick=()=>{LIB.limit+=240;go('library');};
+  const spinRoulette=async()=>{
+    const box=p.querySelector('#lib-roulette-box');
+    if(!box)return;
+    box.innerHTML='<div class="card"><p class="help">Spinning Backlog Roulette…</p></div>';
+    const qs=new URLSearchParams();
+    if(LIB.platform)qs.set('platform',LIB.platform);
+    const r=await j('/api/v1/backlog/roulette'+(qs.toString()?'?'+qs.toString():'')).catch(()=>({ok:false}));
+    if(!current())return;
+    if(!r.ok||!r.pick){
+      box.innerHTML='<div class="card"><p class="help">No unplayed games matched your current filter.</p></div>';
+      return;
+    }
+    const g=r.pick, pi=g.pc_intel||{};
+    const opts=['unplayed','wanted','owned','playing','completed','shelved'].map(s=>`<option value="${s}"${g.status===s?' selected':''}>${s}</option>`).join('');
+    box.innerHTML=`<div class="card" style="border-color:var(--accent)">
+      <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <span class="pill" style="background:var(--accent);color:#fff">Backlog Roulette</span>
+          <b style="margin-left:8px;font-size:16px">${esc(g.title)}</b>
+          ${g.platform?`<span class="pill" style="margin-left:6px">${esc(g.platform)}</span>`:''}
+          <span class="help" style="margin-left:8px">(${r.candidates_count} eligible)</span>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+          <select id="roulette-status" aria-label="Play status" style="padding:4px 8px">${opts}</select>
+          ${pi.pcgamingwiki_url?`<a class="btn ghost" href="${esc(pi.pcgamingwiki_url)}" target="_blank" rel="noopener">PCGamingWiki</a>`:''}
+          ${pi.protondb_url?`<a class="btn ghost" href="${esc(pi.protondb_url)}" target="_blank" rel="noopener">ProtonDB</a>`:''}
+          <button class="btn" id="roulette-again">Spin Again</button>
+        </div>
+      </div></div>`;
+    const sel=box.querySelector('#roulette-status');
+    if(sel) sel.onchange=async()=>{
+      await j('/api/v1/backlog',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({game_key:g.game_key,title:g.title,platform:g.platform,status:sel.value})}).catch(()=>{});
+      toast('Saved status: '+sel.value);
+    };
+    const again=box.querySelector('#roulette-again');
+    if(again) again.onclick=spinRoulette;
+  };
+  const rBtn=p.querySelector('#lib-roulette');
+  if(rBtn) rBtn.onclick=spinRoulette;
   document.querySelectorAll('[data-shelf]').forEach(t=>{
     const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};
     t.onclick=open;t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
@@ -4670,7 +4715,7 @@ RENDER.portal=async()=>{
 
       $('#page').innerHTML=`<div class="card">
         <h3>Your library app</h3>
-        <p class="help">Open your configured library frontend (<b>RomM</b>, <b>Retrom</b>, <b>Gaseous</b>, <b>Gameyfin</b>, or <b>GG Requestz</b>) right inside ROMarr, or pop it out in a new tab. Add or edit library servers in <a href="#libraries">Settings → Libraries</a>.</p>
+        <p class="help">Open your configured library frontend (<b>RomM</b>, <b>Jellyfin / JellyEmu</b>, <b>Retrom</b>, <b>Gaseous</b>, <b>Gameyfin</b>, or <b>GG Requestz</b>) right inside ROMarr, or pop it out in a new tab. Add or edit library servers in <a href="#libraries">Settings → Libraries</a>.</p>
         ${tabBar}
         <div class="row" style="margin-bottom:10px">
           ${srvBtns||'<span class="help">No library server configured yet — add one in <a href="#libraries">Settings → Libraries</a> or enter a URL below.</span>'}
@@ -8890,7 +8935,7 @@ RENDER.setup=async()=>{
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
     content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p>';
   }else if(active===1){
-    content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
+    content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)
       +'<div class="row">'+action('setup-folder','Use a folder')+action('setup-library','Connect a library server')+'</div>'
       +'<p class="help">Choose the path ROMarr can see, such as <code>/roms</code>. If you use Docker, mount your ROM folder into the container first. Use <b>Test</b> in the form to check the path before saving.</p>'
@@ -10090,8 +10135,46 @@ RENDER.health=async()=>{
       credentials inside URLs, e-mail addresses and personal folder names are replaced
       by placeholders. Read it before you share it.</p></div>
     ${r.findings.length?r.findings.map(item).join(''):
-      '<div class="card"><p>Nothing needs attention.</p></div>'}`;
+      '<div class="card"><p>Nothing needs attention.</p></div>'}
+    <div class="card"><h3>Library Doctor &amp; Revision Upgrades</h3>
+      <p class="help">Read-only library health audit (0–100 score, broken .cue sets, 0-byte files, multi-disc-safe duplicates, CHD/RVZ space savings) and No-Intro/Redump retail upgrade scanner.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn" id="run-library-doctor">Run Library Doctor</button>
+        <button class="btn ghost" id="run-rev-upgrades">Scan Revision Upgrades</button>
+      </div>
+      <div id="doctor-out" style="margin-top:12px"></div>
+      <div id="upgrades-out" style="margin-top:12px"></div>
+    </div>`;
   $('#health-recheck').onclick=()=>RENDER.health();
+  const fmtMB=b=>b>=1073741824?(b/1073741824).toFixed(2)+' GB':(b/1048576).toFixed(1)+' MB';
+  const docBtn=$('#run-library-doctor');
+  if(docBtn) docBtn.onclick=async()=>{
+    const out=$('#doctor-out');
+    docBtn.disabled=true; out.innerHTML='<p class="help">Scanning library…</p>';
+    const d=await j('/api/v1/doctor/scan').catch(()=>({ok:false,error:'Scan failed'}));
+    docBtn.disabled=false;
+    if(!current())return;
+    if(!d.ok){out.innerHTML='<p class="help" style="color:var(--warn)">'+esc(d.error||'Scan failed')+'</p>';return;}
+    const s=d.summary||{};
+    out.innerHTML=`<div class="row" style="gap:10px;flex-wrap:wrap">
+      <span class="pill" style="background:var(--ok);color:#08210d">Health Score: ${d.health_score}/100</span>
+      <span class="pill">Files: ${d.total_files}</span>
+      <span class="pill">Broken .cue: ${s.broken_cues||0}</span>
+      <span class="pill">Empty files: ${s.empty_files||0}</span>
+      <span class="pill">Duplicate groups: ${s.duplicate_groups||0} (${fmtMB(s.duplicate_reclaimable_bytes||0)})</span>
+      <span class="pill">CHD/RVZ savings: ~${fmtMB(s.estimated_compression_savings_bytes||0)} (${s.compressible_disc_count||0} discs)</span>
+    </div>`;
+  };
+  const upBtn=$('#run-rev-upgrades');
+  if(upBtn) upBtn.onclick=async()=>{
+    const out=$('#upgrades-out');
+    upBtn.disabled=true; out.innerHTML='<p class="help">Scanning library revisions…</p>';
+    const u=await j('/api/v1/upgrades/revisions').catch(()=>({scanned:0,upgradeable_count:0,opportunities:[]}));
+    upBtn.disabled=false;
+    if(!current())return;
+    const rows=(u.opportunities||[]).slice(0,25).map(o=>`<li><b>${esc(o.title)}</b> (${esc(o.platform||'—')}) — <span class="pill">${esc(o.current_tier)}</span> → <span class="pill">retail</span></li>`).join('');
+    out.innerHTML=`<p><b>${u.upgradeable_count||0}</b> upgrade opportunities across <b>${u.scanned||0}</b> scanned games.</p>${rows?`<ul>${rows}</ul>`:'<p class="help">All scanned games are already retail releases.</p>'}`;
+  };
   document.querySelectorAll('[data-fix]').forEach(btn=>btn.onclick=async()=>{
     const out=btn.parentElement.querySelector('.fix-result');
     const destructive=btn.dataset.destructive==='1';

@@ -87,6 +87,30 @@
   </keywords>
 
   <releases>
+    <release version="1.22.0" date="2026-12-06">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.22.0</url>
+      <description>
+        <ul>
+          <li>Native Jellyfin / JellyEmu Library Backend (#433): First-class jellyemu backend alongside RomM, Gaseous, Retrom, Folder, RetroBat, and Gameyfin. Connects via Jellyfin API key (X-Emby-Token), auto-detects the JellyEmu plugin (/Plugins), maps JellyEmu platforms/covers/metadata, triggers targeted or global Jellyfin library scans on import, and deep-links straight to /jellyemu/play/{itemId}.</li>
+          <li>Play-Status Backlog Tracker, Backlog Roulette &amp; PC Intelligence (#434): Track per-game play status (unplayed, wanted, owned, playing, completed, shelved), ratings (0-10), and notes (GET/POST /api/v1/backlog); spin Backlog Roulette (GET /api/v1/backlog/roulette) across your live library; and get zero-key ProtonDB &amp; PCGamingWiki links (GET /api/v1/pc-intel).</li>
+          <li>Revision &amp; Quality Upgrade Engine (#437): Deterministic No-Intro/Redump tier ranking (bad-dump → demo → prototype → beta → unlicensed → retail) and revision comparison (Rev 1 → Rev 2, Rev A → Rev B, v1.0 → v1.1) via GET /api/v1/upgrades/revisions and GET /api/v1/upgrades/compare.</li>
+          <li>Library Doctor — Read-Only Health &amp; Storage Analyzer (#437): GET /api/v1/doctor/scan produces a transparent 0-100 health score and detects broken .cue sets (missing .bin/.wav tracks), 0-byte corrupt files, multi-region duplicate waste (preserving multi-disc (Disc 1)/(Disc 2) sets!), and uncompressed optical discs with estimated lossless CHD / RVZ GB savings.</li>
+          <li>Codebase Size Audit &amp; Evolution Roadmap (#436): Published docs/ARCHITECTURE-EVOLUTION.md documenting our exact footprint, 56+ plugin live health verification report, and 4-phase zero-breakage modularization pathway (v1.22 → v2.0).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.21.7" date="2026-12-06">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.7</url>
+      <description>
+        <ul>
+          <li>RomM-Friendly Setup Guide + 1-Click Self-Hosted Forge Setup (#425): Warmly introduces RomM in Step 1 (romm.app, official Quick-Start Guide, Argosy, Grout, Playnite) and adds opt-in 1-click buttons in Step 4 (POST /api/v1/hub/starter-pack and POST /api/v1/hub/catalog/preset) to connect git.romarr.app and self-hosted plugin catalogs while keeping ROMarr 100% standalone.</li>
+          <li>Hub Starter Bar Fix (#428 / #429): Removed dropped/unofficial slugs (repacks, nointro-archive, vimm-net) from the default starter bar and defensively filtered entries against the live loaded GET /api/v1/hub/catalogue so broken Install buttons (HTTP 500) can no longer appear.</li>
+          <li>Dockhand &amp; Portainer v2 Template (#432): Added validated packaging/portainer/portainer-template.json for 1-click deployment in Dockhand and Portainer.</li>
+          <li>Release Pipeline Hardening (#430): Skips PR release rehearsal cleanly on forks/repos without a published stable release (thanks @TenchiMisaki!).</li>
+          <li>Test Cleanup (#427): Removed trailing blank lines in plugin tests (thanks @TenchiMisaki!).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.6" date="2026-12-06">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.6</url>
       <description>

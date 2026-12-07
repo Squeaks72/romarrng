@@ -31,6 +31,7 @@ Routes:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import inspect
 import dataclasses
@@ -62,6 +63,9 @@ import unicodedata
 
 import requests
 
+from .backlog import BacklogStore, pc_intel_links
+from .library_doctor import scan_library_health
+from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
@@ -2530,6 +2534,14 @@ class ROMarr:
         return patch
 
 
+
+    def backlog_store(self) -> BacklogStore:
+        with self._lock:
+            store = getattr(self, "_backlog_store", None)
+            if store is None:
+                store = BacklogStore(Path(self.store.path).parent / "backlog.db")
+                self._backlog_store = store
+            return store
 
     def report_manager(self):
         """Create the bounded local report service lazily for authenticated requests."""
@@ -11829,6 +11841,38 @@ def _session_cookie(token: str, seconds: int) -> str:
             f"Path=/; Max-Age={seconds}")
 
 
+_GZIP_MIN_BYTES = 1024
+_GZIP_MEDIA_TYPES = frozenset({
+    "text/html",
+    "application/json",
+    "text/css",
+    "text/javascript",
+    "application/javascript",
+    "text/plain",
+    "image/svg+xml",
+    "application/xml",
+})
+
+
+def _accepts_gzip(header_value: str | None) -> bool:
+    """Return True when Accept-Encoding allows gzip (respecting q=0)."""
+    if not header_value:
+        return False
+    for item in header_value.split(","):
+        parts = [part.strip() for part in item.split(";") if part.strip()]
+        if not parts or parts[0].lower() != "gzip":
+            continue
+        q = 1.0
+        for param in parts[1:]:
+            if param.lower().startswith("q="):
+                try:
+                    q = float(param[2:].strip())
+                except ValueError:
+                    q = 0.0
+        return q > 0.0
+    return False
+
+
 def make_handler(service: ROMarr):
     """Build the HTTP request handler class bound to `service`."""
     class Handler(BaseHTTPRequestHandler):
@@ -11914,9 +11958,42 @@ def make_handler(service: ROMarr):
 
         def _send(self, code: int, body: bytes, content_type: str, headers=()):
             """Answer with `body`; `headers` are extra (name, value) pairs."""
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            header_list = list(headers)
+            lower_names = {name.lower() for name, _ in header_list}
+
+            if media_type == "text/html" and "cache-control" not in lower_names:
+                header_list.append(("Cache-Control", "no-store"))
+                lower_names.add("cache-control")
+
+            req_headers = getattr(self, "headers", None)
+            accept_encoding = req_headers.get("Accept-Encoding", "") if req_headers else ""
+            if (
+                code != 206
+                and len(body) >= _GZIP_MIN_BYTES
+                and media_type in _GZIP_MEDIA_TYPES
+                and "content-encoding" not in lower_names
+                and "content-range" not in lower_names
+                and _accepts_gzip(accept_encoding)
+            ):
+                body = gzip.compress(body, compresslevel=6)
+                header_list.append(("Content-Encoding", "gzip"))
+                lower_names.add("content-encoding")
+                updated_vary = False
+                for idx, (name, value) in enumerate(header_list):
+                    if name.lower() == "vary":
+                        tokens = {t.strip().lower() for t in value.split(",") if t.strip()}
+                        if "accept-encoding" not in tokens:
+                            merged = f"{value}, Accept-Encoding" if value.strip() else "Accept-Encoding"
+                            header_list[idx] = (name, merged)
+                        updated_vary = True
+                        break
+                if not updated_vary:
+                    header_list.append(("Vary", "Accept-Encoding"))
+
             self.send_response(code)
             self.send_header("Content-Type", content_type)
-            for name, value in headers:
+            for name, value in header_list:
                 if "\r" in value or "\n" in value:
                     raise ValueError(f"line break in the {name} header")
                 self.send_header(name, value)
@@ -12922,6 +12999,65 @@ def make_handler(service: ROMarr):
                 })
             if route.path == "/api/v1/library/schema":
                 return self._json(200, {"types": LIBRARY_TYPES})
+            if route.path == "/api/v1/backlog":
+                try:
+                    data = service.backlog_store().list_entries(
+                        status=(query.get("status") or [""])[0],
+                        platform=(query.get("platform") or [""])[0],
+                        q=(query.get("q") or [""])[0],
+                        limit=int((query.get("limit") or ["500"])[0] or 500),
+                    )
+                    return self._json(200, data)
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/roulette":
+                try:
+                    cached = getattr(service, "_library_cache", None)
+                    shelf_games = (cached[0] if cached and cached[0] else [])
+                    shelf_rows = []
+                    for g in shelf_games:
+                        shelf_rows.append({
+                            "id": getattr(g, "id", ""),
+                            "name": getattr(g, "name", ""),
+                            "platform": getattr(g, "platform", ""),
+                            "cover": getattr(g, "cover", ""),
+                            "year": getattr(g, "year", 0),
+                            "genres": getattr(g, "genres", ()),
+                        })
+                    res = service.backlog_store().spin_roulette(
+                        shelf_rows,
+                        platform=(query.get("platform") or [""])[0],
+                        genre=(query.get("genre") or [""])[0],
+                        status=(query.get("status") or [""])[0],
+                    )
+                    return self._json(200, res)
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/pc-intel":
+                return self._json(200, pc_intel_links(
+                    (query.get("title") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    steam_appid=(query.get("steam_appid") or [""])[0],
+                ))
+            if route.path == "/api/v1/upgrades/revisions":
+                shelf_rows = [
+                    {
+                        "id": getattr(g, "id", ""),
+                        "name": getattr(g, "name", ""),
+                        "file_name": getattr(g, "file_name", ""),
+                        "platform": getattr(g, "platform", ""),
+                    }
+                    for g in ((getattr(service, "_library_cache", None) or (None,))[0] or [])
+                ]
+                return self._json(200, scan_upgrade_candidates(shelf_rows))
+            if route.path == "/api/v1/upgrades/compare":
+                cur = (query.get("current") or [""])[0]
+                cand = (query.get("candidate") or [""])[0]
+                if not cur or not cand:
+                    return self._json(400, {"ok": False, "error": "current and candidate query params are required"})
+                return self._json(200, compare_upgrade(cur, cand))
+            if route.path == "/api/v1/doctor/scan":
+                return self._json(200, scan_library_health(Path(service.library)))
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
@@ -14611,6 +14747,19 @@ def make_handler(service: ROMarr):
                             if body.get("id") else None)
                 return self._json(200, service.test_library(
                     merge_library_secrets(dict(body), existing)))
+            if route.path == "/api/v1/backlog":
+                try:
+                    entry = service.backlog_store().upsert(
+                        game_key=str(body.get("game_key") or ""),
+                        title=(str(body["title"]) if "title" in body and body["title"] is not None else None),
+                        platform=(str(body["platform"]) if "platform" in body and body["platform"] is not None else None),
+                        status=str(body.get("status") or "unplayed"),
+                        rating=body["rating"] if "rating" in body else None,
+                        notes=body["notes"] if "notes" in body else None,
+                    )
+                    return self._json(200, {"ok": True, "item": entry.to_dict()})
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/moonlight/pin":
                 return self._json(200, service.moonlight_pin(body))
             if route.path == "/api/v1/downloadclient/test":
