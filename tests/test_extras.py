@@ -350,8 +350,15 @@ def test_a_body_that_outgrows_its_declared_size_is_cut_off_and_removed(tmp_path,
 
 
 def test_private_addresses_are_refused_without_any_request(tmp_path, monkeypatch):
+    """Refuse private hosts before any request; ignore other threads' calls.
+
+    ``ex.requests`` is the shared ``requests`` module, so a scheduler thread
+    left running by another test may call ``get`` while this one is patched.
+    """
     seen = []
-    monkeypatch.setattr(ex.requests, "get", lambda *a, **k: seen.append(a))
+    me = threading.get_ident()
+    monkeypatch.setattr(ex.requests, "get",
+                        lambda *a, **k: seen.append(a) if threading.get_ident() == me else None)
     for url in ("http://127.0.0.1/x.pdf", "http://localhost/x.pdf", "http://192.168.0.125:6865/x.pdf",
                 "http://169.254.169.254/latest/meta-data/x.pdf", "http://[::1]/x.pdf"):
         with pytest.raises(ValueError, match="private network|look up"):
