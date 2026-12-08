@@ -308,10 +308,33 @@ def _region_rank(name: str, order: tuple[str, ...]) -> int:
     return min((order.index(r) for r in found if r in order), default=len(order))
 
 
-def _language_rank(game: Game, lang_order: tuple[str, ...]) -> int:
+_ENGLISH_DEFAULT_REGIONS = frozenset({
+    "usa", "world", "uk", "united kingdom", "australia", "aus",
+    "canada", "new zealand", "ireland",
+})
+
+
+def _effective_languages(game: Game, *, infer_from_region: bool = False) -> tuple[str, ...]:
+    """Return known language codes for `game`.
+
+    When a DAT carries no authoritative `<language>` metadata (e.g. standard
+    No-Intro Logiqx DATs) and a title has no explicit `(En,Fr)` tag, treat
+    untagged English-default regions (`USA`, `World`, `UK`, `Australia`,
+    `Canada`, `New Zealand`, `Ireland`) as English per No-Intro conventions.
+    """
+    langs = game_languages(game)
+    if langs or not infer_from_region:
+        return langs
+    from .dat import _regions_in
+    if any(r in _ENGLISH_DEFAULT_REGIONS for r in _regions_in(game.name)):
+        return ("en",)
+    return ()
+
+
+def _language_rank(game: Game, lang_order: tuple[str, ...], *, infer_from_region: bool = False) -> int:
     if not lang_order:
         return 0
-    langs = game_languages(game)
+    langs = _effective_languages(game, infer_from_region=infer_from_region)
     return min((lang_order.index(l) for l in langs if l in lang_order),
                default=len(lang_order))
 
@@ -450,6 +473,8 @@ def _plan_language_group(
     order: tuple[str, ...],
     pref_langs: tuple[str, ...],
     plan: Plan,
+    *,
+    infer_from_region: bool = False,
 ) -> None:
     """Resolve one 1G1R group when `policy.preferred_languages` is active."""
     strict = policy.region_mode == "strict"
@@ -469,8 +494,8 @@ def _plan_language_group(
         return
 
     pref_set = set(pref_langs)
-    eligible = [g for g in wanted_real if set(game_languages(g)) & pref_set]
-    unknown = [g for g in wanted_real if not game_languages(g)]
+    eligible = [g for g in wanted_real if set(_effective_languages(g, infer_from_region=infer_from_region)) & pref_set]
+    unknown = [g for g in wanted_real if not _effective_languages(g, infer_from_region=infer_from_region)]
 
     if eligible:
         pool = ([g for g in eligible if _region_rank(g.name, order) < len(order)]
@@ -490,7 +515,7 @@ def _plan_language_group(
         winner = min(
             pool,
             key=lambda g: (
-                _language_rank(g, pref_langs),
+                _language_rank(g, pref_langs, infer_from_region=infer_from_region),
                 _region_rank(g.name, order),
                 int(_is_variant(g.name)),
                 0 if not g.cloneof else 1,
@@ -583,6 +608,58 @@ def _plan_language_group(
     plan.language_omitted += 1
 
 
+def _use_owned_sibling(
+    row: Title, members: list[Game], present: dict[str, str],
+    policy: Policy, order: tuple[str, ...],
+    pref_langs: tuple[str, ...] = (), *, infer_from_region: bool = False,
+) -> None:
+    """Let an owned revision of the winner satisfy a missing 1G1R row (#501).
+
+    Only a sibling the policy wants and that ranks no worse by region counts,
+    so owning the Europe dump never satisfies a USA row. A translation never
+    stands in for an original, and with preferred languages set a sibling must
+    be as eligible as the winner: an English row is not satisfied by an owned
+    French-only clone, exactly as `_plan_language_group` would choose.
+    """
+    if row.status != MISSING or row.is_translation:
+        return
+    ranks = {PRESENT_VERIFIED: 0, PRESENT_UNKNOWN: 1, PRESENT_BAD: 2}
+    best = _region_rank(row.name, order)
+    pref_set = set(pref_langs)
+    winner = next((g for g in members if g.name == row.name), None)
+
+    def langs(game: Game) -> set[str]:
+        """The languages the planner would read for `game`."""
+        return set(_effective_languages(game, infer_from_region=infer_from_region))
+
+    winner_eligible = bool(pref_set and winner is not None and langs(winner) & pref_set)
+
+    def language_ok(game: Game) -> bool:
+        """Whether `game` is as eligible by language as the winner."""
+        if not pref_set:
+            return True
+        found = langs(game)
+        if winner_eligible:
+            return bool(found & pref_set)
+        return bool(found & pref_set) or not found
+
+    owned = [(ranks[present[g.name]], g.name) for g in members
+             if g.name != row.name and present.get(g.name) in ranks
+             and not is_translation(g.name)
+             and policy.wants(g.name)[0]
+             and _region_rank(g.name, order) <= best
+             and language_ok(g)]
+    if not owned:
+        return
+    _, name = min(owned)
+    row.discarded = [(n, why) for n, why in row.discarded if n != name]
+    row.discarded.append((row.name, f"owned dump of this game is {name}"))
+    row.name = name
+    row.status = present[name]
+    row.outside_preference = _region_rank(name, order) >= len(order)
+    row.chosen_because += f"; owned: {name}"
+
+
 def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
     """Compare a DAT against what is on the shelf.
 
@@ -604,11 +681,13 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
         if (policy.one_game_one_rom and not pref_langs) else {}
     )
     order = tuple(r.lower() for r in policy.regions)
+    infer_from_region = not any(g.languages for g in dat.games.values())
 
     for parent, members in sorted(groups.items()):
         if policy.one_game_one_rom and pref_langs:
             _plan_language_group(
-                dat, parent, members, present, policy, order, pref_langs, plan)
+                dat, parent, members, present, policy, order, pref_langs, plan,
+                infer_from_region=infer_from_region)
             continue
         if policy.one_game_one_rom:
             winner = next((g for g in members if g.name in chosen), None)
@@ -733,6 +812,10 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
                     chosen_because="every dump kept (1G1R off)",
                     outside_preference=outside,
                 ))
+    if policy.one_game_one_rom:
+        for row in plan.titles:
+            _use_owned_sibling(row, groups[row.parent], present, policy, order,
+                               pref_langs, infer_from_region=infer_from_region)
     return plan
 
 

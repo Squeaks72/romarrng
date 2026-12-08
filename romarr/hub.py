@@ -13,10 +13,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import dataclasses
+import hashlib
 import logging
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -250,6 +252,28 @@ def _inspect_registry(registry) -> tuple[dict, dict]:
                 "problem": problem,
             }
     return healthy, broken
+
+
+def _installed_slugs(registry):
+    """Summarize installed manifests while keeping damaged plugins isolated."""
+    healthy, _ = _inspect_registry(registry)
+    result = {}
+    for slug, plugin in healthy.items():
+        manifest = getattr(plugin, "manifest", {}) or {}
+        if isinstance(manifest, dict):
+            metadata = manifest.get("plugin", manifest)
+            version = metadata.get("version", "") if isinstance(metadata, dict) else ""
+            published = metadata.get("published_at") if isinstance(metadata, dict) else None
+        else:
+            version = getattr(manifest, "version", "")
+            published = getattr(manifest, "published_at", None)
+        result[slug] = {
+            "enabled": bool(getattr(plugin, "enabled", True)),
+            "version": version,
+            "published_at": published,
+            "commit": (getattr(plugin, "commit", "") or "")[:8],
+        }
+    return result
 
 
 def _uncatalogued(registered: dict, seen: set) -> list[dict]:
@@ -572,7 +596,7 @@ def install(slug: str) -> dict:
     return _run_cli("plugin", "install", slug)
 
 
-def plugin_sources() -> dict:
+def plugin_sources(*, require_readable: bool = False) -> dict:
     """slug -> {source, ref, commit} for every installed plugin.
 
     The registry's state.json records what each plugin was installed FROM
@@ -584,6 +608,8 @@ def plugin_sources() -> dict:
     try:
         state = _read_plugin_state(HOME)
     except (OSError, ValueError):
+        if require_readable:
+            raise
         return out
     for slug, entry in state.items():
         if isinstance(entry, dict):
@@ -595,8 +621,183 @@ def plugin_sources() -> dict:
     return out
 
 
+def _plugin_check_results() -> dict:
+    try:
+        results = _json.loads((HOME / "update-checks.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return results if isinstance(results, dict) else {}
+
+
+def _plugin_identity(info):
+    identity = _json.dumps([info["source"], info["ref"], info["commit"]])
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def installed_plugin_details() -> dict:
+    """Return update sources with versions read from installed manifests."""
+    sources = plugin_sources()
+    if not sources:
+        return sources
+    checks = _plugin_check_results()
+    for name, source in sources.items():
+        check = checks.get(name)
+        if isinstance(check, dict) and check.get("installed") == _plugin_identity(source):
+            source["update_check"] = {key: check[key] for key in
+                                      ("status", "last_success", "last_success_status") if key in check}
+    try:
+        _, registry = _import()
+        installed = _installed_slugs(registry)
+    except Exception:
+        log.warning("Could not read installed plugin manifests")
+        return sources
+    for name, source in sources.items():
+        version = installed.get(name, {}).get("version")
+        if isinstance(version, str) and version.strip():
+            source["version"] = version.strip()
+            published = installed.get(name, {}).get("published_at")
+            if isinstance(published, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T[0-9:+Z.-]+)?", published):
+                source["published_at"] = published
+    return sources
+
+
 _plugin_update_lock = threading.Lock()
 _plugin_batch_running = False
+
+
+def _plugin_update_target(info, catalogue):
+    """Resolve the recorded source to a supported HTTPS repository and ref."""
+    from urllib.parse import urlsplit
+    from .catalogue import PRIVATE_FORGE_CATALOGS
+
+    source, ref = info["source"], info["ref"]
+    if source in catalogue:
+        entry = catalogue[source]
+        source, ref = entry.install, ref or entry.ref
+    if not isinstance(source, str):
+        return None
+    match = re.fullmatch(r"https://([a-zA-Z0-9.-]+)/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_.-]+)/?", source)
+    if not match:
+        return None
+    host, owner, repo = match.groups()
+    host = host.lower()
+    repo = repo.removesuffix(".git")
+    if not repo or repo in (".", ".."):
+        return None
+    repository = f"{owner}/{repo}"
+    if host == "github.com":
+        return host, repository.lower(), ref
+    if any(host == urlsplit(url).hostname for url in PRIVATE_FORGE_CATALOGS.values()):
+        return host, repository, ref
+    return None
+
+
+def _verify_plugin_revision(repository, ref, *, token, deadline):
+    """Look up the commit at a GitHub repository's recorded ref."""
+    from urllib.parse import quote
+    from . import release_controls
+
+    if ref:
+        reply = release_controls._get("/commits/" + quote(ref, safe=""), repository=repository,
+                                      token=token, deadline=deadline)
+    else:
+        rows = release_controls._get("/commits?per_page=1", repository=repository,
+                                     token=token, deadline=deadline)
+        reply = rows[0] if isinstance(rows, list) and rows else None
+    revision = reply.get("sha") if isinstance(reply, dict) else None
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Could not verify the plugin revision")
+    return revision
+
+
+def _verify_forge_plugin_revision(host, repository, ref, *, deadline):
+    """Read a public forge's commit without following redirects or sending credentials."""
+    from .github_metadata import read_public_https_json
+
+    params = {"limit": 1}
+    if ref:
+        params["sha"] = ref
+    rows = read_public_https_json(f"https://{host}/api/v1/repos/{repository}/commits",
+                                 params=params, deadline=deadline)
+    row = rows[0] if isinstance(rows, list) and rows else None
+    revision = row.get("sha") if isinstance(row, dict) else None
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Could not verify the plugin revision")
+    return revision
+
+
+def check_plugin_updates() -> dict:
+    """Check supported recorded sources without installing plugins."""
+    with plugin_update_guard() as acquired:
+        if not acquired:
+            return {"ok": False, "busy": True, "message": "A plugin operation is already running."}
+        return _check_plugin_updates()
+
+
+def _check_plugin_updates() -> dict:
+    """Persist update status against each plugin's installed identity."""
+    try:
+        sources = plugin_sources(require_readable=True)
+    except (OSError, ValueError):
+        log.warning("Could not read the installed plugin registry during update check")
+        return {"ok": False, "message": "Couldn’t read the installed plugin registry."}
+    if not sources:
+        return {"ok": True, "message": "No installed plugins."}
+    catalogue = {}
+    if any(re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"]) for info in sources.values()):
+        try:
+            catalog_sources, _ = _import()
+            for sourced in catalog_sources.load_all(HOME).entries:
+                entry = getattr(sourced, "entry", sourced)
+                catalogue[entry.slug] = entry
+        except Exception:
+            log.warning("Could not resolve installed plugin catalogue entries")
+    previous = _plugin_check_results()
+    results, revisions = {}, {}
+    deadline = time.monotonic() + 45
+    with _GITHUB_TOKEN_LOCK:
+        token = _GITHUB_TOKEN or os.environ.get("ROM_HUB_GITHUB_TOKEN", "").strip() or None
+    for name, info in sorted(sources.items()):
+        target = _plugin_update_target(info, catalogue)
+        identity = _plugin_identity(info)
+        record = previous.get(name)
+        if not isinstance(record, dict) or record.get("installed") != identity:
+            record = {"installed": identity}
+        status = "unavailable"
+        if target and re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
+            if target not in revisions:
+                try:
+                    host, repository, ref = target
+                    if host == "github.com":
+                        revisions[target] = _verify_plugin_revision(repository, ref, token=token,
+                                                                    deadline=deadline)
+                    else:
+                        revisions[target] = _verify_forge_plugin_revision(host, repository, ref,
+                                                                          deadline=deadline)
+                except (OSError, ValueError):
+                    revisions[target] = None
+            revision = revisions[target]
+            if revision is None:
+                status = "failed"
+            else:
+                status = "current" if revision == info["commit"].lower() else "available"
+                record = {**record, "last_success": int(time.time()), "last_success_status": status}
+        results[name] = {**record, "status": status}
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=HOME, delete=False) as handle:
+            tmp = Path(handle.name)
+            _json.dump(results, handle)
+        os.replace(tmp, HOME / "update-checks.json")
+    except OSError:
+        return {"ok": False, "message": "Couldn’t save plugin check results."}
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not remove the temporary plugin check file")
+    return {"ok": True, "message": "Plugin update check complete."}
 
 
 def plugin_update_pending() -> bool:
@@ -1259,16 +1460,70 @@ DEFAULT_IGIR_PROFILE = {
     "single_1g1r": True,
     "prefer_verified": True,
     "prefer_good": True,
+    "prefer_revision": "newer",
+    "prefer_retail": True,
     "prefer_regions": ["USA", "WORLD", "EUR", "JPN"],
-    "prefer_languages": ["EN", "JA"],
+    "prefer_languages": ["EN"],
+    "strict_regions": False,
+    "strict_languages": False,
+    "filter_regions": [],
+    "filter_languages": [],
     "no_demos": True,
     "no_prototypes": True,
     "no_betas": True,
+    "no_unlicensed": False,
+    "no_bios": False,
+    "prefer_hardlinks": False,
     "dry_run": True,
 }
 
+_IGIR_REGION_MAP = {
+    "usa": "USA", "us": "USA", "world": "WORLD",
+    "europe": "EUR", "eur": "EUR", "eu": "EUR",
+    "japan": "JPN", "jpn": "JPN", "jp": "JPN",
+    "australia": "AUS", "aus": "AUS", "uk": "UK",
+    "united kingdom": "UK", "canada": "CAN", "can": "CAN",
+    "france": "FRA", "germany": "GER", "spain": "SPA",
+    "italy": "ITA", "korea": "KOR", "china": "CHN",
+    "taiwan": "TWN", "brazil": "BRA", "asia": "ASI",
+}
 
-def igir_status() -> dict:
+
+def igir_profile_from_settings(settings: dict | None = None) -> dict:
+    """Derive Igir defaults from ROMarr's saved Settings instead of hard-coded lists."""
+    profile = dict(DEFAULT_IGIR_PROFILE)
+    if not isinstance(settings, dict):
+        return profile
+    raw_regions = settings.get("preferred_regions")
+    if isinstance(raw_regions, (list, tuple)) and raw_regions:
+        mapped = []
+        for r in raw_regions:
+            token = str(r or "").strip()
+            if not token:
+                continue
+            code = _IGIR_REGION_MAP.get(token.lower(), token.upper())
+            if code not in mapped:
+                mapped.append(code)
+        if mapped:
+            profile["prefer_regions"] = mapped
+    raw_langs = settings.get("preferred_languages")
+    if isinstance(raw_langs, str):
+        raw_langs = [c for c in raw_langs.split(",") if c.strip()]
+    if isinstance(raw_langs, (list, tuple)) and raw_langs:
+        langs = list(dict.fromkeys(str(c).strip().upper() for c in raw_langs if str(c).strip()))
+        if langs:
+            profile["prefer_languages"] = langs
+    dat_path = str(settings.get("dat_path") or "").strip()
+    if dat_path:
+        profile["dat_dirs"] = [dat_path]
+    if settings.get("prefer_hardlinks"):
+        profile["prefer_hardlinks"] = True
+    if str(settings.get("region_mode") or "").lower() == "strict":
+        profile["strict_regions"] = True
+    return profile
+
+
+def igir_status(settings: dict | None = None) -> dict:
     """Identify the bundled or locally installed executable and its version."""
     import re
     import shutil
@@ -1292,8 +1547,8 @@ def igir_status() -> dict:
         "target_version": IGIR_VERSION,
         "release_url": IGIR_RELEASE_URL,
         "install_cmd": f"npm install -g igir@{IGIR_VERSION}",
-        "default_profile": DEFAULT_IGIR_PROFILE,
-        "command_preview": " ".join(build_igir_command(DEFAULT_IGIR_PROFILE)),
+        "default_profile": igir_profile_from_settings(settings),
+        "command_preview": " ".join(build_igir_command(igir_profile_from_settings(settings))),
     }
 
 
@@ -1307,6 +1562,11 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
     cmds = [c for c in (merged.get("commands") or ["copy", "test", "report"]) if c in allowed_cmds]
     if not cmds:
         cmds = ["test", "report"]
+    if merged.get("prefer_hardlinks") and "copy" in cmds and "link" not in cmds:
+        cmds = ["link" if c == "copy" else c for c in cmds]
+    # Igir treats link, extract, and zip as mutually exclusive; drop extract/zip whenever link is present.
+    if "link" in cmds:
+        cmds = [c for c in cmds if c not in ("extract", "zip")]
     if merged.get("dry_run"):
         cmds = [c for c in cmds if c in ("test", "report")] or ["test", "report"]
 
@@ -1323,18 +1583,41 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
 
     if merged.get("single_1g1r", True):
         args.append("--single")
-    if merged.get("prefer_verified", True):
-        args.append("--prefer-verified")
-    if merged.get("prefer_good", True):
-        args.append("--prefer-good")
+        if merged.get("prefer_verified", True):
+            args.append("--prefer-verified")
+        if merged.get("prefer_good", True):
+            args.append("--prefer-good")
 
-    regions = [str(r).strip().upper() for r in (merged.get("prefer_regions") or []) if str(r).strip()]
-    if regions:
-        args.extend(["--prefer-region", ",".join(regions)])
+        regions = [str(r).strip().upper() for r in (merged.get("prefer_regions") or []) if str(r).strip()]
+        if regions:
+            args.extend(["--prefer-region", ",".join(regions)])
 
-    langs = [str(l).strip().upper() for l in (merged.get("prefer_languages") or []) if str(l).strip()]
-    if langs:
-        args.extend(["--prefer-language", ",".join(langs)])
+        langs = [str(l).strip().upper() for l in (merged.get("prefer_languages") or []) if str(l).strip()]
+        if langs:
+            args.extend(["--prefer-language", ",".join(langs)])
+
+        rev = str(merged.get("prefer_revision") or "").strip().lower()
+        if rev in ("newer", "older"):
+            args.extend(["--prefer-revision", rev])
+
+        if merged.get("prefer_retail", True):
+            args.append("--prefer-retail")
+
+    filter_regions = [str(r).strip().upper() for r in (merged.get("filter_regions") or []) if str(r).strip()]
+    if not filter_regions and merged.get("strict_regions"):
+        filter_regions = [str(r).strip().upper() for r in (merged.get("prefer_regions") or []) if str(r).strip()]
+    if filter_regions:
+        args.extend(["--filter-region", ",".join(filter_regions)])
+
+    # "Strict: only these languages" deliberately does NOT become
+    # --filter-language. Igir derives a game's languages per name and drops
+    # regional tags inside a list, so "(En-US,En-GB,Fr,De,Es,It)" reads as
+    # French/German/Spanish/Italian and a USA English dump is filtered out of
+    # the DAT (#507). Strict mode keeps --filter-region plus
+    # --prefer-language; only an explicit filter_languages list is a hard gate.
+    filter_langs = [str(l).strip().upper() for l in (merged.get("filter_languages") or []) if str(l).strip()]
+    if filter_langs:
+        args.extend(["--filter-language", ",".join(filter_langs)])
 
     if merged.get("no_demos", True):
         args.append("--no-demo")
@@ -1342,8 +1625,83 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         args.append("--no-prototype")
     if merged.get("no_betas", True):
         args.append("--no-beta")
+    if merged.get("no_unlicensed", False):
+        args.append("--no-unlicensed")
+    if merged.get("no_bios", False):
+        args.append("--no-bios")
 
     return args
+
+
+_IGIR_ARCHIVE_EXTS = frozenset({".zip", ".zipx", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz"})
+
+
+def _input_has_archives(input_dirs: list[str] | tuple[str, ...], max_files: int = 50000) -> bool:
+    """Return True if any input path/glob contains an archive (or if scan cap is exceeded)."""
+    import glob
+
+    scanned = 0
+    for raw in input_dirs or []:
+        raw_str = str(raw).strip()
+        if not raw_str:
+            continue
+        if any(ch in raw_str for ch in ("*", "?", "[")):
+            matches = glob.glob(raw_str, recursive=True)
+            if not matches:
+                return True
+            paths = [Path(m) for m in matches]
+        else:
+            paths = [Path(raw_str)]
+        for p in paths:
+            if not p.exists():
+                continue
+            if p.is_file():
+                if p.suffix.lower() in _IGIR_ARCHIVE_EXTS:
+                    return True
+                continue
+            for _dirpath, _dirnames, filenames in os.walk(p):
+                for fname in filenames:
+                    if Path(fname).suffix.lower() in _IGIR_ARCHIVE_EXTS:
+                        return True
+                    scanned += 1
+                    if scanned >= max_files:
+                        # Conservative: never treat an incomplete scan as archive-free.
+                        return True
+    return False
+
+
+def parse_igir_report_csv(csv_path: Path, limit: int = 100) -> dict:
+    """Parse an Igir CSV report and summarize counts plus MISSING and UNUSED entries."""
+    import csv
+
+    counts: dict[str, int] = {}
+    missing: list[dict[str, str]] = []
+    unused: list[dict[str, str]] = []
+    try:
+        with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                norm = {str(k or "").strip().lower(): str(v or "").strip() for k, v in row.items()}
+                status = norm.get("status", "").upper()
+                if not status:
+                    continue
+                counts[status] = counts.get(status, 0) + 1
+                dat_name = norm.get("dat name") or norm.get("dat") or ""
+                game_name = norm.get("game name") or norm.get("game") or ""
+                rom_files = norm.get("rom files") or norm.get("rom") or ""
+                input_files = norm.get("input files") or norm.get("input") or norm.get("file") or ""
+                if status == "MISSING" and len(missing) < limit:
+                    missing.append({"dat": dat_name, "game": game_name or rom_files, "rom": rom_files})
+                elif status == "UNUSED" and len(unused) < limit:
+                    unused.append({"dat": dat_name, "file": input_files or rom_files or game_name})
+    except OSError:
+        return {"file": str(csv_path), "counts": {}, "missing": [], "unused": []}
+    return {
+        "file": str(csv_path),
+        "counts": counts,
+        "missing": missing,
+        "unused": unused,
+    }
 
 
 def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
@@ -1351,24 +1709,58 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
     import shlex
     import subprocess
     import tempfile
+    import uuid
 
-    cmd = build_igir_command(cfg)
-    reports = HOME.resolve() / "igir-reports"
+    effective_cfg = dict(cfg) if isinstance(cfg, dict) else {}
+    archive_fallback = False
+    warning = ""
+
+    cmd = build_igir_command(effective_cfg)
     commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+    if (
+        "link" in commands
+        and not effective_cfg.get("dry_run")
+        and not effective_cfg.get("force_link")
+        and _input_has_archives(effective_cfg.get("input_dirs") or DEFAULT_IGIR_PROFILE["input_dirs"])
+    ):
+        archive_fallback = True
+        warning = (
+            "Archived files (.zip/.zipx/.7z/.rar) or unresolved glob inputs were detected. "
+            "Igir link mode cannot read archives, so this run fell back to copy + extract."
+        )
+        effective_cfg["prefer_hardlinks"] = False
+        effective_cfg["commands"] = [
+            "copy",
+            "extract",
+            *[c for c in commands if c not in ("link", "copy", "extract", "zip")],
+        ]
+        cmd = build_igir_command(effective_cfg)
+        commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+
+    reports = HOME.resolve() / "igir-reports"
+    run_id = uuid.uuid4().hex[:8]
     if "report" in commands:
-        cmd.extend(["--report-output", str(reports / "igir-%x.csv")])
+        cmd.extend(["--report-output", str(reports / f"igir-%x-{run_id}.csv")])
     cmd_str = " ".join(shlex.quote(part) for part in cmd)
-    if isinstance(cfg, dict) and cfg.get("preview_only"):
-        return {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
+    if effective_cfg.get("preview_only"):
+        res: dict = {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
+        if archive_fallback:
+            res["archive_fallback"] = True
+            res["warning"] = warning
+        return res
     status = igir_status()
     if not status["available"]:
-        return {
+        res = {
             "ok": False,
             "command": cmd_str,
             "error": ("Igir is unavailable in this ROMarr runtime. Update the Docker image "
                       "to a build that bundles Igir, or install the executable where ROMarr runs."),
             "out": "",
         }
+        if archive_fallback:
+            res["archive_fallback"] = True
+            res["warning"] = warning
+        return res
     try:
         if "report" in commands:
             reports.mkdir(parents=True, exist_ok=True)
@@ -1378,13 +1770,28 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
                  "--temp-dir", scratch],
                 capture_output=True, text=True, timeout=timeout, env=_host_env(),
             )
-        return {
+        report_data = None
+        if "report" in commands and reports.is_dir():
+            matches = sorted(
+                reports.glob(f"igir-*-{run_id}.csv"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if matches:
+                report_data = parse_igir_report_csv(matches[0])
+        res = {
             "ok": proc.returncode == 0,
             "command": cmd_str,
             "out": (proc.stdout or "")[-4000:],
             "err": (proc.stderr or "")[-2000:],
             "code": proc.returncode,
         }
+        if archive_fallback:
+            res["archive_fallback"] = True
+            res["warning"] = warning
+        if report_data is not None:
+            res["report"] = report_data
+        return res
     except subprocess.TimeoutExpired:
         return {"ok": False, "command": cmd_str, "error": "igir timed out", "out": ""}
     except Exception as exc:

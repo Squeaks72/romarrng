@@ -36,8 +36,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/soundtracks/library/search": ("GET", "Search the read-only music library (`q`) for albums to use as a soundtrack."),
     "/api/v1/soundtracks/library/add": ("POST", "Upload an album from the music library into a game's soundtrack through RomM."),
     "/api/v1/soundtracks/targets": ("GET", "Configured RomM libraries and explicit soundtrack game selectors."),
-    "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews."),
-    "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility."),
+    "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews. Use the optional page query and follow next_page."),
+    "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility. The stale flag marks saved results when the catalogue could not be refreshed."),
+    "/api/v1/update/pr-preview/check": ("GET", "Compare the installed pull request preview with its current head or test merge commit."),
     "/api/v1/update/lxc/check": ("POST", "Check an official LXC channel and return a short-lived exact-build receipt."),
     "/api/v1/update/lxc/apply": ("POST", "Confirm the exact checked LXC build and start installation in the background."),
     "/api/v1/update/pr": ("POST", "Inspect an official PR author, exact head/base and completed check results without applying code."),
@@ -169,7 +170,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                  "reason each was blocked."),
     "/api/v1/tag": ("GET", "Tags, by library item."),
     "/api/v1/update": ("GET", "Update status: install shape, channel, the "
-                              "latest version on GitHub, ROM Hub plugin "
+                              "latest verified version and build date when available, ROM Hub plugin "
                               "sources, and the tail of the last self-update."),
     "/api/v1/asset": ("GET", "Relay one image from a configured library "
                              "server, for pages served over https that "
@@ -354,6 +355,15 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
                                     "{state} (e.g. failed)."),
+    "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),
+    "/api/v1/backlog/journal/delete": ("POST", "Delete one play journal entry ({id})."),
+    "/api/v1/backlog/screenshot": ("GET", "One uploaded screenshot's image (?id=), served with the type its bytes prove."),
+    "/api/v1/backlog/screenshot/delete": ("POST", "Delete one uploaded screenshot ({id})."),
+    "/api/v1/lancache/prefill": ("GET", "LanCache prefill: whether SteamPrefill is set up, the mode and OS it runs with, and the last run (running, exit code, the end of its output)."),
+    "/api/v1/i18n": ("GET", "The web UI's translated strings: the chosen language (?lang=, else the ui_language setting, else Accept-Language, else English), the languages ROMarr has and their strings, keyed by the English text."),
+    "/api/v1/game/time-to-beat": ("GET", "How long a game takes to beat (?title=), from IGDB when it is configured: seconds to finish hastily, normally and completely, and how many players reported. Cached for a week."),
+    "/api/v1/discover/saved": ("GET", "Saved Discover filters: each has a name, mode (library or web), shelf, genre, platform, sort and search text. At most 20."),
+    "/api/v1/discover/scene": ("GET", "Latest scene game and console releases from xREL.to (?limit=1-100, ?refresh=1), cached for 30 minutes. Each row has the release name, group, pre time, game title, platform when the name declares one, and whether the library already owns it."),
     "/api/v1/discover/platform": ("GET", "Browse one platform's catalogue: "
                                          "?platform=<slug or name>&sort="
                                          "popular|released|rating|name&q="
@@ -418,6 +428,23 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/friends/netplay": ("POST", "Offer a friend a game to play, "
                                         "carrying the SHA1 of your dump so "
                                         "both sides agree on the bytes."),
+    "/api/v1/netplay/types": ("GET", "List all supported multiplayer and co-op "
+                                     "session types (RetroArch, Fightcade, "
+                                     "Dolphin, PPSSPP, Wolf/Moonlight, Parsec, "
+                                     "RomM/JellyEmu Web, Custom/LAN)."),
+    "/api/v1/netplay/invites": ("GET", "List active and incoming netplay "
+                                       "invitations; POST creates and shares "
+                                       "a new invitation."),
+    "/api/v1/peer/netplay/invite": ("POST", "Peer-facing: receive a netplay "
+                                            "session invitation from a paired "
+                                            "ROMarr friend."),
+    "/api/v1/trailers/search": ("GET", "Query the installed Game Trailers plugin for official HD trailers and retro commercials."),
+    "/api/v1/communities/discover": ("GET", "Query the installed Game Communities plugin for Subreddits, Forums, Wikis, and Fan Sites."),
+    "/api/v1/communities/submit": ("POST", "Submit a Subreddit, Forum, Wiki, or Fan Site to the local Game Communities catalog."),
+    "/api/v1/discords/submit": ("POST", "Submit a game or community Discord invite to Discover Discords."),
+    "/api/v1/discords/discover": ("GET", "Query the installed Discover Discords "
+                                         "ROM Hub plugin for game, platform, "
+                                         "or library Discord communities."),
     "/api/v1/friends/fetch": ("POST", "Download and import a game from a RomM or ROMarr "
                                       "confirmed friend whose sharing policy "
                                       "grants fetch access."),
@@ -665,6 +692,14 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "/api/v1/mcp", "POST", "Stateless MCP JSON-RPC initialize, ping, tools/list and tools/call. Requires an explicit API-key header even when REST auth is disabled."))
     paths["/api/v1/mcp"]["post"]["requestBody"] = {
         "required": True, "content": {"application/json": {"schema": {"type": "object"}}}}
+    paths["/api/v1/backlog/journal"].update(_operation(
+        "/api/v1/backlog/journal", "POST", "Add a play journal entry: {title, platform} or {game_key}, played_on (YYYY-MM-DD, default today), minutes (0-1440) and note. A note or a play time is required."))
+    paths["/api/v1/backlog/screenshot"].update(_operation(
+        "/api/v1/backlog/screenshot", "POST", "Upload a screenshot for a game: {title, platform} or {game_key}, caption, and data as base64 PNG, JPEG, WebP or GIF of at most 8 MB."))
+    paths["/api/v1/lancache/prefill"].update(_operation(
+        "/api/v1/lancache/prefill", "POST", "Start one SteamPrefill run in the background with the saved mode and OS ({dry_run: true} returns the command without running it). 400 when SteamPrefill is not set up, 409 while a run is going."))
+    paths["/api/v1/discover/saved"].update(_operation(
+        "/api/v1/discover/saved", "POST", "Save a Discover filter under a name, replacing one of the same name ({name, filter}), or delete one ({name, delete: true}). Returns the new list."))
     paths["/api/v1/queue/import-plan"].update(_operation(
         "/api/v1/queue/import-plan", "GET", "Read-only payload preview for a completed queue item; returns grouped companions, excluded extras, sizes and an approval token."))
     paths["/api/v1/queue/import-plan"]["get"]["parameters"] = [
@@ -832,6 +867,52 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     }
     paths["/api/v1/arcade-punks/grab"]["post"]["responses"]["400"] = {
         "description": "The link is not one ROMarr accepts, no client can take it, or the client refused it.",
+    }
+    pull_requests = paths["/api/v1/update/prs"]["get"]
+    pull_requests["parameters"] = [
+        {"name": "page", "in": "query", "required": False,
+         "schema": {"type": "integer", "default": 1, "minimum": 1, "maximum": 999999}}]
+    pull_requests["responses"]["200"] = {
+        "description": "A page of open pull requests.",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["items", "next_page"],
+            "properties": {
+                "items": {"type": "array", "items": {"type": "object"}},
+                "next_page": {"type": ["integer", "null"],
+                              "description": "Page to request next, or null at the end."},
+            },
+        }}},
+    }
+    preview_responses = paths["/api/v1/update/pr-preview/check"]["get"]["responses"]
+    preview_responses["409"] = {"description": "The installed build has no comparable pull request ref."}
+    preview_responses["502"] = {"description": "GitHub did not return usable pull request metadata."}
+    preview_responses["503"] = {"description": "ROMarr could not save the completed preview check."}
+    lxc_check = paths["/api/v1/update/lxc/check"]["post"]
+    lxc_check["requestBody"] = {"required": True, "content": {"application/json": {"schema": {
+        "type": "object",
+        "required": ["channel"],
+        "properties": {
+            "channel": {"type": "string", "enum": ["stable", "rc", "beta", "alpha", "nightly"]},
+            "check_id": {"type": "string",
+                         "description": "Optional current Check Now receipt for the exact tagged update."},
+        },
+    }}}}
+    lxc_check["responses"]["409"] = {
+        "description": "No official build is available for the requested channel, or the check could not be completed.",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["ok", "error"],
+            "properties": {
+                "ok": {"type": "boolean", "enum": [False]},
+                "error": {"type": "string"},
+                "code": {
+                    "type": "string",
+                    "enum": ["no_channel_build"],
+                    "description": "Present when the requested channel has no eligible official build.",
+                },
+            },
+        }}},
     }
     _guide_contracts(paths)
 

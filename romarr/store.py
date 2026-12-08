@@ -245,6 +245,26 @@ class SeerrRequest:
     updated_at: str = field(default_factory=now_iso)
 
 
+_UPDATE_TOGGLES = ("update_check", "auto_update", "auto_update_plugins")
+
+
+def normalize_legacy_update_toggles(settings: dict[str, Any]) -> list[str]:
+    """Disable ambiguous update flags from older persisted settings."""
+    disabled = []
+    for key in _UPDATE_TOGGLES:
+        if key in settings and not isinstance(settings[key], bool):
+            settings[key] = False
+            disabled.append(key)
+    return disabled
+
+
+def _validate_update_toggles(settings: dict[str, Any]) -> None:
+    """Prevent a truthy non-boolean value from enabling scheduled work."""
+    for key in _UPDATE_TOGGLES:
+        if key in settings and not isinstance(settings[key], bool):
+            raise ValueError(f"{key} must be true or false")
+
+
 # Defaults are spelled out here rather than scattered through the UI so a fresh
 # install and a configured one disagree about nothing.
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -337,6 +357,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # historical fallback); "strict" treats the list as an allowlist.
     "region_mode": "prefer",
     "rename_on_import": True,
+    # Refuse a completed download on a cartridge platform when a DAT for that
+    # platform is loaded and the bytes match none of it (#505). Disc sets and
+    # arcade romsets keep importing unverified, where exact matching is not
+    # always possible; platforms with no DAT loaded are never gated.
+    "import_require_verified": True,
     "prefer_hardlinks": False,
     "switch_attach_extras": True,   # file Switch updates/DLC in <game>/update|dlc
     # Compress each imported Switch .nsp to .nsz through the
@@ -349,6 +374,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "compress_switch_xci": False,
     # "<solid|block>:<level>", level 1-22. An .xci is always sent as block.
     "nsz_compression": "block:18",
+    "keep_update_versions": 0,      # update_retention.py: 0 keeps every update
+    "ui_language": "",              # i18n.py: "" follows the browser
+    "lancache_steam_prefill": "",   # lancache.py: path to SteamPrefill; "" is off
+    "lancache_epic_prefill": "",    # lancache.py: path to EpicPrefill; "" is off
+    "lancache_battlenet_prefill": "",  # lancache.py: path to BattleNetPrefill; "" is off
+    "lancache_prefill_interval_hours": 0,  # 0 = manual only
+    "lancache_prefill_mode": "selected",
+    "lancache_prefill_os": "windows",
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
     "overwrite_existing": False,
@@ -394,6 +427,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # entry keeps a ledger of what it already added, so a list re-syncing
     # never resurrects a title that was acquired and fulfilled.
     "import_lists": [],
+    "discover_saved_filters": [],   # see discover_saved.py
     "owned_devices": [],
     "list_sync_interval_hours": 6,
     # Download clients and indexers, each a list of stored configurations.
@@ -417,6 +451,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "scanner_mwm_enabled": False,
     "scanner_mwm_url": "",
     "scanner_vt_enabled": False,
+    # Scan what an archive unpacks to, as well as the archive itself, before
+    # it is published. Hash-based and some local scanners never look inside
+    # a 7z or RAR, so the extracted files are the bytes that matter.
+    "scan_extracted_files": True,
     # Failed download handling, the same idea Radarr and Sonarr have: a
     # release that could not be downloaded is not one to choose again. When
     # on, a download that the client refused, that finished with no ROMs in
@@ -594,6 +632,8 @@ class Store:
             # Merged rather than replaced, so a setting added in a later
             # version has its default instead of being absent.
             self.settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
+            for key in normalize_legacy_update_toggles(self.settings):
+                log.warning("Invalid stored setting %s; disabled it", key)
             self.events = _rows(raw.get("events"), Event)
             self.wanted = _rows(raw.get("wanted"), WantedItem)
             # Absent in files written before the queue was persisted, which is
@@ -1097,12 +1137,34 @@ class Store:
             self.save()
         return True
 
+    def _invalidate_update_check_if_channel_changed(self, settings: dict[str, Any]) -> None:
+        """Require a new comparison when the saved update channel changes."""
+        if ("update_channel" in settings
+                and str(settings["update_channel"] or "stable").lower()
+                != str(self.settings.get("update_channel") or "stable").lower()):
+            self.settings.pop("_update_checked_channel", None)
+
+    def restore_settings(self, settings: dict[str, Any]) -> None:
+        """Restore config with the same update-toggle rules as General settings."""
+        _validate_update_toggles(settings)
+        with self._lock:
+            previous = self.settings.copy()
+            self._invalidate_update_check_if_channel_changed(settings)
+            self.settings.update(settings)
+            try:
+                self.save(raise_on_error=True)
+            except OSError:
+                self.settings.clear()
+                self.settings.update(previous)
+                raise
+
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Apply a partial settings update.
 
         Unknown keys are dropped rather than stored: a typo in a PUT should not
         silently become permanent state that nothing ever reads.
         """
+        _validate_update_toggles(patch)
         # Validate before changing any settings: a rejected mapping must not
         # commit unrelated fields from the same API request.
         mapping = (validate_dat_catalog_platforms(patch["dat_catalog_platforms"])
@@ -1126,6 +1188,54 @@ class Store:
             patch = dict(patch, plugin_hosts=", ".join(parse_hosts(patch["plugin_hosts"])))
         if "max_queue" in patch:
             patch = dict(patch, max_queue=self.parse_max_queue(patch["max_queue"]))
+        if "ui_language" in patch:
+            from . import i18n
+            value = str(patch["ui_language"] or "").strip().lower()
+            if not i18n.valid_setting(value):
+                raise ValueError("ui_language must be one of: "
+                                 + ", ".join(i18n.languages()) + " (or empty)")
+            patch = dict(patch, ui_language=value)
+        if "lancache_prefill_mode" in patch:
+            from .lancache import parse_mode
+            patch = dict(patch, lancache_prefill_mode=parse_mode(patch["lancache_prefill_mode"]))
+        if "lancache_prefill_os" in patch:
+            from .lancache import OS_CHOICES
+            system = str(patch["lancache_prefill_os"] or "windows").strip().lower()
+            if system not in OS_CHOICES:
+                raise ValueError("lancache_prefill_os must be one of: " + ", ".join(OS_CHOICES))
+            patch = dict(patch, lancache_prefill_os=system)
+        for key, prov in (
+            ("lancache_steam_prefill", "steam"),
+            ("lancache_epic_prefill", "epic"),
+            ("lancache_battlenet_prefill", "battlenet"),
+        ):
+            if key in patch:
+                path = str(patch[key] or "").strip()
+                if path:
+                    from .lancache import validate_program
+                    validate_program(path, prov)
+                patch = dict(patch, **{key: path})
+        if "lancache_prefill_interval_hours" in patch:
+            raw_hrs = patch["lancache_prefill_interval_hours"]
+            if raw_hrs in (None, ""):
+                hrs = 0
+            elif isinstance(raw_hrs, bool):
+                raise ValueError("lancache_prefill_interval_hours must be an integer")
+            elif isinstance(raw_hrs, float):
+                if not raw_hrs.is_integer():
+                    raise ValueError("lancache_prefill_interval_hours must be a whole integer")
+                hrs = int(raw_hrs)
+            else:
+                try:
+                    hrs = int(str(raw_hrs).strip())
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("lancache_prefill_interval_hours must be an integer") from exc
+            if hrs < 0 or hrs > 168:
+                raise ValueError("lancache_prefill_interval_hours must be between 0 and 168")
+            patch = dict(patch, lancache_prefill_interval_hours=hrs)
+        if "keep_update_versions" in patch:
+            from .update_retention import parse_keep
+            patch = dict(patch, keep_update_versions=parse_keep(patch["keep_update_versions"]))
         with self._lock:
             # No catalog provenance can be trusted without a selected DAT root.
             # Refuse the whole patch before changing memory or the saved file.
@@ -1138,12 +1248,7 @@ class Store:
                     and (mapping if mapping is not None
                          else self.settings.get("dat_catalog_platforms") or {})):
                 raise ValueError("Clear DAT catalog mappings before changing the DAT directory")
-            if ("update_channel" in patch
-                    and str(patch["update_channel"] or "stable").lower()
-                    != str(self.settings.get("update_channel") or "stable").lower()):
-                # Keep the last successful result for display, but require a
-                # new comparison after changing the saved release channel.
-                self.settings.pop("_update_checked_channel", None)
+            self._invalidate_update_check_if_channel_changed(patch)
             for key, value in patch.items():
                 if key in DEFAULT_SETTINGS:
                     self.settings[key] = mapping if key == "dat_catalog_platforms" else value

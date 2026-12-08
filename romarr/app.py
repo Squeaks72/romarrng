@@ -31,6 +31,8 @@ Routes:
 
 from __future__ import annotations
 
+import base64
+import binascii
 import gzip
 import hashlib
 import inspect
@@ -52,7 +54,7 @@ import threading
 import subprocess
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -64,6 +66,10 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from .scene_feed import SceneFeed
+from .time_to_beat import TimeToBeat
+from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
+from . import discover_saved, gamevault, i18n, lancache, release_classifier, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -94,7 +100,7 @@ from .downloaders import (
     TorBox, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
-from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError
+from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
 from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
 from .selective_import import selected_import_path
 from .collections import is_translation
@@ -496,6 +502,21 @@ class ProxyResponse(tuple):
         instance = super().__new__(cls, (code, ctype, raw))
         instance.headers = headers or {}
         return instance
+
+
+
+def _verification_note(verdict) -> str:
+    """" — unverified: ..." for an import the DAT did not confirm, else "".
+
+    Carried on the History event and the queue row so an unverified import
+    is visible as state, not only in a notification body (#505).
+    """
+    status = getattr(verdict, "status", "")
+    if status == "verified" or not status:
+        return ""
+    if status == "bad-dump":
+        return " — bad dump per the loaded DAT"
+    return " — unverified: not in any loaded DAT"
 
 
 class ROMarr:
@@ -1019,6 +1040,10 @@ class ROMarr:
         # Where GG Requestz lives, so the status page can show the connection
         # the same way Seerr shows Radarr.
         self.ggrequestz_url = e.get("GGREQUESTZ_URL", "")
+        # xREL.to scene release dates for Discover, fetched on demand and cached.
+        self.scene_feed = SceneFeed()
+        self.time_to_beat_cache = TimeToBeat()
+        self.lancache_prefill = lancache.PrefillRunner()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
         # pluggable library; ROMM_LIBRARY still works, the same way LIBRARY_URL
@@ -1031,6 +1056,8 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        self._update_worker_status_unverified = False
+        self._last_preview_check_started_ns = -1
         self._lxc_update_offer = None
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
@@ -1371,6 +1398,8 @@ class ROMarr:
             Path(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
             .with_name("romarr-hashes.json"))
         self.hashes.load()
+        from .netplay_invites import NetplayInviteStore
+        self.netplay_invites = NetplayInviteStore(Path(self.store.path).parent / "netplay_invites.json")
         if len(self.hashes):
             log.info("hash index: %d dump(s) known to netplay", len(self.hashes))
 
@@ -1483,6 +1512,9 @@ class ROMarr:
             "UpdateCheck", "Check github.com for a newer ROMarr",
             lambda: 86400 if self.store.settings.get("update_check", True) else 0,
             self._scheduled_update_check)
+        self.scheduler.add(
+            "PluginUpdateCheck", "Check for ROM Hub plugin updates",
+            lambda: 86400, self._scheduled_plugin_update_check)
         # Plugins update on the same daily clock, gated by their own setting:
         # each re-installs from the source its registry entry recorded, so
         # "latest from GitHub" is the Hub's own install path, not a git
@@ -1491,7 +1523,9 @@ class ROMarr:
             "PluginUpdate", "Update ROM Hub plugins from their sources",
             lambda: (86400 if self.store.settings.get(
                 "auto_update_plugins", False) else 0),
-            lambda: self.update_plugins()["message"])
+            lambda: (self.update_plugins()["message"]
+                     if self.store.settings.get("auto_update_plugins", False)
+                     else "Automatic plugin updates are off"))
         # Netplay is useless without hashes, and a shelf this size takes
         # minutes to read. Nobody should have to know that, or press a
         # button for it, so it runs daily and once at startup.
@@ -1499,6 +1533,10 @@ class ROMarr:
             "HashIndex", "Read ROM hashes from the library for netplay",
             lambda: 86400 if self.store.settings.get("hash_index", True) else 0,
             lambda: self.start_hash_seed(quiet=True).get("detail", ""))
+        self.scheduler.add(
+            "LanCachePrefill", "Prefill configured LanCache providers",
+            _hours(lancache.SCHEDULE_KEY),
+            self._scheduled_lancache_prefill)
         self.scheduler.start()
 
         # The scheduler does not fire a daily job until a day has passed, so
@@ -1899,7 +1937,17 @@ class ROMarr:
         # a library past LIBRARY_MAX, and conflating them is how the shelf
         # came to report a different "games" number than the nav badge did on
         # the same screen. Both are published, each labelled for what it is.
-        return {"items": [asdict(g) for g in page],
+        owned_on = self._owned_platforms_by_title()
+        items = []
+        for g in page:
+            row = asdict(g)
+            slug = self._slug_of(g).casefold()
+            # Only on a row that has one, so a row is still exactly its Game.
+            also_on = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
+            if also_on:
+                row["also_on"] = also_on
+            items.append(row)
+        return {"items": items,
                 "loading": False,
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
@@ -2384,9 +2432,14 @@ class ROMarr:
                     except ValueError:
                         log.warning("Skipping stored Prowlarr entry with invalid timeout")
                         continue
+                    try:
+                        indexer_ids = parse_prowlarr_indexer_ids(cfg.get("indexer_ids"))
+                    except ValueError:
+                        log.warning("Ignoring invalid stored Prowlarr indexer_ids; searching all indexers")
+                        indexer_ids = ()
                     active_prowlarr = Prowlarr(ProwlarrConfig(
                         base_url=cfg.get("url", ""), api_key=cfg.get("api_key", ""),
-                        timeout=timeout))
+                        timeout=timeout, indexer_ids=indexer_ids))
                     active_prowlarr_url = cfg.get("url", "")
                     break
             if active_prowlarr is not None:
@@ -2542,6 +2595,17 @@ class ROMarr:
                 store = BacklogStore(Path(self.store.path).parent / "backlog.db")
                 self._backlog_store = store
             return store
+
+    def play_journal(self):
+        """The per-game play journal and screenshot gallery, opened lazily."""
+        from .play_journal import PlayJournal
+        with self._lock:
+            journal = getattr(self, "_play_journal", None)
+            if journal is None:
+                state = Path(self.store.path).parent
+                journal = PlayJournal(state / "backlog.db", state / "screenshots")
+                self._play_journal = journal
+            return journal
 
     def report_manager(self):
         """Create the bounded local report service lazily for authenticated requests."""
@@ -2759,13 +2823,30 @@ class ROMarr:
                                "placeholder -- type the real key"}
         try:
             if kind == "prowlarr":
+                selected_ids = parse_prowlarr_indexer_ids(cfg.get("indexer_ids"))
                 probe = Prowlarr(ProwlarrConfig(
-                    base_url=url, api_key=key, timeout=indexer_timeout(cfg)))
+                    base_url=url, api_key=key, timeout=indexer_timeout(cfg),
+                    indexer_ids=selected_ids))
                 indexers = probe.indexers()
                 private = sum(1 for i in indexers if i.get("privacy") == "private")
-                return {"ok": True,
-                        "message": f"Connected, {len(indexers)} indexer(s), "
-                                   f"{private} private"}
+                msg = f"Connected, {len(indexers)} indexer(s), {private} private"
+                by_id = {
+                    int(i["id"]): str(i.get("name") or i["id"])
+                    for i in indexers
+                    if isinstance(i, dict) and i.get("id") is not None
+                }
+                if selected_ids:
+                    missing_ids = [i for i in selected_ids if i not in by_id]
+                    matched_count = len(selected_ids) - len(missing_ids)
+                    msg += f" — searching {matched_count} selected ({', '.join(str(i) for i in selected_ids)})"
+                    if missing_ids:
+                        msg += f"; unknown ID(s): {', '.join(str(i) for i in missing_ids)}"
+                if by_id:
+                    preview = ", ".join(f"{iid}:{name}" for iid, name in list(by_id.items())[:12])
+                    if len(by_id) > 12:
+                        preview += f", +{len(by_id) - 12} more"
+                    msg += f" | IDs: {preview}"
+                return {"ok": True, "message": msg}
             probe = build_indexer(cfg)
             if probe is None:
                 return {"ok": False, "message": f"unknown indexer type: {kind!r}"}
@@ -2956,12 +3037,14 @@ class ROMarr:
         asked = self._request_parts(game, platform)
         favoured = self._preferred_group(game, platform)
         profile = self.profile_for(platform)
+        dat_entry = self._dat_entry_for(platform)
         pick = best_release(releases, game, platform,
                            profile=profile, blocklist=self.blocklist,
-                           parts=asked, preferred_group=favoured)
+                           parts=asked, preferred_group=favoured,
+                           dat_entry=dat_entry)
         scored = sorted(
             ((score(r, game, platform, profile=profile, parts=asked,
-                    preferred_group=favoured), r)
+                    preferred_group=favoured, dat_entry=dat_entry), r)
              for r in releases),
             key=lambda pair: (pair[0] <= 0, protocol_rank(pair[1], profile), -pair[0]))
         # Which indexers actually contributed, and how many of their results
@@ -3288,7 +3371,8 @@ class ROMarr:
         releases = self._search_releases(game, platform)
         pick = best_release(releases, game, platform,
                            profile=self.profile_for(platform), blocklist=self.blocklist,
-                           parts=asked, preferred_group=self._preferred_group(game, platform))
+                           parts=asked, preferred_group=self._preferred_group(game, platform),
+                           dat_entry=self._dat_entry_for(platform))
         if pick is None:
             item = QueueItem(game, platform.slug, "", 0, "failed",
                              f"no usable release among {len(releases)} result(s)",
@@ -3610,7 +3694,8 @@ class ROMarr:
                 reasons = judge(pick, game, resolve(platform_slug),
                                 profile=self.profile_for(platform_slug), parts=asked,
                                 preferred_group=self.store.preferred_group(
-                                    game, platform_slug)).why()
+                                    game, platform_slug),
+                                dat_entry=self._dat_entry_for(resolve(platform_slug))).why()
             except Exception:
                 reasons = ()
             self.notify(grabbed(pick.title, platform_slug,
@@ -3739,7 +3824,8 @@ class ROMarr:
             judged.append((judge(r, game, inferred,
                                  profile=plat_prof, blocklist=self.blocklist,
                                  parts=parts_for[slug],
-                                 preferred_group=group_for[slug]), r,
+                                 preferred_group=group_for[slug],
+                                 dat_entry=self._dat_entry_for(inferred)), r,
                            protocol_rank(r, plat_prof)))
         judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points, row[1].size))
 
@@ -3767,6 +3853,9 @@ class ROMarr:
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
+                # A second opinion from an offline model, shown and never
+                # scored: the rules above decide.
+                "kind": release_classifier.classify(r.title),
                 "score": verdict.points,
                 "accepted": verdict.accepted,
                 "reasons": verdict.why() + (["Fallback download protocol"]
@@ -4742,6 +4831,76 @@ class ROMarr:
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
 
+    def _scheduled_lancache_prefill(self) -> str:
+        """Run the first configured LanCache provider when scheduled; skip if busy."""
+        s = self.store.settings
+        for prov in lancache.PROVIDERS:
+            if s.get(lancache.PROVIDER_KEYS[prov]):
+                try:
+                    self.start_lancache_prefill(provider=prov)
+                    return f"Started LanCache prefill ({prov})"
+                except RuntimeError:
+                    return "LanCache prefill already running"
+                except ValueError as err:
+                    return f"LanCache prefill skipped: {err}"
+        return "No LanCache prefill provider configured"
+
+    def lancache_prefill_status(self) -> dict:
+        s = self.store.settings
+        st = self.lancache_prefill.status()
+        providers = {
+            prov: bool(s.get(key))
+            for prov, key in lancache.PROVIDER_KEYS.items()
+        }
+        library, _, _ = self._library_cache
+        owned_pc = [
+            g.name for g in (library or [])
+            if self._is_local(g)
+            and self._slug_of(g).casefold() in ("win", "pc", "windows", "linux")
+        ]
+        completed_lines = st.get("completed_lines") or st.get("output") or []
+        reconcile = lancache.reconcile_cached_games(owned_pc, completed_lines)
+        return {"configured": any(providers.values()),
+                "providers": providers,
+                "interval_hours": int(s.get(lancache.SCHEDULE_KEY, 0) or 0),
+                "mode": s.get(lancache.MODE_KEY, "selected"),
+                "os": s.get(lancache.OS_KEY, "windows"),
+                "reconcile": reconcile,
+                **st}
+
+    def start_lancache_prefill(self, *, dry_run: bool = False, provider: str = "steam") -> dict:
+        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background."""
+        s = self.store.settings
+        prov = lancache.parse_provider(provider)
+        key = lancache.PROVIDER_KEYS[prov]
+        return self.lancache_prefill.start(s.get(key, ""),
+                                           s.get(lancache.MODE_KEY, "selected"),
+                                           s.get(lancache.OS_KEY, "windows"),
+                                           dry_run=dry_run,
+                                           provider=prov)
+
+    def time_to_beat(self, title: str) -> dict:
+        """IGDB's time-to-beat for a game page, cached; never raises."""
+        cfg = igdb_catalog_config(self.store.list_items("metadata_providers"))
+        return self.time_to_beat_cache.get(cfg, title)
+
+    def discover_scene(self, *, limit: int = 60, refresh: bool = False) -> dict:
+        """Latest scene game and console releases from xREL.to.
+
+        Each row carries `state` (library, downloading, monitored,
+        unmonitored or empty) when the release names a platform ROMarr files.
+        """
+        out = self.scene_feed.latest(limit=limit, refresh=refresh)
+        known = self._owned_keys()
+        items = []
+        for row in out["items"]:
+            row = dict(row)
+            row["state"] = (self._game_state(row["title"], row["platform"], known)
+                            if row["platform"] else "")
+            row["owned"] = row["state"] == "library"
+            items.append(row)
+        return {**out, "items": items}
+
     def discover_platform(self, platform_name: str, *, sort: str = "popular",
                           query: str = "", page: int = 1, limit: int = 40,
                           provider: str = "") -> dict:
@@ -4776,6 +4935,41 @@ class ROMarr:
                        "sort": sort, "query": str(query or "").strip()[:200],
                        "page": max(1, int(page or 1))})
         return result
+
+    def _owned_platforms_by_title(self) -> dict[str, set[str]]:
+        """Title key -> every platform slug the local library holds it on."""
+        out: dict[str, set[str]] = {}
+        for key, slug in self._owned_keys():
+            out.setdefault(key, set()).add(slug)
+        return out
+
+    def other_platforms(self, title: str, slug: str) -> list[dict]:
+        """Where else this game stands: owned, downloading or wanted elsewhere.
+
+        Gamarr's "add another platform of an owned game": the game page lists
+        each other platform the title is on, so adding the Switch copy of a
+        game you own on PS4 is one click instead of a new search.
+        """
+        key = self._title_key(title)
+        if not key:
+            return []
+        here = str(slug or "").casefold()
+        known = self._owned_keys()
+        slugs = {s for k, s in known if k == key}
+        slugs |= {q.platform.casefold() for q in self.store.queue
+                  if self._title_key(q.game) == key}
+        slugs |= {w.platform.casefold() for w in self.store.wanted
+                  if self._title_key(w.game) == key}
+        out = []
+        for other in sorted(slugs - {here, ""}):
+            state = self._game_state(title, other, known)
+            if not state:
+                continue
+            platform = resolve(other)
+            out.append({"platform": other,
+                        "platform_name": platform.name if platform else other,
+                        "state": state})
+        return out
 
     def _game_state(self, title: str, slug: str, known: set | None = None) -> str:
         """library | downloading | monitored | unmonitored | '' for one game."""
@@ -4950,6 +5144,7 @@ class ROMarr:
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
                 "versions": versions,
+                "other_platforms": self.other_platforms(name, slug) if name else [],
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
                 "preferred_version": chosen,
@@ -5591,7 +5786,7 @@ class ROMarr:
         from .sniff import identify_file, looks_hollow
 
         try:
-            result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit)
+            result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
         except Exception as exc:  # noqa: BLE001 - never fail silently with 500
             log.warning("manual import scan failed for %r: %s", directory, exc, exc_info=True)
             return {
@@ -5753,11 +5948,16 @@ class ROMarr:
         if not source.exists():
             return {"ok": False, "reason": f"{path} does not exist"}
 
-        platform = resolve(platform_slug) if platform_slug else None
-        if platform is None:
+        clean_slug = str(platform_slug or "").strip()
+        if clean_slug:
+            platform = resolve(clean_slug)
+            if platform is None:
+                return {"ok": False, "reason": f"unknown platform {clean_slug!r}"}
+        else:
+            platform = None
             # Fall back to the scan's own guess, so a caller that trusts
             # ROMarr's detection does not have to restate it.
-            guess = scan_directory(str(source.parent), PLATFORMS, self.dats)
+            guess = scan_directory(str(source.parent), PLATFORMS, self.dats, dat_platform=self._dat_platform)
             for candidate in guess.candidates:
                 if candidate.filename == source.name:
                     platform = resolve(candidate.platform)
@@ -5828,6 +6028,7 @@ class ROMarr:
                                       platform_folders=target_folders,
                                       requested_game=requested_game,
                                       catalog_platforms=catalog_platforms,
+                                      staged_scan=self._extracted_scanner(source.name, platform, None),
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -6003,7 +6204,9 @@ class ROMarr:
                     or (slug and event.platform != slug)):
                 continue
             detail = (event.detail or "").lower()
-            if "verified" in detail:
+            # "— unverified: not in any loaded DAT" (#505) contains "verified";
+            # it is an unknown dump, never a verified one.
+            if "verified" in detail and "unverified" not in detail:
                 verdicts[name_key(event.game)] = PRESENT_VERIFIED
             elif "bad-dump" in detail or "bad dump" in detail:
                 verdicts[name_key(event.game)] = PRESENT_BAD
@@ -6210,6 +6413,32 @@ class ROMarr:
                 pending |= _asked(item.parts)
                 monitored = item.monitored
         return PendingParts(pending, monitored)
+
+    def _retain_updates(self, game: str, platform, outcomes, label: str = "") -> list[str]:
+        """Remove updates older than the newest `keep_update_versions`.
+
+        Only folders this import filed an update into are looked at, and the
+        files it just wrote are never removed. Off (0) by default.
+        """
+        try:
+            keep = update_retention.parse_keep(self.store.settings.get(update_retention.SETTING_KEY, 0))
+        except ValueError:
+            return []
+        if keep <= 0 or platform.slug not in PACKAGE_PLATFORMS:
+            return []
+        written = [Path(o.destination) for o in outcomes if o.ok and o.destination]
+        folders = [p.parent for p in written
+                   if imported_role(p, game, platform.slug) == "update"]
+        if not folders:
+            return []
+        removed, failed = update_retention.prune(folders, keep, platform.slug, protect=written)
+        for path in removed:
+            self.store.record(Event(kind="update", game=game, platform=platform.slug,
+                                    release=path.name, library=label,
+                                    detail=f"older update removed (keeping the newest {keep})"))
+        for path, error in failed:
+            log.warning("could not remove superseded update %s: %s", path, error)
+        return [p.name for p in removed]
 
     def _settle_parts(self, queue_item, platform, outcomes, pending: "PendingParts") -> None:
         """Leave on Wanted exactly the asked-for package parts the import did not bring.
@@ -6504,6 +6733,56 @@ class ROMarr:
             return "", ("no DAT loaded. Point DAT_PATH at a No-Intro or "
                         "Redump directory, or add one under Settings.")
         return names[0], ""
+
+    def _require_verified_import(self, platform) -> bool:
+        """Whether a completed download for `platform` must verify to import.
+
+        Only on cartridge platforms (not arcade romsets), only when the
+        operator has the gate on, and only when a DAT for that platform is
+        actually loaded, because then the DAT is authoritative and a hash miss
+        means the wrong bytes arrived (#505).
+        """
+        if platform is None or not bool(self.store.settings.get("import_require_verified", True)):
+            return False
+        if platform.is_disc or getattr(platform, "media", "") == "digital" \
+                or getattr(platform, "archive_is_the_rom", False):
+            return False
+        return self._dat_entry_for(platform) is not None
+
+    def _dat_entry_for(self, platform):
+        """A name lookup over the DATs loaded for `platform`, or None (#506).
+
+        `judge` uses it to accept a release whose title is an exact DAT entry
+        even when the name carries another console as provenance, e.g.
+        "... (Ninja JaJaMaru Retro Collection) (Switch)" in the NES DAT. The
+        name set is built once per loaded index and platform.
+        """
+        slug = getattr(platform, "slug", "") or ""
+        dats = getattr(self, "dats", None)
+        if not slug or dats is None:
+            return None
+        catalog = self.store.settings.get("dat_catalog_platforms")
+        mapping = tuple(sorted(catalog.items())) if isinstance(catalog, dict) else ()
+        cache = getattr(self, "_dat_entry_cache", None)
+        if cache is None or cache[0] is not dats or cache[2] != mapping:
+            # One tuple assignment: a reader sees the old cache or the new one.
+            cache = (dats, {}, mapping)
+            self._dat_entry_cache = cache
+        names = cache[1].get(slug)
+        if names is None:
+            from .collections import platform_for_dat
+            # The snapshot the cache is tagged with, never the live setting:
+            # a catalog edit mid-build must not mix two mappings.
+            snapshot = dict(mapping) or None
+            names = frozenset(
+                name.casefold()
+                for dat in getattr(dats, "dats", ())
+                if platform_for_dat(dat.name, snapshot) == slug
+                for name in dat.games)
+            cache[1][slug] = names
+        if not names:
+            return None
+        return lambda title: str(title or "").strip().casefold() in names
 
     def _dat_platform(self, dat_name: str) -> str:
         """The platform slug a DAT most likely covers, or "" (a UI default)."""
@@ -9414,7 +9693,12 @@ class ROMarr:
             from .libraries import FolderLibrary
             allowed_extensions = {
                 ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-                for ext in (set(platform.extensions) | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
+                for ext in (
+                    set(platform.extensions)
+                    | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
+                    | set(FolderLibrary.ARCHIVES)
+                    | ZIP_ARCHIVES
+                )
             }
             try:
                 files = [p for p in sorted(root.rglob("*"))
@@ -9825,7 +10109,8 @@ class ROMarr:
                                profile=self.profile_for(platform), blocklist=self.blocklist,
                                parts=(self._request_parts(item.game, platform, item.parts)
                                       if item.parts else None),
-                               preferred_group=item.preferred_group or "")
+                               preferred_group=item.preferred_group or "",
+                               dat_entry=self._dat_entry_for(platform))
             if pick is None or not pick.download_url:
                 continue
             result = self._automatic_grab(pick, item.game, platform.slug)
@@ -9898,12 +10183,28 @@ class ROMarr:
     def _record_update_check(self, state: str, reason: str, *,
                              checked_channel: str, latest: str = "",
                              error: str = "", checked_revision: str = "",
-                             latest_revision: str = "", request_id: str = "") -> None:
+                             latest_revision: str = "", request_id: str = "",
+                             build_date: str = "", installed_build_date: str = "") -> None:
         """Persist one completed check without erasing the last good comparison.
 
         The legacy Boolean is cleared for unknown/error outcomes, rather than
         presenting a cached availability flag as a new successful check.
         """
+        def normalise_date(value: str) -> str:
+            try:
+                return date.fromisoformat(value[:10]).isoformat() if isinstance(value, str) else ""
+            except ValueError:
+                return ""
+
+        def normalise_timestamp(value: str) -> str:
+            if not isinstance(value, str) or "T" not in value:
+                return ""
+            try:
+                stamp = datetime.fromisoformat(value.removesuffix("Z") + "+00:00" if value.endswith("Z") else value)
+                return stamp.astimezone(timezone.utc).isoformat(timespec="seconds") if stamp.tzinfo else ""
+            except (ValueError, OverflowError):
+                return ""
+
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._lock:
             settings = self.store.settings
@@ -9928,6 +10229,14 @@ class ROMarr:
                 settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
+                build_at = normalise_timestamp(build_date)
+                installed_at = normalise_timestamp(installed_build_date)
+                settings["_update_last_success_build_at"] = build_at
+                settings["_update_last_success_installed_build_at"] = installed_at
+                settings["_update_last_success_build_date"] = build_at[:10] or normalise_date(build_date)
+                settings["_update_last_success_installed_build_date"] = installed_at[:10] or normalise_date(installed_build_date)
+                settings["_update_last_success_running_version"] = VERSION
+                settings["_update_last_success_running_revision"] = checked_revision
             self.store.save()
 
     def _installed_update_channel(self) -> str | None:
@@ -9984,6 +10293,11 @@ class ROMarr:
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
         success_id = settings.get("_update_last_success_id") or ""
+        installed_date_matches = (
+            settings.get("_update_last_success_channel") == channel
+            and settings.get("_update_last_success_running_version") == VERSION
+            and (channel != "nightly" or (running_revision
+                 and settings.get("_update_last_success_running_revision") == running_revision)))
         last_error = ""
         if state == "error":
             last_error = (github_metadata.GitHubMetadataRateLimited.status_message
@@ -10000,6 +10314,12 @@ class ROMarr:
             "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
+            "last_success_build_date": settings.get("_update_last_success_build_date") or "",
+            "last_success_build_at": settings.get("_update_last_success_build_at") or "",
+            "installed_build_date": (settings.get("_update_last_success_installed_build_date") or ""
+                                     if installed_date_matches else ""),
+            "installed_build_at": (settings.get("_update_last_success_installed_build_at") or ""
+                                   if installed_date_matches else ""),
             "last_error": last_error,
             "latest_version": settings.get("_latest_version") or "",
             "running_revision": running_revision,
@@ -10036,10 +10356,40 @@ class ROMarr:
                     "message": "an update check is already in progress"}
         try:
             with self._lock:
+                if not manual and not self.store.settings.get("update_check", True):
+                    return {"ok": True, "state": "skipped", "reason": "update_check_disabled",
+                            "update_available": False, "message": "Daily update checks are off"}
                 channel = self._effective_update_channel(self.store.settings)
+            build = get_build_info(VERSION)
+            if build.get("type") == "development" and str(build.get("source_ref", "")).startswith("refs/pull/"):
+                self._record_update_check("unknown", "pull_request_preview",
+                                          checked_channel=channel, request_id=request_id)
+                preview_status = {"ok": True, "state": "unknown", "reason": "pull_request_preview",
+                                  "indeterminate": True, "update_available": False}
+                if not manual:
+                    return {**preview_status, "message": "This is a pull request preview. Choose an official build separately."}
+
+                # A manual channel lookup can describe an official build without
+                # treating it as an update to the installed preview.
+                try:
+                    if channel == "nightly":
+                        from . import lxc_update
+                        tag = lxc_update.find_target(channel).tag
+                    else:
+                        releases = release_controls.releases(channel)
+                        tag = releases[0]["tag"] if releases else None
+                except ValueError as exc:
+                    return {**preview_status, "ok": False, "message": str(exc)}
+                with self._lock:
+                    if self._effective_update_channel(self.store.settings) != channel:
+                        return {**preview_status, "ok": False, "message": "Channel changed during the check. Try again."}
+                if tag is None:
+                    channel_name = {"rc": "Release candidate"}.get(channel, channel.title())
+                    return {**preview_status, "message": f"No {channel_name} build is available."}
+                message = (tag + " is available." if channel == "stable" else "New build available.")
+                return {**preview_status, "message": message}
             if channel == "nightly":
                 from . import nightly, selfupdate
-                build = get_build_info(VERSION)
                 running = nightly.running_main_revision(
                     build, selfupdate.detect(),
                     startup_git_revision=self._nightly_git_start_revision)
@@ -10054,6 +10404,19 @@ class ROMarr:
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
                 verdict = nightly.compare_main_revision(running, github_metadata.request_response, headers)
+                state, reason = verdict["state"], verdict["reason"]
+                if verdict.get("error"):
+                    log.warning("Nightly update check failed: %s (%s)", verdict["error"], reason)
+                public_error = ("Update check failed" if reason == "request_failed"
+                                else verdict.get("error", ""))
+                latest_date = verdict.get("build_date", "")
+                installed_date = verdict.get("installed_build_date", "") or build.get("source_committed_at", "")
+                if state == "current":
+                    if not latest_date and not installed_date:
+                        installed_date = nightly.exact_commit_date(
+                            running, github_metadata.request_response, headers)
+                    latest_date = latest_date or installed_date
+                    installed_date = installed_date or latest_date
                 with self._lock:
                     active = self._effective_update_channel(self.store.settings)
                 if (active != channel or running != nightly.running_main_revision(
@@ -10066,15 +10429,16 @@ class ROMarr:
                             "reason": "channel_or_build_changed_during_check",
                             "indeterminate": True, "update_available": False,
                             "message": "build or channel changed during the Nightly check; no action taken"}
-                state, reason = verdict["state"], verdict["reason"]
                 self._record_update_check(
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
-                    error=verdict.get("error", ""), request_id=request_id)
+                    error=public_error, request_id=request_id,
+                    build_date=latest_date,
+                    installed_build_date=installed_date)
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
-                           verdict.get("error") or "could not verify Nightly update availability")
+                           public_error or "could not verify Nightly update availability")
                 result = {"ok": state != "error", "state": state, "reason": reason,
                           "indeterminate": state not in ("available", "current"),
                           "latest_revision": verdict.get("latest_revision", ""),
@@ -10118,19 +10482,19 @@ class ROMarr:
             except github_metadata.GitHubMetadataError as err:
                 if err.reason == "request_denied":
                     return failed("request_denied", str(err))
-                return failed("request_failed",
-                              f"could not reach github.com: {err.__class__.__name__}")
+                return failed("request_failed", str(err))
             except Exception as err:
-                return failed("request_failed",
-                              f"could not reach github.com: {err.__class__.__name__}")
+                return failed("request_failed", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, type(err).__name__)))
 
             if not isinstance(body, dict):
-                return failed("invalid_response", "github.com returned invalid release data")
+                return failed("invalid_response", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, "invalid_response", response)))
             latest = str(body.get("tag_name") or "").lstrip("vV")
             url = str(body.get("html_url") or "")
             if not _comparable_version(latest) or release_controls.stage(latest) != "stable":
-                return failed("invalid_release",
-                              "github.com answered without a valid release tag")
+                return failed("invalid_release", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, "invalid_release", response)))
 
             with self._lock:
                 active_channel = self._effective_update_channel(self.store.settings)
@@ -10146,9 +10510,7 @@ class ROMarr:
                           else "running_version_unknown")
                 self._record_update_check("unknown", reason,
                                           latest=latest, checked_channel=channel)
-                message = (f"latest stable release is {latest}; this is a "
-                           "development build, so stable update availability "
-                           "is unknown and nothing was changed" if development else
+                message = (f"Latest stable release: {latest}. You’re running a development build." if development else
                            f"latest is {latest}; this build does not know its "
                            "own version, so it cannot say whether it is "
                            "behind, and nothing was changed")
@@ -10159,7 +10521,8 @@ class ROMarr:
             newer = compare_key(latest) > compare_key(VERSION)
             state = "available" if newer else "current"
             self._record_update_check(state, "stable_release_version",
-                                      latest=latest, checked_channel=channel, request_id=request_id)
+                                      latest=latest, checked_channel=channel, request_id=request_id,
+                                      build_date=body.get("published_at") or "")
 
             if newer and not manual:
                 with self._lock:
@@ -10210,7 +10573,7 @@ class ROMarr:
                 if request_id and request_id == self._last_preview_request_id:
                     return {"ok": False, "error": "This preview request was already processed. Check update status."}
                 if guard and guard != self._preview_request_guard:
-                    return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
+                    return {"ok": False, "error": "The preview status changed before ROMarr could continue."}
                 if not self._preview_request_lock.acquire(blocking=False):
                     return {"ok": False, "busy": True, "error": "A preview request is still running"}
                 if not admission.enter_context(hub.plugin_update_guard()):
@@ -10226,7 +10589,7 @@ class ROMarr:
                         self._last_preview_request_id = request_id
                     self._preview_request_lock.release()
 
-    def check_lxc_channel(self, channel):
+    def check_lxc_channel(self, channel, check_id=None):
         """Check a channel without changing installed identity or saved preferences."""
         from . import lxc_update
 
@@ -10237,16 +10600,29 @@ class ROMarr:
         if not self._update_check_lock.acquire(blocking=False):
             raise ValueError("An update check is already in progress.")
         try:
-            with self._lock:
-                self._lxc_update_offer = None
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
-            target = lxc_update.find_target(channel)
+            checked_tag = None
+            if check_id is not None:
+                with self._lock:
+                    check = self._update_check_from_settings(self.store.settings, in_progress=False)
+                candidate = check["latest_version"]
+                if (not check_id or check_id != check["last_success_id"]
+                        or check["state"] != "available" or check["apply_check_consumed"]
+                        or not check["channel_managed"] or check["channel"] == "nightly"
+                        or release_controls.stage(candidate) != channel):
+                    raise ValueError("The available update changed. Check again before installing.")
+                checked_tag = "v" + candidate.removeprefix("v")
+            target, build_date = (lxc_update.find_target_details(channel) if checked_tag is None
+                                  else lxc_update.find_target_details(channel, checked_tag=checked_tag))
             receipt = uuid.uuid4().hex
+            expires_in = 300
             with self._lock:
-                self._lxc_update_offer = (receipt, target, time.monotonic() + 300)
+                self._lxc_update_offer = (receipt, target, time.monotonic() + expires_in)
             return {"ok": True, "receipt": receipt, "channel": channel,
-                    "tag": target.tag, "revision": target.revision, "label": target.label}
+                    "tag": target.tag, "revision": target.revision, "label": target.label,
+                    "date": build_date[:10], "build_at": build_date if "T" in build_date else "",
+                    "expires_in": expires_in}
         finally:
             self._update_check_lock.release()
 
@@ -10263,7 +10639,7 @@ class ROMarr:
                 raise ValueError("Another update action is in progress.")
             offer = self._lxc_update_offer
             if not offer or offer[2] <= time.monotonic() or body.get("receipt") != offer[0]:
-                raise ValueError("Check the channel again before installing.")
+                raise ValueError("Run Check now again before installing.")
             target = offer[1]
             if (body.get("confirm") is not True or body.get("channel") != target.channel
                     or body.get("revision") != target.revision or body.get("tag") != target.tag):
@@ -10271,12 +10647,23 @@ class ROMarr:
             if selfupdate.queue_busy(self.queue) or any(
                     transfer["state"] in ("queued", "downloading", "importing")
                     for transfer in transfers):
-                raise ValueError("Wait for active downloads and imports to finish.")
+                raise ValueError("Wait for downloads and imports to finish, then try again.")
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             self._lxc_update_offer = None
-            lxc_update.launch(target)
+            try:
+                lxc_update.launch(target, attempt_id=offer[0])
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                log.warning("LXC update launch failed (%s)", type(exc).__name__)
+                raise
             return {"ok": True, "message": "Installing " + target.label + ". ROMarr will restart."}
+
+    def _scheduled_plugin_update_check(self) -> str:
+        """Retry the daily check after contention with another plugin operation."""
+        result = hub.check_plugin_updates()
+        if result.get("busy"):
+            raise RetryJobSoon(result["message"])
+        return result["message"]
 
     def update_plugins(self) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""
@@ -10306,12 +10693,15 @@ class ROMarr:
             check_id = None
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
+            build = get_build_info(VERSION)
+            if (release_controls.active_preview(env)
+                    or (build.get("type") == "development"
+                        and str(build.get("source_ref", "")).startswith("refs/pull/"))):
+                return {"ok": False, "stale": True,
+                        "error": "A pull request preview is active. Restore your previous build before installing an update."}
             if displayed_target is not None:
                 if not isinstance(displayed_target, dict):
                     return {"ok": False, "error": "Invalid update target"}
-                if release_controls.active_preview(env):
-                    return {"ok": False, "stale": True,
-                            "error": "A pull request preview is active. Restore your previous build before installing an update."}
                 check = self._update_check_from_settings(
                     self.store.settings, in_progress=self._update_check_lock.locked())
                 candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
@@ -10371,6 +10761,7 @@ class ROMarr:
                         settings.pop("_update_consumed_check_id", None)
                     else:
                         settings["_update_consumed_check_id"] = previous
+                    log.warning("Could not save the update receipt. No update was started.")
                     return {"ok": False, "error": "Could not save the update receipt. No update was started."}
             result = (selfupdate.launch(env, target, expected_revision=revision)
                       if revision else selfupdate.launch(env, target))
@@ -10384,6 +10775,41 @@ class ROMarr:
             self.store.save()
         return result
 
+    @staticmethod
+    def _preview_build_identity(build: dict) -> dict:
+        """Identify the exact installed pull request build."""
+        return {key: build.get(key) for key in (
+            "type", "source_repository", "source_ref", "source_revision")}
+
+    def record_preview_check(self, build: dict, result: dict, *, started_ns: int) -> dict:
+        """Persist the newest preview request even when requests finish out of order."""
+        key = "_preview_check"
+        with self._lock:
+            check = {**result, "checked_at": datetime.now(timezone.utc).isoformat()}
+            settings = self.store.settings
+            previous = settings.get(key)
+            identity = self._preview_build_identity(build)
+            if started_ns < self._last_preview_check_started_ns:
+                if isinstance(previous, dict) and previous.get("build") == identity:
+                    return previous["result"]
+                return check
+            if (check["state"] == "unavailable" and isinstance(previous, dict)
+                    and previous.get("build") == identity):
+                old_result = previous.get("result")
+                if isinstance(old_result, dict) and old_result.get("installed_at"):
+                    check["installed_at"] = old_result["installed_at"]
+            settings[key] = {"build": identity, "result": check}
+            try:
+                self.store.save(raise_on_error=True)
+            except OSError:
+                if previous is None:
+                    settings.pop(key, None)
+                else:
+                    settings[key] = previous
+                raise
+            self._last_preview_check_started_ns = started_ns
+        return check
+
     def update_status(self) -> dict:
         """Expose the current verdict separately from cached release and errors."""
         from . import lxc_update, selfupdate, update_safety
@@ -10394,7 +10820,8 @@ class ROMarr:
         check = self._update_check_view()
         configured = bool(self.store.settings.get("auto_update", False))
         scheduled = bool(self.store.settings.get("update_check", True))
-        development = get_build_info(VERSION).get("type") == "development"
+        build = get_build_info(VERSION)
+        development = build.get("type") == "development"
         effective = (configured and scheduled and worker_available
                      and check["channel"] == "stable"
                      and _comparable_version(VERSION) and not development)
@@ -10414,21 +10841,31 @@ class ROMarr:
             capability_reason = "development_build"
         else:
             capability_reason = "enabled"
+        worker_reserved = lxc_update.reserved() if lxc_switch else selfupdate.worker_reserved(env)
         with self._lock:
+            if worker_reserved is None and not self._update_worker_status_unverified:
+                log.warning("Could not verify %s updater status", "LXC" if lxc_switch else "Git")
+            self._update_worker_status_unverified = worker_reserved is None
             preview_pending = self._preview_request_lock.locked()
             last_preview_request_id = self._last_preview_request_id
             preview_request_guard = self._preview_request_guard
+            receipt = self.store.settings.get("_preview_check")
+            preview_check = (receipt.get("result") if isinstance(receipt, dict)
+                             and receipt.get("build") == self._preview_build_identity(build) else None)
+        lxc_result, lxc_attempt = lxc_update.last_result() if lxc_switch else ("", "")
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
             "preview_request_pending": preview_pending,
             "last_preview_request_id": last_preview_request_id,
             "preview_request_guard": preview_request_guard,
-            "worker_reserved": lxc_update.reserved() if lxc_switch else selfupdate.worker_reserved(env),
+            "worker_reserved": worker_reserved,
             "lxc_channel_switch": lxc_switch,
-            "lxc_update_result": lxc_update.last_result() if lxc_switch else "",
+            "lxc_update_result": lxc_result,
+            "lxc_update_attempt": lxc_attempt,
             "channels": list(release_controls.CHANNELS),
-            "build": get_build_info(VERSION),
+            "build": build,
+            "preview_check": preview_check,
             "latest_version": check["latest_version"],
             "update_available": check["update_available"],
             "check_status": {key: value for key, value in check.items()
@@ -10436,6 +10873,8 @@ class ROMarr:
             "install": {"kind": env.kind, "detail": env.detail,
                         "branch": env.branch, "commit": env.commit,
                         "repo": env.repo, "can_apply": env.can_apply,
+                        "windows_version": selfupdate.windows_version_label(),
+                        "android_version": selfupdate.android_version_label(),
                         "worker_tools_available": worker_available},
             "settings": {
                 "update_check": scheduled,
@@ -10448,7 +10887,7 @@ class ROMarr:
                     self.store.settings.get("auto_update_plugins", False)),
             },
             "plugin_update_pending": hub.plugin_update_pending(),
-            "plugins": hub.plugin_sources(),
+            "plugins": hub.installed_plugin_details(),
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
             "update_log": selfupdate.read_log(env),
@@ -10656,7 +11095,8 @@ class ROMarr:
         from urllib.parse import urlsplit
 
         targets = self._portal_targets()
-        wanted = str(url or "").strip() or self.active_portal_url()
+        explicit_url = str(url or "").strip()
+        wanted = explicit_url or self.active_portal_url()
         sub_path = str(path or "").strip()
         if not sub_path and wanted:
             parts = urlsplit(wanted)
@@ -10665,6 +11105,32 @@ class ROMarr:
                 sub_path = f"{sub_path}?{parts.query}"
         if not sub_path.startswith("/"):
             sub_path = "/" + sub_path
+        # Disambiguate subpath requests when both RomM (/assets/...) and
+        # Jellyfin/JellyEmu (/web/..., /System/..., etc.) are configured.
+        if not explicit_url and targets:
+            _jf_prefixes = (
+                "/web/", "/web", "/System/", "/Users/", "/Branding/",
+                "/Items/", "/Library/", "/DisplayPreferences/", "/Sessions/",
+                "/Devices/", "/Plugins/", "/Playback/", "/Videos/",
+                "/Audio/", "/Images/", "/jellyemu/",
+            )
+            if sub_path.startswith(_jf_prefixes):
+                for _orig, _meta in targets.items():
+                    if str(_meta.get("type") or "").lower() == "jellyemu":
+                        wanted = _orig
+                        break
+            elif sub_path.startswith(("/_app/", "/GGR_Logo")):
+                for _orig, _meta in targets.items():
+                    if str(_meta.get("type") or "").lower() == "ggrequestz":
+                        wanted = _orig
+                        break
+            elif sub_path.startswith("/assets/"):
+                _cur_meta = targets.get(wanted.rstrip("/"), {})
+                if str(_cur_meta.get("type") or "").lower() == "jellyemu":
+                    for _orig, _meta in targets.items():
+                        if str(_meta.get("type") or "").lower() != "jellyemu":
+                            wanted = _orig
+                            break
 
         # Standalone ROMarr local emulation & Argosy fallback response when no external library is configured
         if not wanted or not targets:
@@ -10728,7 +11194,8 @@ class ROMarr:
         if origin not in targets:
             return 403, "application/json", b'{"error":"not a configured library origin"}'
 
-        self._active_portal_url = origin
+        if explicit_url:
+            self._active_portal_url = origin
         creds = targets[origin]
         sub_path = str(path or "").strip()
         if not sub_path:
@@ -10786,6 +11253,7 @@ class ROMarr:
             headers["Range"] = range_header
         if with_credentials and creds.get("api_key") and not auth:
             headers["X-Api-Key"] = creds["api_key"]
+            headers["X-Emby-Token"] = creds["api_key"]
             headers["Authorization"] = f"Bearer {creds['api_key']}"
         csrf = session.cookies.get("romm_csrftoken") if with_credentials else None
         if csrf:
@@ -10810,8 +11278,65 @@ class ROMarr:
             ctype = response.headers.get("Content-Type") or "application/octet-stream"
             if "text/html" in ctype.lower() and method.upper() == "GET":
                 raw = response.content[:10 * 1024 * 1024]
-                raw = self._inject_portal_shim(raw, origin, sub_path)
+                final_path = urlsplit(str(getattr(response, "url", "") or "")).path
+                is_jf_web = final_path.startswith("/web/") or final_path == "/web"
+                effective_path = final_path if is_jf_web else sub_path
+                raw = self._inject_portal_shim(raw, origin, effective_path)
                 ctype = "text/html; charset=utf-8"
+                if response.status_code == 200 and is_jf_web:
+                    import re as _re
+                    html_text = raw.decode("utf-8", errors="replace")
+                    # Strip no-referrer and embedded manifest.json so assets keep
+                    # same-origin routing and forward-auth proxies don't CORS-block.
+                    html_text = _re.sub(
+                        r'<meta\s+name=["\']referrer["\'][^>]*>',
+                        "",
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
+                    html_text = _re.sub(
+                        r'<link\s+rel=["\']manifest["\'][^>]*>',
+                        "",
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
+                    html_text = _re.sub(
+                        r'<script\b[^>]*serviceworker\.js[^>]*>\s*</script>',
+                        "",
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
+                    if "<base " not in html_text.lower():
+                        html_text = _re.sub(
+                            r"(<head\b[^>]*>)",
+                            r'\1<base href="/web/">',
+                            html_text,
+                            count=1,
+                            flags=_re.IGNORECASE,
+                        )
+                    # Rewrite relative Jellyfin script/stylesheet paths to explicit
+                    # root-relative /web/... paths so preload scanners and proxies
+                    # never resolve them against /api/v1/portal/.
+                    html_text = _re.sub(
+                        r'(<(?:script|link)\b[^>]*?\s(?:src|href)=["\'])(?!(?:https?:|//|/|data:))([^"\']+["\'])',
+                        r'\1/web/\2',
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
+                    raw = html_text.encode("utf-8")
+                elif response.status_code == 200 and "/_app/" in raw.decode("utf-8", errors="replace"):
+                    import re as _re
+                    html_text = raw.decode("utf-8", errors="replace")
+                    if "<base " not in html_text.lower():
+                        html_text = _re.sub(
+                            r"(<head\b[^>]*>)",
+                            r'\1<base href="/">',
+                            html_text,
+                            count=1,
+                            flags=_re.IGNORECASE,
+                        )
+                    html_text = html_text.replace('"./_app/', '"/_app/').replace("'./_app/", "'/_app/")
+                    raw = html_text.encode("utf-8")
             else:
                 raw = response.content[:500 * 1024 * 1024]
             return ProxyResponse(response.status_code, ctype, raw, dict(response.headers))
@@ -11067,6 +11592,8 @@ class ROMarr:
             return self.check_update(manual=True)
         if name == "ApplyUpdate":
             return self.apply_update()
+        if name == "PluginUpdateCheck":
+            return hub.check_plugin_updates()
         if name == "PluginUpdate":
             return self.update_plugins()
         if name == "RefreshLibrary":
@@ -11151,6 +11678,41 @@ class ROMarr:
             except clamav.ScanUnavailable as err:
                 out["problem"] = str(err)
         return out
+
+    def _extracted_scanner(self, name: str, platform, queue_item):
+        """A `staged_scan` hook for `import_rom`, or None when it is not needed.
+
+        Runs the enabled scanners again on what an archive unpacked to, in its
+        private staging folder, before anything is published. The download
+        scan already judged the archive; ClamAV may skip an oversized or
+        encrypted member and hash reputation never sees inside one, so the
+        extracted bytes get their own verdict. Fail-closed like the download
+        scan: no verdict refuses the file. An infection marks the queue row as
+        the release's fault, so failed download handling replaces it.
+        """
+        settings = self.store.settings
+        if not settings.get("scan_extracted_files", True):
+            return None
+        if not any(settings.get(key) for key in (
+                "clamav_enabled", "scanner_defender_enabled", "scanner_mwm_enabled",
+                "scanner_vt_enabled")):
+            return None
+
+        def scan_staged(path: Path) -> None:
+            try:
+                found, _ = scanners.scan(settings, self._env, path)
+            except (scanners.ScanUnavailable, OSError) as err:
+                raise ValueError(f"extracted files could not be scanned: {err}") from err
+            if not found:
+                return
+            detail = "Malware scan after extraction: " + "; ".join(
+                f"{f.signature} in {Path(f.path).name}" for f in found)
+            # The failed outcome is recorded and notified once by the caller.
+            if queue_item is not None:
+                queue_item.release_fault = True
+            raise ValueError(detail)
+
+        return scan_staged
 
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
@@ -11544,6 +12106,7 @@ class ROMarr:
                 outcomes = import_rom(
                     path, platform, self.library_root(target_cfg),
                     dats=self.dats,
+                    require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
                     prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
@@ -11555,6 +12118,7 @@ class ROMarr:
                     translation=is_translation(name),
                     platform_folders=target_folders,
                     member_paths=members,
+                    staged_scan=self._extracted_scanner(name, platform, queue_item),
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
@@ -11614,10 +12178,15 @@ class ROMarr:
                 continue
 
             outcomes = confirm_in_library(outcomes, self.library_root(target_cfg))
+            if str((target_cfg or {}).get("type") or "").lower() == "gamevault":
+                outcomes = gamevault.rename_outcomes(
+                    outcomes, platform.slug,
+                    getattr(queue_item, "game", "") or name, release=name)
             all_ok = all(o.ok for o in outcomes)
             fulfils_base = not (queue_item and queue_item.import_intent.get("existing_game"))
             req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
             imported_assets = tuple(str(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None))
+            dat_loaded = self._dat_entry_for(platform) is not None
             for outcome in outcomes:
                 if outcome.ok:
                     if outcome.sha1:
@@ -11627,10 +12196,12 @@ class ROMarr:
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
+                    unverified = _verification_note(outcome.verification) if dat_loaded else ""
                     self.store.record(Event(kind="imported", game=game_title,
                                             platform=platform.slug, release=name,
                                             library=label,
-                                            detail=f"{outcome.destination} ({outcome.import_method or 'copy'}) {outcome.fallback_reason}"))
+                                            detail=(f"{outcome.destination} ({outcome.import_method or 'copy'}) "
+                                                    f"{outcome.fallback_reason}{unverified}")))
                     if all_ok and fulfils_base:
                         notify(imported(game_title, platform.slug, outcome.verification,
                                         external_request_id=req_id, assets=imported_assets))
@@ -11644,6 +12215,11 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                if all_ok and dat_loaded:
+                    notes = {_verification_note(o.verification).strip(" —")
+                             for o in outcomes if o.ok} - {""}
+                    if notes:
+                        queue_item.detail = "; ".join(sorted(notes))
             if all_ok and queue_item is not None:
                 # If this was a partial collection grab (e.g. MiNERVA selective grab with qbit-tag:),
                 # clean up the partial collection torrent and its files from the client so it does not
@@ -11704,6 +12280,7 @@ class ROMarr:
                            for identity in _fulfil_identities(name, outcomes)):
                         self.store.fulfil(w.game, w.platform)
                 self._settle_parts(queue_item, platform, outcomes, pending)
+                self._retain_updates(queue_item.game, platform, outcomes, label)
                 # Close the aliasing gap on this platform: drop wanted titles
                 # that are already present and verified in the library but were
                 # never fulfilled (word-order/alias titles, pre-existing stale
@@ -11716,7 +12293,8 @@ class ROMarr:
                                     platform.slug, exc_info=True)
             results.append({"name": name, "ok": all_ok,
                             "reason": "" if all_ok else next((str(o.reason) for o in outcomes if not o.ok), ""),
-                            "library": label, "transfers": [{"method": o.import_method, "fallback_reason": o.fallback_reason} for o in outcomes if o.ok]})
+                            "library": label, "transfers": [{"method": o.import_method, "fallback_reason": o.fallback_reason} for o in outcomes if o.ok],
+                            "verification": [getattr(o.verification, "status", "unknown") for o in outcomes]})
         # Save the import paths before a worker can replace their files. A
         # partial queue-backed import publishes no paths, so it waits for retry.
         try:
@@ -11790,13 +12368,13 @@ def has_unsafe_path_segments(path: str) -> bool:
 
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
-    if path.startswith(("/assets/", "/_next/", "/static/", "/emulatorjs/")):
+    if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
                 "/apple-touch-icon.png", "/safari-pinned-tab.svg",
                 "/favicon-32x32.png", "/favicon-16x16.png",
                 "/android-chrome-192x192.png", "/android-chrome-512x512.png",
-                "/sw.js"):
+                "/sw.js", "/GGR_Logo.webp"):
         return True
     if path.startswith("/workbox-"):
         return True
@@ -11822,8 +12400,16 @@ def is_portal_subpath(path: str) -> bool:
                         "/api/streaming", "/api/login", "/api/logout",
                         "/ws/", "/socket.io/", "/netplay")):
         return True
-    if (path.startswith(("/rom/", "/platform/", "/console/"))
-            or path in ("/collections", "/stats", "/activity")):
+    if (path.startswith((
+            "/rom/", "/platform/", "/console/",
+            "/web/", "/System/", "/Users/", "/Branding/", "/Items/",
+            "/Library/", "/Sessions/", "/DisplayPreferences/", "/Plugins/",
+            "/QuickConnect/", "/Localization/", "/UserViews", "/Shows/",
+            "/Movies/", "/Audio/", "/Videos/", "/Images/", "/jellyemu/",
+            "/emby/", "/socket", "/Playback/", "/Search/", "/Genres/",
+            "/Studios/", "/Persons/", "/Artists/", "/MusicGenres/",
+            "/Playlists/", "/UserImage", "/UserItems/"))
+            or path in ("/collections", "/stats", "/activity", "/web", "/Items")):
         return True
     return False
 
@@ -12166,7 +12752,7 @@ def make_handler(service: ROMarr):
                       # operator's session. Open to the session gate and
                       # closed to anyone without a valid peer token.
                       "/api/v1/peer/accept", "/api/v1/peer/shelf",
-                      "/api/v1/peer/netplay")
+                      "/api/v1/peer/netplay", "/api/v1/peer/netplay/invite")
 
         def _send_session(self, token: str, payload: dict):
             """Answer with a session cookie set (login and first-run setup)."""
@@ -12379,6 +12965,8 @@ def make_handler(service: ROMarr):
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
                     or is_portal_asset(path)
+                    or path.startswith("/netplay/invite/")
+                    or path.startswith("/api/v1/netplay/public/")
                     or self._authorised()):
                 return self._guard(handler)
             self._drain()
@@ -12543,6 +13131,15 @@ def make_handler(service: ROMarr):
                 if not term or len(term) > 200:
                     return self._json(400, {"error": "q is required"})
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
+            if route.path == "/api/v1/game/time-to-beat":
+                return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
+            if route.path == "/api/v1/lancache/prefill":
+                return self._json(200, service.lancache_prefill_status())
+            if route.path == "/api/v1/i18n":
+                return self._json(200, i18n.payload(
+                    (query.get("lang") or [""])[0],
+                    service.store.settings.get(i18n.SETTING_KEY, ""),
+                    self.headers.get("Accept-Language", "")))
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],
@@ -12591,6 +13188,16 @@ def make_handler(service: ROMarr):
                     query=(query.get("q") or [""])[0],
                     page=_int("page", 1), limit=_int("limit", 40),
                     provider=(query.get("provider") or [""])[0]))
+            if route.path == "/api/v1/discover/saved":
+                return self._json(200, {"items": discover_saved.listing(service.store.settings),
+                                        "max": discover_saved.MAX_SAVED})
+            if route.path == "/api/v1/discover/scene":
+                try:
+                    limit = int((query.get("limit") or ["60"])[0] or 60)
+                except ValueError:
+                    limit = 60
+                return self._json(200, service.discover_scene(
+                    limit=limit, refresh=(query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/discover":
                 return self._json(200, metadata_discover(
                     service.store.list_items("metadata_providers"),
@@ -12823,11 +13430,61 @@ def make_handler(service: ROMarr):
                     "tags": service.store.settings.get("_tags") or {}})
             if route.path in ("/api/v1/update/prs", "/api/v1/update/releases"):
                 try:
-                    items = (release_controls.list_prs() if route.path.endswith("/prs") else
-                             release_controls.releases((query.get("channel") or ["stable"])[0]))
-                    return self._json(200, {"items": items})
+                    if route.path.endswith("/prs"):
+                        page = (query.get("page") or ["1"])[0]
+                        if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
+                            raise ValueError("Choose a valid pull request page.")
+                        return self._json(200, release_controls.list_prs(int(page)))
+                    channel = (query.get("channel") or ["stable"])[0]
+                    return self._json(200, release_controls.browse_releases(channel))
                 except (ValueError, requests.RequestException) as exc:
                     return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/update/pr-preview/check":
+                build = get_build_info(VERSION)
+                ref = re.fullmatch(r"refs/pull/([1-9][0-9]{0,8})/(head|merge)", build.get("source_ref", ""))
+                repository = build.get("source_repository", "")
+                revision = build.get("source_revision", "")
+                if (build.get("type") != "development" or not ref
+                        or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository)
+                        or not re.fullmatch(r"[0-9a-f]{40}", revision)):
+                    return self._json(409, {"error": "Update status is unavailable."})
+                # Leave room for the server reply inside the browser's 12-second timeout.
+                started_ns = time.monotonic_ns()
+                deadline = time.monotonic() + 10
+                try:
+                    pull_state, latest = release_controls.preview_revision(
+                        repository, int(ref[1]), ref[2], deadline=deadline)
+                except (release_controls.GitHubMetadataError, release_controls.GitHubMetadataBusy) as exc:
+                    return self._json(502, {"error": str(exc)})
+                except ValueError:
+                    return self._json(502, {"error": "Couldn’t check for updates."})
+                if pull_state == "closed":
+                    state, message = "unavailable", "This pull request is closed."
+                elif pull_state == "pending":
+                    state, message = "unavailable", "GitHub is still preparing the merge build. Try again shortly."
+                elif latest is None:
+                    state, message = "unavailable", "GitHub doesn’t have a verified merge build for this PR."
+                elif latest == revision:
+                    state, message = "current", "You’re up to date."
+                else:
+                    state, message = "available", "Different PR build on GitHub."
+                result = {"state": state, "message": message}
+                if state == "available":
+                    result["latest_revision"] = latest
+                    latest_at = release_controls.preview_commit_time(repository, latest, deadline=deadline)
+                    result["latest_at"] = latest_at
+                    result["latest_date"] = latest_at[:10]
+                if state in ("current", "available"):
+                    result["installed_at"] = (
+                        build.get("source_committed_at") or
+                        (result.get("latest_at") if revision == latest else None) or
+                        release_controls.preview_commit_time(repository, revision, deadline=deadline)
+                    )
+                try:
+                    result = service.record_preview_check(build, result, started_ns=started_ns)
+                except OSError:
+                    return self._json(503, {"error": "Couldn’t save the preview check."})
+                return self._json(200, result)
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())
             if route.path == "/api/v1/asset":
@@ -13010,6 +13667,32 @@ def make_handler(service: ROMarr):
                     return self._json(200, data)
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/journal":
+                journal = service.play_journal()
+                try:
+                    key = journal.key((query.get("game_key") or [""])[0],
+                                      title=(query.get("title") or [""])[0],
+                                      platform=(query.get("platform") or [""])[0])
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+                return self._json(200, {"game_key": key, "entries": journal.entries(key),
+                                        "screenshots": journal.screenshots(key)})
+            if route.path == "/api/v1/backlog/screenshot":
+                try:
+                    found = service.play_journal().screenshot_file((query.get("id") or [""])[0])
+                except ValueError:
+                    found = None
+                if found is None:
+                    return self._json(404, {"error": "no such screenshot"})
+                data, ctype = found
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.send_header("Cache-Control", "private, max-age=86400")
+                self.end_headers()
+                return self.wfile.write(data)
             if route.path == "/api/v1/backlog/roulette":
                 try:
                     cached = getattr(service, "_library_cache", None)
@@ -13425,7 +14108,84 @@ def make_handler(service: ROMarr):
                 result = plugin_dashboard.detail(slug)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
-                return self._json(200, hub.igir_status())
+                return self._json(200, hub.igir_status(settings=service.store.settings))
+            if route.path.startswith("/netplay/invite/"):
+                from .netplay_invites import render_public_invite_html
+                token = route.path[len("/netplay/invite/"):].strip("/")
+                inv = service.netplay_invites.get_by_token(token)
+                if inv is None:
+                    return self._send(404, b"<!doctype html><meta charset='utf-8'><title>Invite not found</title><body style='background:#0d1117;color:#e6edf3;font:16px system-ui;padding:40px'><h2>Invitation not found or expired</h2></body>", "text/html; charset=utf-8")
+                return self._send(200, render_public_invite_html(inv).encode("utf-8"), "text/html; charset=utf-8")
+            if route.path == "/api/v1/netplay/types":
+                from .netplay_invites import SESSION_TYPES
+                return self._json(200, {"ok": True, "types": list(SESSION_TYPES)})
+            if route.path == "/api/v1/netplay/invites":
+                host_hdr = self.headers.get("Host") or ""
+                proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
+                base_url = f"{proto}://{host_hdr}" if host_hdr else ""
+                items = service.netplay_invites.list_invites(
+                    status=(query.get("status") or [""])[0],
+                    session_type=(query.get("session_type") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    include_expired=(query.get("include_expired") or ["1"])[0] not in ("0", "false"),
+                    base_url=base_url,
+                )
+                return self._json(200, {"ok": True, "invites": items, "count": len(items)})
+            if route.path == "/api/v1/trailers/search":
+                from .netplay_invites import query_game_trailers_plugin
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                return self._json(200, query_game_trailers_plugin(
+                    hub_home=hub_home,
+                    game=(query.get("game") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    limit=int((query.get("limit") or ["8"])[0] or 8),
+                ))
+            if route.path == "/api/v1/communities/discover":
+                from .netplay_invites import query_game_communities_plugin
+                mode = (query.get("mode") or ["search"])[0]
+                lib_games = None
+                if mode == "library":
+                    try:
+                        lib_games = service.library_items()
+                    except Exception:
+                        lib_games = []
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                return self._json(200, query_game_communities_plugin(
+                    hub_home=hub_home,
+                    game=(query.get("game") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    query=(query.get("q") or [""])[0],
+                    kind=(query.get("kind") or [""])[0],
+                    mode=mode,
+                    library_games=lib_games,
+                    limit=int((query.get("limit") or ["14"])[0] or 14),
+                ))
+            if route.path == "/api/v1/discords/discover":
+                from .netplay_invites import query_discover_discords_plugin
+                mode = (query.get("mode") or ["search"])[0]
+                lib_games = None
+                if mode == "library":
+                    cached = service._library_cache[0] if getattr(service, "_library_cache", None) else []
+                    lib_games = [
+                        {"name": getattr(g, "name", "") or (g.get("name", "") if isinstance(g, dict) else ""),
+                         "platform": getattr(g, "platform", "") or (g.get("platform", "") if isinstance(g, dict) else "")}
+                        for g in (cached or [])[:5000]
+                    ]
+                try:
+                    lim = int((query.get("limit") or ["12"])[0] or 12)
+                except ValueError:
+                    lim = 12
+                return self._json(200, query_discover_discords_plugin(
+                    hub_home=hub.HOME,
+                    game=(query.get("game") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    query=(query.get("q") or [""])[0],
+                    category=(query.get("category") or [""])[0],
+                    netplay_only=(query.get("netplay_only") or [""])[0].lower() in ("1", "true", "yes"),
+                    mode=mode,
+                    library_games=lib_games,
+                    limit=lim,
+                ))
             if route.path == "/api/v1/hub/exo2romm":
                 return self._json(200, hub.exo2romm_status())
             if route.path == "/api/v1/hub/compressatorium":
@@ -13529,6 +14289,7 @@ def make_handler(service: ROMarr):
             # RomM uses these headers on its standalone emulator pages to
             # make SharedArrayBuffer available for threaded cores.
             if code == 200 and ctype.startswith("text/html"):
+                self.send_header("Cache-Control", "no-store")
                 for name, value in (("Cross-Origin-Opener-Policy", "same-origin"),
                                     ("Cross-Origin-Embedder-Policy", "require-corp")):
                     if resp_headers.get(name) == value:
@@ -13658,6 +14419,11 @@ def make_handler(service: ROMarr):
             # which is not a refusal. Only this route is bounded here: a
             # restore legitimately posts a large backup, and a blanket cap
             # would break it.
+            # Base64 grows an image by a third; leave room for the JSON around it.
+            if (route.path == "/api/v1/backlog/screenshot"
+                    and length > SCREENSHOT_MAX_BYTES * 4 // 3 + 64 * 1024):
+                self._discard(length)
+                return self._json(413, {"error": "Screenshots can be at most 8 MB"})
             if route.path == "/api/v1/lists/device" and length > DEVICE_REPORT_MAX_BYTES:
                 self._discard(length)
                 return self._json(413, {"error": "Device report is too large"})
@@ -13689,6 +14455,24 @@ def make_handler(service: ROMarr):
 
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})
+            if route.path == "/api/v1/discover/saved":
+                # One route for save and delete so the spec stays one path:
+                # {"name", "filter"} saves or replaces, {"name", "delete": true}
+                # removes.
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                try:
+                    if body.get("delete"):
+                        items = discover_saved.delete(service.store.settings, body.get("name"))
+                    else:
+                        items = discover_saved.save(service.store.settings,
+                                                    body.get("name"), body.get("filter"))
+                except KeyError:
+                    return self._json(404, {"error": "no saved filter by that name"})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                service.store.update_settings({discover_saved.SETTING_KEY: items})
+                return self._json(200, {"items": items, "max": discover_saved.MAX_SAVED})
             if route.path == "/api/v1/soundtracks/undo":
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "expected a JSON object"})
@@ -13750,18 +14534,31 @@ def make_handler(service: ROMarr):
                     force=body.get("force") is True))
 
             if route.path in ("/api/v1/update/lxc/check", "/api/v1/update/lxc/apply"):
+                from . import lxc_update
+
                 cookies = parse_cookies(self.headers.get("Cookie", ""))
                 if not service.auth.enabled or not service.auth.authorised(self.headers, {}, cookies):
                     return self._json(403, {"error": "Explicit ROMarr authentication is required."})
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "Expected an object"})
                 try:
-                    result = (service.check_lxc_channel(body.get("channel"))
+                    result = (service.check_lxc_channel(body.get("channel"), body.get("check_id"))
                               if route.path.endswith("/check") else service.apply_lxc_channel(body))
+                except lxc_update.NoChannelBuild as exc:
+                    return self._json(409, {"ok": False, "error": str(exc), "code": "no_channel_build"})
+                except lxc_update.ServiceOwnershipError as exc:
+                    return self._json(409, {"ok": False, "error": str(exc), "code": "lxc_service_mismatch"})
                 except ValueError as exc:
+                    log.warning("LXC update request stopped (%s)", type(exc).__name__)
                     return self._json(409, {"ok": False, "error": str(exc)})
-                except (OSError, subprocess.SubprocessError):
-                    return self._json(409, {"ok": False, "error": "Could not verify LXC worker status. Inspect the worker journal."})
+                except subprocess.TimeoutExpired:
+                    log.warning("LXC update request did not receive a launch reply")
+                    return self._json(409, {"ok": False,
+                                            "error": "ROMarr couldn’t confirm whether the update started.",
+                                            "code": "launch_unconfirmed"})
+                except (OSError, subprocess.SubprocessError) as exc:
+                    log.warning("LXC update request failed (%s)", type(exc).__name__)
+                    return self._json(409, {"ok": False, "error": "ROMarr couldn’t confirm whether the update finished."})
                 return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):
                 try:
@@ -13847,9 +14644,13 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": str(exc)})
                 with service._metadata_lock:
                     # Keep restore preferences serialized with update launch.
-                    with service._lock:
-                        service.store.settings.update(settings)
-                        service.store.save()
+                    try:
+                        with service._lock:
+                            service.store.restore_settings(settings)
+                    except ValueError as exc:
+                        return self._json(400, {"error": str(exc)})
+                    except OSError:
+                        return self._json(503, {"error": "Couldn’t save the restored settings."})
                     service.reload_metadata()
                     service.reload_clients()
                     service.reload_libraries()
@@ -14186,6 +14987,123 @@ def make_handler(service: ROMarr):
                     str(body.get("peer_id") or ""),
                     str(body.get("title") or ""),
                     str(body.get("platform") or "")))
+            if route.path == "/api/v1/peer/netplay/invite":
+                peer, why = service._peer_caller(self.headers)
+                if peer is None:
+                    return self._json(403, {"ok": False, "error": why})
+                try:
+                    inv = service.netplay_invites.receive_peer_invite(peer.name, body if isinstance(body, dict) else {})
+                    return self._json(200, {"ok": True, "invite": inv})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path.startswith("/api/v1/netplay/public/") and route.path.endswith("/rsvp"):
+                token = route.path[len("/api/v1/netplay/public/"):-len("/rsvp")].strip("/")
+                try:
+                    inv = service.netplay_invites.rsvp(
+                        token,
+                        player_name=str(body.get("player_name") or ""),
+                        status=str(body.get("status") or "going"),
+                        note=str(body.get("note") or ""),
+                        by_token=True,
+                    )
+                    return self._json(200, {"ok": True, "invite": inv})
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "Invitation not found"})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path == "/api/v1/communities/submit":
+                from .netplay_invites import submit_game_community_to_plugin
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                res = submit_game_community_to_plugin(
+                    hub_home=hub_home,
+                    url=str(body.get("url") or ""),
+                    name=str(body.get("name") or ""),
+                    kind=str(body.get("kind") or "forum"),
+                    keywords=str(body.get("keywords") or ""),
+                    platform=str(body.get("platform") or ""),
+                    description=str(body.get("description") or ""),
+                )
+                return self._json(200 if res.get("ok") else 400, res)
+            if route.path == "/api/v1/discords/submit":
+                from .netplay_invites import submit_discord_to_plugin
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                res = submit_discord_to_plugin(
+                    hub_home=hub_home,
+                    url=str(body.get("url") or ""),
+                    name=str(body.get("name") or ""),
+                    keywords=str(body.get("keywords") or ""),
+                    platform=str(body.get("platform") or ""),
+                    category=str(body.get("category") or "franchise"),
+                    description=str(body.get("description") or ""),
+                    netplay=bool(body.get("netplay")),
+                )
+                return self._json(200 if res.get("ok") else 400, res)
+            if route.path == "/api/v1/netplay/invites":
+                host_hdr = self.headers.get("Host") or ""
+                proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
+                base_url = f"{proto}://{host_hdr}" if host_hdr else ""
+                try:
+                    game_title = str(body.get("game") or "").strip()
+                    plat = str(body.get("platform") or "").strip()
+                    sha1 = str(body.get("sha1") or "").strip()
+                    if not sha1 and game_title:
+                        hx = service.hashes.for_game(game_title, plat)
+                        if hx is not None:
+                            sha1 = hx.sha1
+                    target_peers = body.get("target_peers") or []
+                    if not isinstance(target_peers, list):
+                        target_peers = []
+                    inv = service.netplay_invites.create_invite(
+                        game=game_title,
+                        session_type=str(body.get("session_type") or "retroarch"),
+                        platform=plat,
+                        host_name=str(body.get("host_name") or service.federation.name or "Host"),
+                        room_code=str(body.get("room_code") or ""),
+                        host_address=str(body.get("host_address") or ""),
+                        join_url=str(body.get("join_url") or ""),
+                        core=str(body.get("core") or ""),
+                        sha1=sha1,
+                        discord_url=str(body.get("discord_url") or ""),
+                        max_players=body.get("max_players", 4),
+                        expires_in_hours=body.get("expires_in_hours", 8),
+                        scheduled_for=str(body.get("scheduled_for") or ""),
+                        target_peers=target_peers,
+                        note=str(body.get("note") or ""),
+                        base_url=base_url,
+                    )
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+                delivered = []
+                for pid in target_peers:
+                    peer_obj, _ = service._friend(str(pid))
+                    if peer_obj is not None and getattr(peer_obj, "kind", "") != "romm":
+                        resp_p, _ = service._call_friend(peer_obj, "POST", "/api/v1/peer/netplay/invite", inv)
+                        if resp_p and resp_p.get("ok"):
+                            delivered.append(peer_obj.name)
+                return self._json(200, {"ok": True, "invite": inv, "delivered_to": delivered})
+            if route.path.startswith("/api/v1/netplay/invites/") and route.path.endswith("/rsvp"):
+                inv_id = route.path[len("/api/v1/netplay/invites/"):-len("/rsvp")].strip("/")
+                try:
+                    inv = service.netplay_invites.rsvp(
+                        inv_id,
+                        player_name=str(body.get("player_name") or service.federation.name or "Player"),
+                        status=str(body.get("status") or "going"),
+                        note=str(body.get("note") or ""),
+                    )
+                    return self._json(200, {"ok": True, "invite": inv})
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "Invitation not found"})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path.startswith("/api/v1/netplay/invites/") and route.path.endswith("/status"):
+                inv_id = route.path[len("/api/v1/netplay/invites/"):-len("/status")].strip("/")
+                try:
+                    inv = service.netplay_invites.update_status(inv_id, str(body.get("status") or ""))
+                    return self._json(200, {"ok": True, "invite": inv})
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "Invitation not found"})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
             if route.path == "/api/v1/friends/fetch":
                 return self._json(200, service.friend_fetch(
                     str(body.get("peer_id") or ""),
@@ -14589,7 +15507,10 @@ def make_handler(service: ROMarr):
                 result = fn(slug)
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":
-                res = hub.run_igir(body if isinstance(body, dict) else {})
+                cfg = hub.igir_profile_from_settings(service.store.settings)
+                if isinstance(body, dict):
+                    cfg.update({k: v for k, v in body.items() if v is not None})
+                res = hub.run_igir(cfg)
                 return self._json(200 if res.get("ok") else 400, res)
             if route.path == "/api/v1/hub/exo2romm":
                 res = hub.run_exo2romm(body if isinstance(body, dict) else {},
@@ -14710,6 +15631,8 @@ def make_handler(service: ROMarr):
                     if is_indexer:
                         try:
                             merged["timeout"] = indexer_timeout(merged)
+                            if str(merged.get("type") or "").lower() == "prowlarr":
+                                parse_prowlarr_indexer_ids(merged.get("indexer_ids"))
                         except ValueError as err:
                             return self._json(400, {"error": str(err)})
                     else:
@@ -14759,6 +15682,41 @@ def make_handler(service: ROMarr):
                     )
                     return self._json(200, {"ok": True, "item": entry.to_dict()})
                 except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/lancache/prefill":
+                dry_run = bool(body.get("dry_run")) if isinstance(body, dict) else False
+                provider = str(body.get("provider") or "steam") if isinstance(body, dict) else "steam"
+                try:
+                    return self._json(200, service.start_lancache_prefill(dry_run=dry_run, provider=provider))
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+                except RuntimeError as err:
+                    return self._json(409, {"ok": False, "error": str(err)})
+            if route.path in ("/api/v1/backlog/journal", "/api/v1/backlog/journal/delete",
+                              "/api/v1/backlog/screenshot", "/api/v1/backlog/screenshot/delete"):
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                journal = service.play_journal()
+                ident = {"game_key": str(body.get("game_key") or ""),
+                         "title": str(body.get("title") or ""),
+                         "platform": str(body.get("platform") or "")}
+                try:
+                    if route.path == "/api/v1/backlog/journal":
+                        return self._json(200, {"ok": True, "item": journal.add_entry(
+                            **ident, played_on=body.get("played_on"),
+                            minutes=body.get("minutes"), note=str(body.get("note") or ""))})
+                    if route.path == "/api/v1/backlog/screenshot":
+                        try:
+                            data = base64.b64decode(str(body.get("data") or ""), validate=True)
+                        except (ValueError, binascii.Error):
+                            return self._json(400, {"ok": False, "error": "data must be base64"})
+                        return self._json(200, {"ok": True, "item": journal.add_screenshot(
+                            data=data, caption=str(body.get("caption") or ""), **ident)})
+                    remove = (journal.delete_entry if route.path.endswith("journal/delete")
+                              else journal.delete_screenshot)
+                    ok = remove(int(body.get("id")))
+                    return self._json(200 if ok else 404, {"ok": ok})
+                except (TypeError, ValueError) as err:
                     return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/moonlight/pin":
                 return self._json(200, service.moonlight_pin(body))
@@ -15073,6 +16031,10 @@ def make_handler(service: ROMarr):
                 from . import chat_agent
                 chat_agent.clear_history(service, chat_agent.user_key(self._chat_identity()))
                 return self._json(200, {"ok": True})
+            if route.path.startswith("/api/v1/netplay/invites/"):
+                inv_id = route.path[len("/api/v1/netplay/invites/"):].strip("/")
+                deleted = service.netplay_invites.delete_invite(inv_id)
+                return self._json(200 if deleted else 404, {"ok": deleted})
             if route.path == "/api/v1/portal/proxy":
                 length = int(self.headers.get("Content-Length") or 0)
                 raw_body = self.rfile.read(min(length, 25 * 1024 * 1024)) if length > 0 else b""

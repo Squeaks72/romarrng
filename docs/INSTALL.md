@@ -185,6 +185,23 @@ If you run the container with `--user`, rootless Docker, Podman userns, or
 Kubernetes `runAsUser`, PUID/PGID are ignored and logged as ignored — there is
 nothing to drop to and no authority to chown with.
 
+### GameVault
+
+To file PC games into [GameVault](https://gamevau.lt), see [GameVault](GAMEVAULT.md).
+
+### Kubernetes (Helm)
+
+A chart lives in [`packaging/helm/romarr`](../packaging/helm/romarr/README.md):
+one pod with a `Recreate` strategy, a Service on port 6868, a claim for
+`/config` that survives `helm uninstall`, and optional claims for the library
+and the completed-downloads folder.
+
+```sh
+helm install romarr ./packaging/helm/romarr \
+  --set persistence.library.enabled=true \
+  --set persistence.library.existingClaim=games
+```
+
 ### Running behind Gluetun (`network_mode: "service:gluetun"`)
 
 When routing ROMarr through a Gluetun VPN container, keep three rules in mind to avoid **"The connection was reset"** (`ERR_CONNECTION_RESET`) in your browser:
@@ -197,7 +214,8 @@ When routing ROMarr through a Gluetun VPN container, keep three rules in mind to
 
 | Tag | What it is |
 |---|---|
-| `latest` | The most recent successful main-branch image build; it can be ahead of the latest release. |
+| `latest` | The newest published Stable release. |
+| `nightly` | The most recent successful main-branch build. |
 | `1.7.0` | The build for release `v1.7.0`. Pin a version when you want to choose when updates happen. |
 | `1.7`, `1` | Moving aliases for the newest published release in that minor/major series. |
 | `sha-<commit>` | A specific build, useful when comparing or rolling back. |
@@ -290,7 +308,10 @@ with `root_squash`, that is the thing to know.
 
 ## Home Assistant
 
-*Settings → Add-ons → Add-on Store → ⋮ → Repositories*, add
+In Home Assistant, go to **Settings → Apps → ROMarr** and select **Update** when available.
+
+
+*Settings → Apps → Install app → ⋮ → Repositories*, add
 `https://github.com/BlizzHacker/romarr`, install **ROMarr**.
 
 It runs the same image Docker users run — ROMarr reads Home Assistant's
@@ -303,6 +324,17 @@ page even if it is not in the schema.
 Set `romarr_password` before starting. ROMs default to `/media/roms`, which is
 Home Assistant's `media` share — where a RomM or Jellyfin add-on can also see
 them.
+
+---
+
+## TrueNAS SCALE Apps
+
+The ROMarr TrueNAS templates set `ROMARR_INSTALL_METHOD=truenas` to show
+TrueNAS update guidance. Set it in the app's environment when creating your own
+configuration. Check for an update in **Apps → Installed → ROMarr**.
+For a custom app pinned to an image tag, update the image setting in its TrueNAS
+configuration. Deployments that only mount TrueNAS storage use the update
+instructions for their own installation method.
 
 ---
 
@@ -852,7 +884,7 @@ docker compose up -d
 Your `/config` volume carries settings, history and credentials across. Nothing
 in the image is stateful.
 
-`latest` tracks successful main-branch image builds. Pin a release version or
+`latest` tracks Stable releases. `nightly` tracks successful main-branch image builds. Pin a release version or
 specific build when you want to choose when to update. Automatic container
 updaters follow whichever moving tag you selected; back up `/config` first.
 
@@ -1002,3 +1034,15 @@ did not import, so removing it leaves the library exactly as it was.
 ## Unraid: choose the official package
 
 Use the [official ROMarr listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr). Check that Repository is `ghcr.io/blizzhacker/romarr:latest` (or an official version tag). ROMarrNG is maintained separately and is not supported here. [Identify your build and read the support policy](OFFICIAL-DISTRIBUTION.md).
+
+### LanCache prefill
+
+If you run [LanCache](https://lancache.net), ROMarr can run
+[SteamPrefill](https://tpill90.github.io/steam-lancache-prefill/) to download
+your Steam games through it ahead of time. Install SteamPrefill where ROMarr
+can run it, sign it in to Steam once yourself, then set its path under
+Settings > General > LanCache prefill and press **Prefill now**. "What to
+prefill" picks the games: only the ones chosen with `SteamPrefill
+select-apps`, those plus games played or bought in the last two weeks
+(`--recent --recently-purchased`), or every owned game (`--all`). Epic and
+Battle.net prefill are not wired up yet.
