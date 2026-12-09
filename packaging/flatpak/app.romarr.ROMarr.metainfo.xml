@@ -87,6 +87,42 @@
   </keywords>
 
   <releases>
+    <release version="1.24.4" date="2026-12-09">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.4</url>
+      <description>
+        <ul>
+          <li>Release validation. Update tests now run correctly from a tagged checkout. This patch carries forward the Apple clients and Igir improvements from 1.24.3 through the full package and store pipeline.</li>
+          <li>iPhone, iPad and Mac clients. Native clients for an existing ROMarr server add saved connections, native dialogs and downloads. GitHub Actions builds and tests the Apple apps. App Store Connect credentials are required for signed TestFlight distribution.</li>
+          <li>Faster repeat Igir runs. Igir can reuse its hash cache across dry runs and incremental imports. Set ROMARR_IGIR_TIMEOUT for larger jobs or ROMARR_IGIR_CACHE to move or disable the cache.</li>
+          <li>Health page backups. Back up settings now sends the request and reports the outcome directly in the Health header.</li>
+          <li>Store delivery. Stable releases run the existing Google Play Alpha and Microsoft Store publishing jobs. A scheduled check reports access and submission problems.</li>
+          <li>Optional RecompLauncher Bridge 1.1.0. The Wanted push works on ROMarr 1.24.2 and later. Its opt-in watcher syncs saved, favorite and installed recomps. See the plugin release.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.24.2" date="2026-12-08">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.2</url>
+      <description>
+        <ul>
+          <li>ROM Hub upgrades refresh untouched default settings and preserve choices operators changed.</li>
+          <li>RecompLauncher 1.0.1 adds PC recompilation metadata, with a snapshot fallback when its live catalog is unavailable.</li>
+          <li>Hasheous 0.2.2 recognizes machine names without manufacturer prefixes, including Nintendo 64 entries.</li>
+          <li>Download Clients, Hosters, Indexers, and Usenet 0.1.1 restore working listings.</li>
+          <li>The optional plugin catalogs link to the published tags and omit three documentation-only entries.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.24.1" date="2026-12-08">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.1</url>
+      <description>
+        <ul>
+          <li>Saved plugin sources follow plugins that moved off GitHub to the ROM Hub forges. Check Now and Update All verify the new history before moving anything (thanks @TenchiMisaki, #514).</li>
+          <li>A plugin saved with a bare name such as main never jumps ahead during that move. It stays on the commit it runs today, and the update result says it now tracks a fixed commit.</li>
+          <li>The Helm chart is published to oci://ghcr.io/blizzhacker/charts/romarr with every release.</li>
+          <li>The release supply-chain check waits for the image signature instead of racing it.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.24.0" date="2026-12-08">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.0</url>
       <description>

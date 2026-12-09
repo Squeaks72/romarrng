@@ -26,6 +26,14 @@ The top of the Plugins page reports whether plugins can run confined on your hos
 
 A new ROMarr installs these source plugins on its first start, alongside the Compressatorium and Mister Download Manager plugins: **Archive.org**, **Homebrew** (gbdev), **libretro content**, **ScummVM freeware** and **Universal-DB**. Each was checked against its live source before it was added. They are installed once; disable any of them on the **ROM Hub** page and ROMarr leaves it disabled.
 
+## Check for plugin updates
+
+On installations that support plugin updates, open **System → Update** to check
+installed plugins with a supported remote source. Use **Check Now** to retry a
+failed check. **Update Plugins** appears when ROMarr verifies a different revision
+or a move to a supported repository. Local-only plugins stay under
+**Hub → Plugins**.
+
 ## Install and use a searchable plugin
 
 1. Open **Hub → Plugins**.
@@ -129,7 +137,7 @@ Install Git using your operating system's package manager. Then install the host
 ```bash
 # Proxmox installation path; change it for your own source checkout.
 /opt/romarr/.venv/bin/python -m pip install \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/dbff3aeb8be2cdd0fa2b367d4b591bdca6f39056.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 **Upgrading an existing install:** every Hub revision reports version 0.1.0, so pip says
@@ -138,7 +146,7 @@ restart ROMarr so it loads the new module:
 
 ```bash
 /opt/romarr/.venv/bin/python -m pip install --force-reinstall --no-deps \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/dbff3aeb8be2cdd0fa2b367d4b591bdca6f39056.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into system Python or another virtual environment will not make the package available to ROMarr. Refresh the Plugins page after installing; restart ROMarr after a package upgrade if it has already loaded an older module.
@@ -146,13 +154,13 @@ For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into sy
 For the advanced [Windows source helper](INSTALL.md#windows-source-install), run from the repository directory:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/dbff3aeb8be2cdd0fa2b367d4b591bdca6f39056.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 To upgrade an existing Windows install, add `--force-reinstall --no-deps`, then restart ROMarr:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/dbff3aeb8be2cdd0fa2b367d4b591bdca6f39056.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 Use your chosen virtual-environment path if you changed `-VenvDirectory`. Git must be on `PATH` when installing plugin repositories. The Hub page reports the lack of Linux sandbox support on Windows; do not assume it is confined there.
@@ -206,7 +214,7 @@ ROMarr's **Hub → Library Shell** (`/#portal`), **Hub → Plugins** (`/#hub`), 
 
 - **Supportive Library Shell (Iframe Portal)**: Embed **RomM**, **Retrom**, **Gaseous**, **Gameyfin**, or **GG Requestz** directly inside ROMarr with one-click API rescans, Igir v5.8.1 1G1R verification, Netplay SHA-1 hash seeding, and reverse-proxy CSP header guidance.
 - **Multi-Device & Network Fleet Manager (`/api/v1/hub/fleet`)**: Synchronize verified 1G1R sets and `gamelist.xml` / Playnite / LaunchBox manifests across local LAN/SMB/NFS shares, SSH/Tailscale handhelds, and cloud WebDAV targets — supporting **ES-DE**, **Raspberry Pi / RetroPie / ArcadePunks / Batocera**, **Argosy Launcher**, **Grout** (muOS/NextUI), **DeckRommSync** (Steam Deck), **SwitchRomM / Tinfoil**, **pkgj / pkgi / fpkgi**, **Kekatsu**, and **RetroArch Cloud Sync**.
-- **Igir v5.8.1 1G1R Front-End (`/api/v1/hub/igir`)**: Full GUI and API wrapper for Igir v5.8.1 with native `{romm}`, `{es}`, and `{batocera}` output folder tokens. Both ROMarr Docker images include Igir. Point the form at paths inside the container, such as the mounted ROM and DAT directories. Igir is a separately licensed GPL-3.0 tool. Its corresponding source is available from the [bundled Igir version](https://github.com/emmercm/igir/tree/v5.8.1).
+- **Igir v5.8.1 1G1R Front-End (`/api/v1/hub/igir`)**: Full GUI and API wrapper for Igir v5.8.1 with native `{romm}`, `{es}`, and `{batocera}` output folder tokens. Both ROMarr Docker images include Igir. Point the form at paths inside the container, such as the mounted ROM and DAT directories. Set the ROMarr process environment variable with a positive number of seconds (for example, `ROMARR_IGIR_TIMEOUT=7200`) for larger collections. Runs default to 600 seconds. ROMarr keeps Igir's hash cache under ROM Hub's data folder. Set `ROMARR_IGIR_CACHE` to an absolute cache file path or to `off` for a fresh cache per run. Concurrent runs use a temporary cache while the shared cache is busy. Igir is a separately licensed GPL-3.0 tool. Its corresponding source is available from the [bundled Igir version](https://github.com/emmercm/igir/tree/v5.8.1).
 - **ROMarr MCP (`/api/v1/mcp`)**: Connect Claude, Codex, Hermes or Antigravity directly to your own server. Streamable HTTP and a portable stdio bridge support API-key authentication. Read-only tools are enabled by default; [setup and permissions](MCP.md). Open-Eyes is a separate optional desktop-control tool.
 - **Chat Agent (`/api/v1/chat`)**: A built-in chat panel that uses your own Ollama, OpenAI-compatible or Anthropic model with ROMarr's tools. Off until enabled; actions that change your library wait for your confirmation. [Setup and tools](CHAT-AGENT.md).
 

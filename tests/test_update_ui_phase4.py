@@ -911,7 +911,7 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     if plugin_update:
         # These legacy fixtures exercise the install action after availability is known.
         payload = {**payload, "plugins": {
-            name: {"update_check": {"status": "available"}, **plugin}
+            name: {"update_check": {"status": "available", "offered_revision": "a" * 40}, **plugin}
             for name, plugin in payload["plugins"].items()
         }}
     start = ui.JS.index("RENDER.update=async()=>")
@@ -925,11 +925,6 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     renderer = ui.JS[start:stop]
     if not hold_feedback:
         renderer = renderer.replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
-    if plugin_update:
-        seed = "  const shell="
-        assert renderer.count(seed) == 1
-        renderer = renderer.replace(seed,
-            "  checkedPluginObservations=new Map(Object.entries(d.plugins||{}).map(([name,plugin])=>[name,pluginObservation(plugin)]));\n" + seed)
     if expose_poll or "startStatusRead()" in exercise:
         anchor = "  function bindCheck(){"
         assert renderer.count(anchor) == 1
@@ -1333,7 +1328,7 @@ let finishPlugin,finishCheck,reads=0;
 const verified={...data,check_status:{state:'available',channel:'stable',last_success_channel:'stable',last_success_id:'new'}};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{finishPlugin=resolve;});
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates')return new Promise(resolve=>{finishPlugin=resolve;});
     verified.check_status.last_success_request_id=JSON.parse(options.body).request_id;
     return {ok:true,state:'available'};
   }
@@ -1470,7 +1465,7 @@ const document={activeElement:null,body:{}};
 let finishCheck,failPlugin,reads=0,writes=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate'){
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates'){
       writes++;
       return new Promise((_,reject)=>{failPlugin=()=>reject(Error('Plugin reply lost'));});
     }
@@ -1780,7 +1775,7 @@ return {inventory:$('#up-plugin-panel').innerHTML,settings:$('#up-settings-card'
   message:$('#up-plugin-msg').innerHTML,detached:$('#up-plugin-detached-result').innerHTML};
 """, _payload(plugins={"Example": {"source": "test"}}), plugin_update=True)
     assert result["persistentRegion"] and not result["hasButton"]
-    assert "No ROM Hub plugins are installed." in result["settings"]
+    assert "No ROM Hub plugins have a supported update source." in result["settings"]
     assert not result["inventory"]
     assert "Example: Update failed" in result["detached"]
     assert not result["message"]
@@ -2143,6 +2138,72 @@ return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled}
     assert "Couldn’t confirm the plugin update." in result["message"]
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+def test_plugin_update_recovers_its_receipt_after_the_reply_is_lost(blocked):
+    result = _update_actions("""
+const document={activeElement:null};
+let requestId='',published=false;
+const updated={source:'https://git.romarr.app/romarr/rom-hub-homebrew',ref:'v1',commit:'a'.repeat(40)};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    throw Error('Reply lost');
+  }
+  if(!published)return {...data,plugin_update_pending:!!requestId};
+  return {...data,plugin_update_pending:false,plugins:{homebrew:updated},
+    plugin_update_result:{request_id:requestId,result:data.blocked?{ok:false,error:'Update rejected'}:
+      {ok:true,updated:[],unchanged:['homebrew'],migrated:{homebrew:updated}}}};
+};
+""", """
+await click('#up-plugins');
+published=true;
+await startStatusRead();
+await new Promise(resolve=>setImmediate(resolve));
+return {requestId,html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"homebrew":{"source":"https://github.com/BlizzHacker/rom-hub-homebrew",
+                                     "ref":"v1","commit":"a"*40}},plugin_update_pending=False, blocked=blocked),
+      plugin_update=True)
+    assert len(result["requestId"]) == 32
+    assert "Result unconfirmed" not in result["html"]
+    if blocked:
+        assert "Couldn’t start plugin updates." in result["message"]
+    else:
+        assert "Up to Date" in result["html"]
+        assert result["message"] == ""
+
+
+def test_plugin_update_keeps_its_older_receipt_when_the_post_fails():
+    result = _update_actions("""
+const document={activeElement:null};
+let requestId='', published=false, rejectPost;
+const moved={source:'https://git.romarr.app/romarr/rom-hub-homebrew',ref:'v1',commit:'a'.repeat(40)};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return new Promise((_,reject)=>{rejectPost=reject;});
+  }
+  if(!published)return {...data,plugin_update_pending:false};
+  return {...data,plugin_update_pending:false,plugins:{homebrew:moved},
+    plugin_update_result:{request_id:'f'.repeat(32),result:{ok:false}},
+    plugin_update_receipts:{[requestId]:{request_id:requestId,
+      result:{ok:true,updated:[],unchanged:['homebrew'],migrated:{homebrew:moved}}}}};
+};
+""", """
+const post=click('#up-plugins');
+await new Promise(resolve=>setImmediate(resolve));
+published=true;
+await startStatusRead();
+await new Promise(resolve=>setImmediate(resolve));
+rejectPost(Error('Reply lost after receipt arrived'));
+await post;
+return {html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"homebrew":{"source":"https://github.com/BlizzHacker/rom-hub-homebrew",
+                                   "ref":"v1","commit":"a"*40}}, plugin_update_pending=False,
+              worker_reserved=False, settings={"update_check":False}), plugin_update=True)
+    assert "Up to Date" in result["html"] and "Result unconfirmed" not in result["html"]
+    assert result["message"] == ""
+
+
 def test_check_now_recovers_without_a_status_refresh_button():
     """The automatic status read unlocks Check Now without another user action."""
     result = _update_actions("""
@@ -2472,7 +2533,7 @@ const document={activeElement:null,body:{}};
 let resolveBatch, resolveOldInventory, statusReads=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{resolveBatch=resolve;});
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates')return new Promise(resolve=>{resolveBatch=resolve;});
     return {ok:true,state:'current'};
   }
   if(++statusReads===1)return data;
@@ -2549,7 +2610,7 @@ let requestId, failInventory=false;
 const j=async(url,opt)=>{
   if(url==='/api/v1/command'){
     const command=JSON.parse(opt.body);
-    if(command.name==='PluginUpdate'){
+    if(command.name==='ApplyPluginUpdates'){
       failInventory=true;
       return {ok:false,updated:[],failed:{Example:'fixture failure'}};
     }
@@ -2977,7 +3038,7 @@ let unavailable=false,writes=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     const command=JSON.parse(options.body).name;
-    if(command==='PluginUpdate'){
+    if(command==='ApplyPluginUpdates'){
       writes++;
       return {ok:true};
     }
@@ -3469,7 +3530,7 @@ const document={activeElement:null,body:{}};
 let reads=0, applies=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate')throw Error('Reply lost');
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates')throw Error('Reply lost');
     applies++;
     return {ok:false};
   }
@@ -3818,7 +3879,9 @@ const j=async url=>{
     return {ok:false,updated:['fresh'],unchanged:['same'],
       failed:{demo:'no recorded source',broken:'service failure'},unverified:['uncertain']};
   }
-  return updated?{...data,plugins:{...data.plugins,fresh:{...data.plugins.fresh,commit:'b'.repeat(40)}}}:data;
+  return updated?{...data,plugins:{...data.plugins,
+    fresh:{...data.plugins.fresh,commit:'a'.repeat(40),update_check:undefined},
+    same:{...data.plugins.same,update_check:{status:'current'}}}}:data;
 };
 """, """
 await click('#up-plugins');
@@ -4263,7 +4326,7 @@ def test_preview_check_flushes_a_deferred_plugin_inventory_refresh():
 const document={activeElement:null,body:{}};
 let finishPlugin,finishCheck,reads=0;
 const j=async(url,options)=>{
-  if(url==='/api/v1/command'&&JSON.parse(options.body).name==='PluginUpdate')
+  if(url==='/api/v1/command'&&JSON.parse(options.body).name==='ApplyPluginUpdates')
     return new Promise(resolve=>{finishPlugin=resolve;});
   if(url==='/api/v1/update/pr-preview/check')
     return new Promise(resolve=>{finishCheck=resolve;});
@@ -4596,7 +4659,179 @@ return {checks,retry:!!$('#up-status-retry'),stale:!inventory.hidden,note:invent
     assert "could not be refreshed" in got["note"]
 
 
-@pytest.mark.parametrize("check_status", ["available", "unavailable"])
+def test_catalogue_only_install_can_check_before_any_plugin_rows_are_available():
+    """Checking an unresolved catalogue source is possible without showing an unverified row."""
+    result = _update_actions("""
+let checked=false;
+const j=async url=>{
+  if(url==='/api/v1/command'){checked=true;return {ok:true};}
+  if(!checked)return data;
+  return {...data,plugins:{example:{source:'catalogue-slug',
+    update_check:{status:'available',offered_revision:'b'.repeat(40)}}}};
+};
+""", """
+const initial=root.innerHTML;
+await click('#up-plugins');
+return {checked,check:initial.includes('id="up-plugins">Check Now</button>'),
+  table:initial.includes('aria-label="Installed plugin details"'),
+  offer:$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update Plugins</button>')};
+""", _payload(plugins={}, plugin_catalogue_check_available=True, worker_reserved=False,
+              settings={"update_check": False}))
+    assert result == {"checked": True, "check": True, "table": False, "offer": True}
+
+
+@pytest.mark.parametrize("supported,hidden", [(True, False), (True, True), (False, False)])
+def test_background_refresh_tracks_plugin_updates_with_app_checks_off(supported, hidden):
+    got = _update_actions("""
+let reads=0, tick, after=false, checked=false;
+const document={hidden:data.hidden};
+const window={setInterval(callback){tick=callback;return 1;},clearInterval(){}};
+const j=async url=>{
+  if(url!=='/api/v1/update')throw Error('Background refresh must read status only');
+  reads++;
+  if(!after)return data;
+  return {...data,plugins:{example:{...data.plugins.example,commit:'b'.repeat(40),version:'0.3.1',
+    update_check:checked?{status:'current'}:undefined}}};
+};
+""", """
+after=true;
+tick();
+await new Promise(resolve=>setImmediate(resolve));
+const afterInstall=$('#up-plugin-panel').innerHTML||'';
+checked=true;
+tick();
+await new Promise(resolve=>setImmediate(resolve));
+return {reads,updated:afterInstall.includes('Updated from 0.2.0'),
+  current:($('#up-plugin-panel').innerHTML||'').includes('Up to Date')};
+""", _payload(plugins={"example":{"source":"fixture","ref":"main","version":"0.2.0","commit":"a"*40}},
+              plugin_update_supported=supported, worker_reserved=False, plugin_update_pending=False,
+              hidden=hidden, settings={"update_check": False}))
+    refreshes = supported and not hidden
+    assert got == {"reads": 3 if refreshes else 1, "updated": refreshes, "current": refreshes}
+
+
+@pytest.mark.parametrize("reply_lost", [False, True])
+def test_stale_plugin_offer_rejects_the_whole_batch(reply_lost):
+    """Show the batch rejection when the command or its saved receipt reports it."""
+    got = _update_actions("""
+let request=null, publishReceipt=false;
+const rejection={ok:false,offer_rejected:true,updated:[],
+  failed:{stale:'The verified update offer changed. Check again.'},
+  message:'The verified update offers changed. Check again.'};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    request=JSON.parse(options.body);
+    if(data.reply_lost)throw Error('Reply lost');
+    return rejection;
+  }
+  return {...data,plugin_update_pending:false,
+    plugin_update_result:publishReceipt?{request_id:request.request_id,result:rejection}:null};
+};
+""", """
+await click('#up-plugins');
+if(data.reply_lost){
+  publishReceipt=true;
+  await startStatusRead();
+  await new Promise(resolve=>setImmediate(resolve));
+}
+const html=$('#up-plugin-panel').innerHTML;
+return {target:request.target,message:$('#up-plugin-msg').innerHTML,
+  unconfirmed:html.includes('Result unconfirmed'),failed:html.includes('Update failed'),
+  retry:html.includes('id="up-plugins">Check Now</button>')};
+""", _payload(plugins={
+        "stale":{"source":"stale-source","commit":"a"*40,"update_check":{"status":"available","offered_revision":"b"*40}},
+        "ready":{"source":"ready-source","commit":"a"*40,"update_check":{"status":"available","offered_revision":"c"*40}},
+    }, reply_lost=reply_lost, worker_reserved=False, plugin_update_pending=False,
+       settings={"update_check":False}))
+    assert "No plugins were installed. The verified update offers changed. Check again." in got.pop("message")
+    assert got == {
+        "target": {"stale": "b"*40, "ready": "c"*40},
+        "unconfirmed": False, "failed": False, "retry": True,
+    }
+
+
+def test_a_second_batch_keeps_the_previous_plugin_failure():
+    got = _update_actions("""
+let offerSecond=false,installed=false;
+const writes=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const target=JSON.parse(options.body).target;
+    writes.push(Object.keys(target));
+    if(Object.hasOwn(target,'first'))return {ok:false,updated:[],failed:{first:'plugin failed'}};
+    installed=true;
+    return {ok:true,updated:['second']};
+  }
+  return {...data,plugins:{first:data.plugins.first,second:{...data.plugins.second,
+    commit:installed?'c'.repeat(40):'a'.repeat(40),
+    update_check:installed?undefined:offerSecond?{status:'available',offered_revision:'c'.repeat(40)}:{status:'current'}}}};
+};
+""", """
+await click('#up-plugins');
+offerSecond=true;
+await pollUpdateStatus(true);
+await click('#up-plugins');
+const rows=$('#up-plugin-panel').innerHTML.split('</tr>');
+return {writes,failed:rows.find(row=>row.includes('<td>first</td>')).includes('Update failed'),
+  updated:rows.find(row=>row.includes('<td>second</td>')).includes('Updated')};
+""", _payload(plugins={
+        "first":{"source":"first-source","commit":"a"*40,"update_check":{"status":"available","offered_revision":"b"*40}},
+        "second":{"source":"second-source"},
+    },worker_reserved=False,plugin_update_pending=False,settings={"update_check":False}),expose_poll=True)
+    assert got == {"writes":[["first"],["second"]],"failed":True,"updated":True}
+
+
+def test_a_new_offer_during_install_refresh_is_not_hidden_by_completion():
+    got = _update_actions("""
+let applied=false;
+const writes=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const command=JSON.parse(options.body);
+    writes.push(command.target);
+    applied=true;
+    return {ok:true,updated:['example']};
+  }
+  return applied?{...data,plugins:{example:{...data.plugins.example,commit:'b'.repeat(40),
+    version:'0.3.1',update_check:{status:'available',offered_revision:'c'.repeat(40)}}}}:data;
+};
+""", """
+await click('#up-plugins');
+const after=$('#up-plugin-panel').innerHTML;
+await click('#up-plugins');
+return {available:after.includes('Update available'),write:writes};
+""", _payload(plugins={"example":{"source":"fixture","ref":"main","version":"0.2.0","commit":"a"*40,
+        "update_check":{"status":"available","offered_revision":"b"*40}}},
+        worker_reserved=False,plugin_update_pending=False,settings={"update_check":False}))
+    assert got == {"available": True, "write": [{"example": "b"*40}, {"example": "c"*40}]}
+
+
+@pytest.mark.parametrize("status", ["available", "source_moved"])
+def test_saved_plugin_offer_is_actionable_without_another_check(status):
+    got = _update_actions("""
+const writes=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    writes.push(JSON.parse(options.body));
+    return {ok:false,failed:{example:'The checked plugin revision changed. Check again.'},updated:[]};
+  }
+  return data;
+};
+""", """
+const initial=root.innerHTML.includes('id="up-plugins">Update Plugins</button>');
+await click('#up-plugins');
+const retry=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Check Now</button>');
+return {initial,retry,writes:writes.map(({name,target})=>({name,target}))};
+""", _payload(plugins={"example": {"source": "fixture", "update_check": {
+        "status": status, "last_success": 1, "last_success_status": status, "offered_revision": "b" * 40,
+    }}}, worker_reserved=False, plugin_update_pending=False, settings={"update_check": False}))
+    assert got == {
+        "initial": True, "retry": True,
+        "writes": [{"name": "ApplyPluginUpdates", "target": {"example": "b" * 40}}],
+    }
+
+
+@pytest.mark.parametrize("check_status", ["available", "source_moved"])
 def test_plugin_card_uses_one_control_to_check_then_update(check_status):
     """A check never installs, and only the same control starts an available update."""
     got = _update_actions("""
@@ -4616,13 +4851,16 @@ const j=async(url,options)=>{
     return {ok:true,updated:['example'],unchanged:[]};
   }
   const source=data.plugins.example;
-  return {...data,plugins:{example:{...source,update_check:{status:availability,last_success:lastSuccess}}}};
+  return {...data,plugins:{example:{...source,update_check:{status:availability,last_success:lastSuccess,offered_revision:'b'.repeat(40)}}}};
 };
 """, """
 const initial=root.innerHTML.includes('id="up-plugins">Check Now</button>');
 $('#up-plugins').focus();
 await click('#up-plugins');
 const checked=$('#up-plugin-panel').innerHTML.includes('class="btn" id="up-plugins">Update Plugins</button>');
+const visibleStatus=$('#up-plugin-panel').innerHTML;
+const showedMove=visibleStatus.includes('Source moved</span>');
+const showedCurrent=visibleStatus.includes('Up to Date</span>');
 const message=$('#up-plugin-msg').innerHTML;
 const checkOnly=writes.length===1;
 const focused=document.activeElement===$('#up-plugins');
@@ -4632,64 +4870,120 @@ availability='available';
 lastSuccess++;
 await pollUpdateStatus(true);
 const newer=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update Plugins</button>');
-return {initial,checked,checkOnly,focused,finished,newer,writes,message};
+return {initial,checked,showedMove,showedCurrent,checkOnly,focused,finished,newer,writes,message};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
               plugin_check_result=check_status, settings={"update_check": False}), expose_poll=True)
     warning = got.pop("message")
-    if check_status == "available":
+    if check_status in ("available", "source_moved"):
         assert warning == ""
-    assert got == {"initial": True, "checked": True, "checkOnly": True, "focused": True,
-                   "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
+    assert got == {"initial": True, "checked": True, "showedMove": False,
+                   "showedCurrent": check_status == "source_moved",
+                   "checkOnly": True, "focused": True,
+                   "finished": True, "newer": True, "writes": ["PluginUpdateCheck", "ApplyPluginUpdates"]}
 
 
-@pytest.mark.parametrize("confirm_update", [False, True])
-@pytest.mark.parametrize("failure", ["row", "request", "mixed"])
-def test_plugin_metadata_failure_allows_explicit_install(confirm_update, failure):
-    """Check Now stays read-only and the fallback needs its own confirmation."""
+@pytest.mark.parametrize("updated", [False, True])
+@pytest.mark.parametrize("matches_receipt", [False, True])
+def test_plugin_source_migration_displays_only_its_verified_result(updated, matches_receipt):
+    got = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false,installed=false,inventoryChanged=false;
+const source='https://git.romarr.app/romarr/rom-hub-homebrew';
+const commit=(data.updated?'b':'a').repeat(40);
+const migrated={source,ref:'main',commit};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const name=JSON.parse(options.body).name;
+    if(name==='PluginUpdateCheck'){checked=true;return {ok:true};}
+    installed=true;
+    return {ok:true,[data.updated?'updated':'unchanged']:['homebrew'],migrated:{homebrew:migrated}};
+  }
+  const plugin=installed?{...migrated,commit:data.matchesReceipt&&!inventoryChanged?commit:'c'.repeat(40),
+    version:data.updated?'2.0.0':'1.0.0'}:{...data.plugins.homebrew,
+    update_check:{status:checked?(data.updated?'available':'source_moved'):'current',
+      last_success:checked?2:1,offered_revision:'b'.repeat(40)}};
+  return {...data,plugins:{homebrew:plugin}};
+};
+""", """
+await click('#up-plugins');
+await click('#up-plugins');
+const rendered=$('#up-plugin-panel').innerHTML;
+inventoryChanged=true;
+await pollUpdateStatus(true);
+const afterChange=$('#up-plugin-panel').innerHTML;
+return {rendered,afterChange};
+""", _payload(plugins={"homebrew": {
+        "source": "https://github.com/BlizzHacker/rom-hub-homebrew",
+        "ref": "main", "commit": "a"*40, "version": "1.0.0",
+    }}, worker_reserved=False, plugin_update_pending=False, settings={"update_check": False},
+        updated=updated, matchesReceipt=matches_receipt), expose_poll=True)
+    status = "Updated from 1.0.0" if updated else "Up to Date"
+    assert (status in got["rendered"]) is matches_receipt
+    assert status not in got["afterChange"]
+
+
+@pytest.mark.parametrize("catalogue_only", [False, True])
+def test_install_without_plugin_install_support_hides_plugin_updates(catalogue_only):
+    """Hide plugin controls even when a saved offer or catalogue source is present."""
+    plugins = {} if catalogue_only else {"example": {
+        "source": "https://github.com/example/plugin",
+        "update_check": {"status": "available", "offered_revision": "b" * 40},
+    }}
+    html = _update(_payload(plugins=plugins, plugin_update_supported=False,
+                            plugin_catalogue_check_available=catalogue_only))["html"]
+    assert 'id="up-plugin-section" hidden' in html
+    assert 'id="up-plugin-heading"' not in html
+    assert 'id="up-plugins"' not in html
+
+
+@pytest.mark.parametrize("failure", ["row", "request", "unavailable", "mixed"])
+def test_failed_plugin_check_only_offers_retry_without_a_verified_update(failure):
+    """Failed checks never offer a reinstall. A verified update can still be applied."""
     got = _update_actions("""
 let status='current';
-const writes=[], prompts=[];
+const writes=[], targets=[];
 const document={activeElement:null,body:{}};
-globalThis.confirm=message=>{prompts.push(message);return data.confirm_update;};
+globalThis.previewConfirm=()=>{throw new Error('Unexpected reinstall confirmation');};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     const name=JSON.parse(options.body).name;
     writes.push(name);
     if(name==='PluginUpdateCheck'){
       if(data.failure==='request')return {ok:false};
-      status='failed';
+      status=data.failure==='unavailable'?'unavailable':'failed';
       return {ok:true};
     }
-    status='current';
-    return {ok:true,updated:[],unchanged:['example']};
+    targets.push(JSON.parse(options.body).target);
+    return {ok:true,updated:[],unchanged:['other']};
   }
   const plugins={example:{...data.plugins.example,update_check:{status,last_success:1}}};
   if(data.failure==='mixed')plugins.other={source:'other',
-    update_check:{status:status==='failed'?'available':'current',last_success:1}};
+    update_check:{status:status==='failed'?'available':'current',last_success:1,offered_revision:'b'.repeat(40)}};
   return {...data,plugins};
 };
 """, """
-const initiallyHidden=!root.innerHTML.includes('id="up-plugins-fallback"');
 await click('#up-plugins');
-const checked=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Check Now</button>');
-const offered=$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"');
+const markup=$('#up-plugin-panel').innerHTML;
+const offered=markup.includes('id="up-plugins">Update Plugins</button>');
+const retry=markup.includes('id="up-plugins">Check Now</button>');
+const fallback=markup.includes('id="up-plugins-fallback"');
 const afterCheck=writes.slice();
-if(offered)await click('#up-plugins-fallback');
-else if(!checked)await click('#up-plugins');
-return {initiallyHidden,checked,offered,afterCheck,writes,prompts,
-  stillOffered:$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"')};
+await click('#up-plugins');
+return {offered,retry,fallback,afterCheck,writes,targets};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
-              confirm_update=confirm_update,failure=failure,settings={"update_check":False}))
+              plugin_update_supported=True,failure=failure,settings={"update_check":False}))
+    offered = failure == "mixed"
     assert got == {
-        "initiallyHidden": True, "checked": failure != "mixed", "offered": failure != "mixed",
-        "afterCheck": ["PluginUpdateCheck"],
-        "writes": ["PluginUpdateCheck", "PluginUpdate"] if confirm_update else ["PluginUpdateCheck"],
-        "prompts": ["Some plugin checks failed. Reinstall all plugins from their recorded sources?"],
-        "stillOffered": not confirm_update and failure != "mixed",
+        "offered": offered, "retry": not offered, "fallback": False,
+        "afterCheck": ["PluginUpdateCheck"], "targets": [{"other": "b" * 40}] if offered else [],
+        "writes": ["PluginUpdateCheck", "ApplyPluginUpdates" if offered else "PluginUpdateCheck"],
     }
 
 
-@pytest.mark.parametrize("status,label", [("current", "Up to Date"), ("available", "Update available")])
+@pytest.mark.parametrize("status,label", [
+    ("current", "Up to Date"), ("available", "Update available"),
+    ("failed", "Check failed"), ("unavailable", "Check failed"),
+])
 def test_plugin_check_publishes_row_status_after_feedback_hold(status, label):
     """A fast response must not reveal row results while the check is still showing."""
     got = _update_actions("""
