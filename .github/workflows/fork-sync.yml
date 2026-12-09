@@ -108,8 +108,8 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest "mcp==1.30.0"
-          # Same pin as upstream's docker.yml: the Archive.org tests import rom_hub.
-          pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"
+          # Same pin as upstream's locks/ci.txt and Dockerfile: the Archive.org tests import rom_hub.
+          pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
           python -m pytest tests/ -q
 
       - name: Push main
