@@ -91,6 +91,11 @@ so the shape is clear:
 | `GET  /friends/shelf` | Browse a friend's projection, filtered locally |
 | `POST /friends/want` | Add a title you saw there to your OWN wanted list |
 | `POST /friends/netplay` | Offer a friend a game, carrying your SHA1 |
+| `POST /friends/fetch` | Copy one game from a friend who allows it |
+| `POST /friends/transfers/retry` | Pick up a stopped copy where it left off |
+| `GET  /friends/emulators` | The emulator packages a friend shares with you |
+| `POST /friends/emulators/install` | Copy and install one, or every missing one |
+| `POST /friends/emulators/source` | Take missing emulators and BIOS from this friend first; set games up ready to play after a copy |
 
 Fetch a friend's shelf once and filter it on your side. Proxying every
 keystroke to somebody else's server makes your UI responsiveness their
@@ -245,6 +250,7 @@ by merely existing.
 | `none` | **Default.** Peered, sharing nothing. Useful for netplay alone. |
 | `platforms` | Only the platforms listed — "my SNES shelf, not my PS2 rips" |
 | `verified` | Only dumps verified against a DAT — the "I stand behind these" shelf |
+| `libraries` | Only the named libraries — "my main library, not my kids' one" |
 | `all` | Everything |
 
 ### Access — what they may do
@@ -263,6 +269,16 @@ half-revoked.
 grant, or only its operator. "I trust Bob" and "I trust everyone with an
 account on Bob's server" are different statements.
 
+`share_emulators` is another separate flag, off by default: whether the peer
+may copy emulator packages from the owner's `emulators` folder and BIOS files
+from the owner's `bios` folder. It exists so a person linking their own PC to
+their own server gets a PC that plays, and a friend gets nothing of the kind
+unless the owner says so.
+
+`lan_url` is an optional second address for the peer, on the owner's home
+network. It is tried before the public address and is only an address; it
+grants nothing.
+
 ### The projection
 
 A peer never receives library rows. It receives:
@@ -273,6 +289,88 @@ A peer never receives library rows. It receives:
 ```
 
 No filesystem paths, no server URLs, no internal ids, no credentials.
+
+## Copying a whole game
+
+A `fetch` peer copies a game in two steps. Every request names the game the
+same way the shelf does (title, platform, optional SHA1); none ever carries a
+path the caller chose.
+
+```
+GET /peer/shelf?manifest=1&title=…&platform=…
+→ {"version": 1, "folder": "Final Fantasy VII (USA)", "platform": "psx",
+   "files": [{"path": "Final Fantasy VII (USA).cue", "size": 98}, …],
+   "bytes": 734003200}
+
+GET /peer/shelf?checksum=1&file=<a manifest path>&title=…&platform=…
+→ {"path": "…", "size": 123, "sha256": "…"}
+
+GET /peer/shelf?download=1&file=<a manifest path>&title=…&platform=…
+→ the bytes, with ETag; Range and If-Range are honoured
+```
+
+A game is the file the shelf row names, widened to everything that belongs
+with it: the tracks a `.cue`, `.gdi` or `.m3u` lists, or every file in a game
+folder (links are never followed). The receiver:
+
+1. refuses any manifest path that could leave the game folder, or that
+   Windows cannot store;
+2. downloads each file into a staging folder named from the request, so a
+   transfer that stopped picks up where it stopped, asking for the rest with
+   `Range` and the owner's `ETag` in `If-Range` (a file that changed on the
+   owner's disk is sent again from the start);
+3. checks every file against the owner's SHA-256 before it is used;
+4. files the game into its own library with its ordinary import, which scans
+   it like any other import.
+
+An owner on an older version answers the manifest request with its shelf;
+the receiver then falls back to the one-file `download=1` request.
+
+The same three requests copy an emulator package (`emulator=<entry>` in place
+of the title) or a BIOS file (`bios=<file name>`), for a peer the owner
+allowed `share_emulators`. `GET /peer/shelf?emulators=1` lists the packages.
+An emulator entry must be one that list names; a BIOS name must be one a
+ROMarr system setup asks for. Installer programs (`.msi`, `setup.exe`) are
+listed but never copied or run.
+
+## Syncing game saves
+
+A peer the owner allowed `share_saves` (off by default) may sync game saves
+with the owner. Paths are always `saves/…` or `states/…` relative to the
+owner's save folders, checked like manifest paths. As everywhere in this
+document, `/peer/saves` is short for the path a ROMarr serves it at,
+`/api/v1/peer/saves`.
+
+```
+GET /peer/saves
+→ {"version": 1, "items": [{"path": "saves/Zelda (USA).srm", "size": 8192,
+   "mtime": 1765400000.0, "sha256": "…"}, …]}
+
+GET /peer/saves?download=1&path=saves/Zelda%20(USA).srm
+→ the bytes, with X-Save-Sha256
+
+PUT /peer/saves?path=saves/Zelda%20(USA).srm&mtime=1765400000.0
+X-Save-Sha256: <sha256 of the body>
+X-Save-Expected: <sha256 of the owner's copy the sender saw, or empty>
+→ {"ok": true, "path": "…", "sha256": "…"}; 409 when the owner's copy is no
+  longer the one the sender saw; 403 without share_saves
+```
+
+The owner keeps a backup of any save a `PUT` replaces, and never deletes
+one. The syncing side decides each file by comparing both hashes with the
+hash both sides last agreed on, so a save changed on both sides is a
+conflict that keeps both copies rather than a silent overwrite. Uploads are
+capped at 128 MiB, and a body shorter than its `Content-Length` is refused.
+
+These promises are checked by `tests/test_save_sync.py`: permission
+(`test_a_linked_romarr_needs_the_owners_permission`), the stale-copy `409`
+(`test_serve_put_refuses_a_stale_upload`), backups and
+conflicts (`test_saves_sync_both_ways_between_linked_romarrs`,
+`test_a_save_changed_on_both_sides_keeps_both_copies`), the cut-off
+body (`test_a_cut_off_upload_is_not_stored`) and the size limit on the
+receiving side (`test_oversized_saves_from_the_other_side_are_refused`), and the
+`413` for a declared size over 128 MiB
+(`test_a_declared_upload_over_the_limit_is_refused`).
 
 ## Netplay: agree on the bytes, not the title
 
@@ -366,3 +464,7 @@ side keeps its own), and the netplay session transport itself (EmulatorJS
 already has one). This protocol only settles **who may see what** and
 **whether two servers hold the same bytes** — the two questions nobody else
 is answering.
+
+## Leaderboard stats
+
+`GET /api/v1/peer/shelf?stats=1`, with the usual `X-Peer-Id` and `X-Peer-Token`, answers a few counts for the friend leaderboard: games, completed, playing, hours logged, platforms and imported. A server answers 403 unless its operator has turned on **Share my stats with friends** in Settings, General. No game names, platform names or file details are included, and nothing is ever served without a peer credential.

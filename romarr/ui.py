@@ -26,6 +26,8 @@ import struct
 import zlib
 from functools import lru_cache
 
+from . import ui_themes
+
 CSS = """
 *{box-sizing:border-box;margin:0;padding:0}
 
@@ -254,6 +256,43 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .pcard:hover{border-color:var(--accent-line);transform:translateY(-2px);
   box-shadow:var(--shadow-2)}
 .pcard.installed{border-left:3px solid var(--ok)}
+/* ---- themes page ---- */
+.thm-pack{display:flex;align-items:center;gap:8px;margin:-4px 2px 10px;font-size:11.5px}
+#theme-pack-name{font-weight:600;color:var(--fg);flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#theme-gallery-link{margin-left:auto;white-space:nowrap}
+.theme-card.on{border-color:var(--accent-line);box-shadow:var(--ring)}
+/* The preview paints with the theme's own colours through --tp-* properties,
+   scoped to this box, so the gallery can show every theme at once without
+   any of them touching the page around it. */
+.theme-prev{display:flex;height:92px;border-radius:var(--r-sm);overflow:hidden;
+  border:1px solid var(--tp-line);background:var(--tp-bg)}
+.tp-rail{width:28%;background:var(--tp-rail);padding:8px 6px;display:flex;
+  flex-direction:column;gap:6px;border-right:1px solid var(--tp-line)}
+.tp-rail i{display:block;height:7px;border-radius:4px;background:var(--tp-fg-2);opacity:.45}
+.tp-rail i.on{background:var(--tp-accent);opacity:1}
+.tp-main{flex:1;padding:10px}
+.tp-card{background:var(--tp-surface);border:1px solid var(--tp-line);border-radius:6px;
+  padding:8px;display:flex;flex-direction:column;gap:5px;height:100%}
+.tp-card span{display:block;height:6px;width:85%;border-radius:3px;background:var(--tp-fg-2);opacity:.7}
+.tp-card span.short{width:60%;background:var(--tp-dim)}
+.tp-row{display:flex;gap:5px;margin-top:auto;align-items:center}
+.tp-row em{display:block;width:34px;height:12px;border-radius:4px;background:var(--tp-accent)}
+.tp-row u{display:block;width:8px;height:8px;border-radius:50%;background:var(--tp-ok)}
+.tp-row u.bad{background:var(--tp-bad)}
+.theme-ed-meta{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
+  gap:10px;margin:6px 0 14px}
+.theme-ed-meta label{display:flex;flex-direction:column;gap:4px;font-size:12px;
+  font-weight:600;color:var(--fg-2)}
+.theme-ed-meta label.wide{grid-column:1/-1}
+.theme-ed-colours{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.theme-ed-col{display:flex;align-items:center;gap:9px;padding:6px 8px;
+  border:1px solid var(--line-soft);border-radius:var(--r-sm);background:var(--surface-2)}
+.theme-ed-col input[type=color]{width:34px;height:28px;padding:0;border:1px solid var(--line);
+  border-radius:6px;background:none;cursor:pointer;flex:none}
+.theme-ed-col span{display:flex;flex-direction:column;font-size:12.5px;line-height:1.3}
+.theme-ed-col small{color:var(--dim);font-size:11px;font-family:monospace}
+.theme-problems{margin:10px 0 0 18px;color:var(--bad);font-size:12.5px;line-height:1.5}
 .pcard h4{font-size:14px;font-weight:650;display:flex;align-items:center;
   gap:8px;margin:0;letter-spacing:-.01em}
 .pcard .by{color:var(--dim);font-size:11px;font-weight:400}
@@ -300,6 +339,7 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .empty-cat{text-align:center;padding:48px 20px;color:var(--dim)}
 .empty-cat b{display:block;color:var(--fg);margin-bottom:6px;font-size:15px}
 .hide{display:none !important}
+.profile-concealed{display:none !important}
 
 /* ---- shared ---- */
 .btn{padding:8px 16px;background:var(--accent);color:var(--accent-ink);
@@ -313,6 +353,7 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
   border:1px solid var(--line);box-shadow:var(--edge)}
 .btn.ghost:hover:where(:not(:disabled)){background:var(--surface-2);border-color:var(--accent-line);
   filter:none}
+.btn.ghost.accent-label{color:var(--accent-text);font-weight:700}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .card{background:var(--surface);border:1px solid var(--line);
   border-radius:var(--r-lg);padding:16px 18px;margin-bottom:14px;
@@ -576,6 +617,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 .group-title{flex:1}
 .navlinks{margin-left:36px;padding:3px 0 5px;border-left:1px solid var(--line-soft)}
 .navgroup:not([open]) .navlinks{display:none}
+.nav-subgroup-title{margin:9px 12px 3px 18px;color:var(--dim);font-size:11px;
+  font-weight:700;letter-spacing:.025em}
 .navlinks .nav{margin:1px 10px 1px 9px;padding:7px 9px;min-height:34px;
   font-size:13px;text-decoration:none}
 .navlinks .nav.on::before{left:-11px;top:4px;bottom:4px;width:4px}
@@ -660,9 +703,10 @@ html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 /* System → Update */
 .update-overview{container-type:inline-size}
-.update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
-#up-advanced-toggle{grid-area:1/3;inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
-#up-advanced-toggle[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+:is(.update-head,.status-connections-head){display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
+:is(#up-advanced-toggle,#status-advanced-toggle){grid-area:1/3}
+:is(#up-advanced-toggle,#status-advanced-toggle){inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
+:is(#up-advanced-toggle,#status-advanced-toggle)[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
 #up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
@@ -701,7 +745,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-install-dialog [data-switch-note]{margin:8px 0 0;overflow-wrap:anywhere}
 .update-install-actions{display:flex;justify-content:flex-end;gap:8px}
 .update-install-actions .btn{margin-top:12px}
-.update-head h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
+:is(.update-head,.status-connections-head) h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
 #up-update-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
@@ -735,11 +779,17 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-check-row .btn{padding-inline:12px}
 }
 @container (max-width:30rem){
-  .update-head{row-gap:8px}
-  .update-head>.update-heading-group{grid-column:1/-1}
+  :is(.update-head,.status-connections-head){row-gap:8px}
+  .update-head>.update-heading-group,.status-connections-head>h2{grid-column:1/-1}
   .update-head>.update-check-row,
   .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/2}
-  #up-advanced-toggle{grid-area:2/3}
+  :is(#up-advanced-toggle,#status-advanced-toggle){grid-area:2/3}
+}
+@container (max-width:18rem){
+  .update-head{grid-template-columns:minmax(0,1fr)}
+  .update-head>.update-check-row,
+  .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/1;justify-content:flex-end}
+  #up-advanced-toggle{grid-area:3/1;justify-self:end}
 }
 #up-update-actions:empty{display:none}
 #up-plugin-msg{position:relative}
@@ -762,11 +812,80 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 @media(prefers-reduced-motion:reduce){.update-check-icon[data-state="checking"]{animation:none}}
 #up-msg:empty:empty,#up-plugin-msg:empty,#up-advanced-message:empty{display:none}
 .update-action-error{color:var(--warn)}
-.update-comparison{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
-.update-comparison>div{display:grid;align-content:start;gap:3px;padding:8px 12px;overflow-wrap:anywhere}
-.update-comparison>div+div{border-left:1px solid var(--line)}
-.update-comparison>div>span{font-size:11px;line-height:1.25;color:var(--fg-2)}
-.update-comparison strong{min-width:0;font-size:14px;line-height:1.25}
+:is(.update-comparison,.status-metrics,.status-playback-metrics){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div{display:grid;align-content:start;gap:3px;padding:8px 12px;overflow-wrap:anywhere}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div+div{border-left:1px solid var(--line)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div>span{font-size:11px;line-height:1.25;color:var(--fg-2)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics) :is(strong,b){min-width:0;font-size:14px;line-height:1.25}
+
+/* System → Status */
+.status-overview h3,.status-connections h3{margin-bottom:8px}
+.status-overview .status-metrics{margin:8px 0}
+@media(min-width:621px){
+  .status-overview .status-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .status-metrics>div:nth-child(3n+1){border-left:0}
+  .status-metrics>div:nth-child(n+4){border-top:1px solid var(--line)}
+}
+.status-overview p.help{margin:0 0 8px}
+.status-overview p.help:last-child{margin-bottom:0}
+.status-connections{container-type:inline-size}
+.status-connections table{display:table;width:100%;table-layout:fixed}
+.status-connections td{padding:7px 8px;vertical-align:top;overflow-wrap:anywhere}
+.status-connections td:nth-child(1){width:32%}
+.status-connections td:nth-child(2){width:21%;white-space:nowrap;overflow-wrap:normal}
+@container(max-width:36rem){
+  .status-connections table,.status-connections tbody{display:block;width:100%}
+  .status-connections tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:6px 0}
+  .status-connections tr+tr{border-top:1px solid var(--line)}
+  .status-connections td:nth-child(n){width:auto;min-width:0;padding:0;border:0}
+  .status-connections td:nth-child(2){text-align:end}
+  .status-connections td:nth-child(3){grid-column:1/-1}
+}
+.status-connections-head{margin-bottom:8px}
+.status-advanced>.status-section{margin:0;border:0;
+  border-radius:0;background:transparent;box-shadow:none;overflow-wrap:anywhere}
+.status-section h4{margin:12px 0 6px}
+.status-platform-list{display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.status-platform-list li{overflow-wrap:anywhere}
+.status-platform-list li span{color:var(--fg-2)}
+.status-section .status-pairing-heading{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+@media(max-width:480px) and (orientation:portrait){
+  .status-section .status-pairing-heading{margin-top:8px;padding-top:8px}
+}
+
+.status-section .status-playback-metrics{margin:0 0 8px}
+.status-section label+input{margin-bottom:8px}
+.status-section .testline:not(:empty){margin-top:8px}
+.status-section .row{flex-wrap:wrap;gap:8px}
+.status-section .testline:empty{display:none}
+.status-section .row :is(button,select,input){min-width:0;max-width:100%}
+.status-section .row button{white-space:normal}
+.status-action-group{display:grid}
+.status-action-group+.status-action-group{margin-top:12px}
+.status-action-group h4{margin:0 0 4px}
+.status-action-group>.row select{width:auto}
+.status-export-select:focus{border-color:var(--line);box-shadow:var(--edge)}
+.status-export-select:focus-visible{outline:1px solid var(--accent-line);outline-offset:2px}
+.btn.ghost.status-export-select[data-selection-complete]{background:var(--surface);border-color:var(--line);box-shadow:var(--edge);outline-color:var(--line)}
+.status-webhook-form{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;margin:0 0 10px}
+.status-webhook-form>div:first-child{flex:0 1 27rem;min-width:0;width:100%}
+.status-webhook-form label{display:block;margin:0 0 4px}
+.status-webhook-form #ggr-base{margin:0}
+
+
+@media(max-width:480px) and (orientation:portrait){
+  #page .status-connections,#page .status-overview{padding-block:10px;margin-bottom:8px}
+  .status-connections-head{margin-bottom:4px}
+  .status-connections p.help{margin-bottom:6px}
+  .status-connections td{padding-block:5px}
+  .status-overview .status-metrics{margin-block:6px}
+  .status-metrics>div{padding-block:5px}
+  .status-section h4{margin-block:8px 4px}
+  .status-section .row{row-gap:5px}
+  .status-section #ggr-base{margin:0 0 5px}
+  .status-section .row:has(#ggr-build){margin-bottom:6px}
+
+}
 .update-comparison.has-build-dates{grid-template-columns:repeat(4,minmax(0,1fr))}
 .update-comparison .update-build-revision{white-space:nowrap;font-size:.85em}
 .update-comparison .update-build-clock{white-space:nowrap}
@@ -776,7 +895,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .card p.update-install{margin:8px 0 0;padding-inline-start:13px;line-height:1.4;overflow-wrap:anywhere}
 #page p.help.update-install{font-size:12px}
 @media(max-width:370px){#page p.help.update-install{font-size:11px}}
-#page:has(>.update-overview){max-width:1200px}
+#page:has(>:is(.update-overview,.status-connections)){max-width:1200px}
 .update-installation-card{container-type:inline-size}
 @media(min-width:821px){.update-installation-card{padding-bottom:10px}}
 .update-settings{display:table;width:100%;table-layout:fixed}
@@ -797,12 +916,13 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-settings th,.update-settings td{padding-inline:.5rem}
   .update-settings tbody td:nth-child(2){color:var(--fg)}
 }
-#page .update-advanced{margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
-#page .update-advanced[hidden]{display:none}
-#page .update-advanced>h3{margin:0;padding:13px 20px}
-.update-advanced-section{border-top:1px solid var(--line);padding:14px 20px}
-.update-advanced-section h3{margin-bottom:6px}
-.card .update-advanced-section p.help,.update-plugins>p.help{margin:0 0 10px}
+#page :is(.update-advanced,.status-advanced){margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
+#page :is(.update-advanced,.status-advanced)[hidden]{display:none}
+#page :is(.update-advanced,.status-advanced)>h3{margin:0;padding:13px 20px}
+:is(.update-advanced-section,.status-advanced>.status-section){border-top:1px solid var(--line);padding:14px 20px}
+:is(.update-advanced-section,.status-section) h3{margin-bottom:6px}
+.card :is(.update-advanced-section,.status-section) p.help,.update-plugins>p.help{margin:0 0 10px}
+.card .status-section p.help{max-width:none;text-wrap:pretty}
 #up-advanced-message:not(:empty){margin:0 0 8px}
 #up-advanced-message p{margin:0}
 .update-release-pages{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px}
@@ -941,10 +1061,10 @@ body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
   .update-plugin-table td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
 }
 @media(max-width:620px){
-  .update-comparison,.update-comparison.has-build-dates{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .update-comparison>div:nth-child(odd){border-left:0}
-  .update-comparison>div:nth-child(n+3){border-top:1px solid var(--line)}
-  #page .update-advanced>h3,.update-advanced-section{padding:12px 14px}
+  .update-comparison,.update-comparison.has-build-dates,.status-metrics,.status-playback-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(odd){border-left:0}
+  :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(n+3){border-top:1px solid var(--line)}
+  #page :is(.update-advanced,.status-advanced)>h3,.update-advanced-section{padding:12px 14px}
   .update-pr-table .update-plugin-details-cell{text-align:center}
 }
 """
@@ -1043,10 +1163,63 @@ ACCENTS = [
 THEME_BOOT = r"""
 (function(){
   var MODES=['dark','light','sepia'], KEY='romarr.theme', AKEY='romarr.accent',
-      FALLBACK='ACCENT_FALLBACK', root=document.documentElement;
+      FALLBACK='ACCENT_FALLBACK', root=document.documentElement,
+      PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII,
+      CHOICES=THEME_CHOICES, shippedDefault=THEME_FRESH_DEFAULT;
 
   function store(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
   function recall(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
+  function forget(k){ try{ localStorage.removeItem(k); }catch(e){} }
+
+  /* A theme pack is data from a stranger even after the server checked it:
+     localStorage is writable by anything on this origin, so every value is
+     checked again here, before it reaches a style property. Only #rrggbb
+     colours for known tokens and a radius name from the fixed list survive;
+     anything else and the whole pack is refused, never half applied. */
+  function cleanPack(p){
+    if(!p||typeof p!=='object'||MODES.indexOf(p.base)<0) return null;
+    var id=String(p.id||'');
+    if(!/^[a-z0-9][a-z0-9-]{1,39}$/.test(id)) return null;
+    var given=p.colors||{}, colours={};
+    for(var i=0;i<TOKENS.length;i++){
+      var v=String(given[TOKENS[i]]||'');
+      if(!/^#[0-9a-fA-F]{6}$/.test(v)) return null;
+      colours[TOKENS[i]]=v.toLowerCase();
+    }
+    var radius=Object.prototype.hasOwnProperty.call(RADII,p.radius)?p.radius:'default';
+    var out={id:id,name:String(p.name||id).slice(0,40),base:p.base,
+             radius:radius,colors:colours};
+    // Font, look and texture are words from fixed lists: left out means the
+    // first word, anything not on the list refuses the pack like a bad colour.
+    for(var f in CHOICES){
+      if(!Object.prototype.hasOwnProperty.call(CHOICES,f)) continue;
+      var v=p[f]===undefined?CHOICES[f][0]:p[f];
+      if(CHOICES[f].indexOf(v)<0) return null;
+      out[f]=v;
+    }
+    return out;
+  }
+  function paintPack(p){
+    for(var i=0;i<TOKENS.length;i++)
+      if(TOKENS[i]!=='accent') root.style.removeProperty('--'+TOKENS[i]);
+    ['--r-sm','--r-md','--r-lg'].forEach(function(k){ root.style.removeProperty(k); });
+    for(var f in CHOICES)
+      if(Object.prototype.hasOwnProperty.call(CHOICES,f))
+        root.setAttribute('data-theme-'+f,p?p[f]:CHOICES[f][0]);
+    if(!p){ root.removeAttribute('data-theme-pack'); return; }
+    for(var j=0;j<TOKENS.length;j++)
+      if(TOKENS[j]!=='accent') root.style.setProperty('--'+TOKENS[j],p.colors[TOKENS[j]]);
+    if(p.radius!=='default'){
+      var r=RADII[p.radius];
+      root.style.setProperty('--r-sm',r[0]);
+      root.style.setProperty('--r-md',r[1]);
+      root.style.setProperty('--r-lg',r[2]);
+    }
+    root.setAttribute('data-theme-pack',p.id);
+  }
+  function readPack(){
+    try{ return cleanPack(JSON.parse(recall(PKEY)||'null')); }catch(e){ return null; }
+  }
 
   function rgb(h){
     h=String(h||'').trim().replace('#','');
@@ -1119,6 +1292,11 @@ THEME_BOOT = r"""
     try{ root.dispatchEvent(new CustomEvent('themechange')); }catch(e){}
   }
 
+  // Only browsers without any prior appearance choice get the new default.
+  // The implicit choice never writes storage just by rendering.
+  var defaultPack=cleanPack(shippedDefault);
+  var useDefault=!!defaultPack && recall(KEY)===null && recall(AKEY)===null && recall(PKEY)===null;
+  function selectedPack(){ return readPack() || (useDefault?defaultPack:null); }
   var mode=recall(KEY);
   if(MODES.indexOf(mode)<0){
     // Nothing stored, so the operating system's answer is the best guess
@@ -1128,7 +1306,12 @@ THEME_BOOT = r"""
       && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
   }
   var accent=recall(AKEY);
-  if(!rgb(accent)) accent=FALLBACK;
+  if(!rgb(accent)) accent=useDefault?defaultPack.colors.accent:FALLBACK;
+  // A chosen theme supplies the mode its colours were made for; the accent
+  // stays whatever was stored, so a swatch picked on top of a theme sticks.
+  var pack=selectedPack();
+  if(pack) mode=pack.base;
+  paintPack(pack);
   apply(mode,accent);
 
   var UKEY='romarr.uiMode';
@@ -1184,13 +1367,50 @@ THEME_BOOT = r"""
       try{ store(BKEY,JSON.stringify(next)); }catch(e){}
     },
     set:function(mode,accent){
+      // Picking a plain mode is leaving any theme: its colours would
+      // otherwise sit inline on top of the mode that was asked for.
+      if(MODES.indexOf(mode)>=0){ useDefault=false; forget(PKEY); paintPack(null); }
+      else if(useDefault && rgb(accent)){ store(PKEY,JSON.stringify(defaultPack)); useDefault=false; }
       var m=MODES.indexOf(mode)>=0?mode:this.mode(),
           a=rgb(accent)?accent:this.accent();
       apply(m,a); store(KEY,m); store(AKEY,a);
+    },
+    pack:function(){ return selectedPack(); },
+    // Applies a theme and remembers it in this browser; null goes back to
+    // the plain mode underneath. False when the pack does not validate.
+    setPack:function(p){
+      if(p===null){
+        if(useDefault){ store(KEY,this.mode()); store(AKEY,this.accent()); useDefault=false; }
+        forget(PKEY); paintPack(null); apply(this.mode(),this.accent());
+        return true;
+      }
+      var c=cleanPack(p);
+      if(!c) return false;
+      useDefault=false; store(PKEY,JSON.stringify(c)); store(KEY,c.base); store(AKEY,c.colors.accent);
+      paintPack(c); apply(c.base,c.colors.accent);
+      return true;
+    },
+    // The editor's live preview: painted, never stored, undone by
+    // endPreview() or by leaving the page.
+    preview:function(p){
+      var c=cleanPack(p);
+      if(!c) return false;
+      paintPack(c); apply(c.base,c.colors.accent);
+      return true;
+    },
+    endPreview:function(){
+      var c=selectedPack(), a=recall(AKEY);
+      paintPack(c);
+      apply(c?c.base:(MODES.indexOf(recall(KEY))>=0?recall(KEY):this.mode()),
+            rgb(a)?a:(useDefault?defaultPack.colors.accent:FALLBACK));
     }
   };
 })();
-""".replace("ACCENT_FALLBACK", ACCENTS[0][0])
+""".replace("ACCENT_FALLBACK", ACCENTS[0][0]).replace(
+    "THEME_TOKENS", json.dumps(list(ui_themes.TOKENS))).replace(
+    "THEME_RADII", json.dumps(ui_themes.RADII)).replace(
+    "THEME_CHOICES", json.dumps(ui_themes.CHOICES)).replace(
+    "THEME_FRESH_DEFAULT", json.dumps(ui_themes.fresh_default()))
 
 
 def _theme_control_html() -> str:
@@ -1234,6 +1454,8 @@ def _theme_control_html() -> str:
         '<label class="thm thm-fallback"><input type="radio" id="fallback-mode-sepia" '
         'name="fallback-theme">Warm</label>'
         '</div>'
+        '<div class="thm-pack"><span id="theme-pack-name" hidden></span>'
+        '<a id="theme-gallery-link" href="#themes" data-page="themes">More themes…</a></div>'
         '<div class="thm-accents" role="group" aria-label="Accent colour">'
         + swatches + fallback_swatches +
         '<label class="sw pick" title="Any colour you like">'
@@ -1310,6 +1532,7 @@ NAV = [
         ('missing', 'Missing', 'missing'),
         ('lists', 'Lists', None),
         ('calendar', 'Calendar', None),
+        ('collections', 'Collections', None),
     ]),
     ('Activity', [
         ('queue', 'Queue', 'queued'),
@@ -1317,18 +1540,23 @@ NAV = [
         ('blocklist', 'Blocklist', None),
         ('reports', 'Reports & Help', None),
         ('switch', 'Switch Updates & DLC', 'switch_gaps'),
+        ('manualimport', 'Manual Import', None),
     ]),
     ('Hub', [
+        ('capabilities', 'All Capabilities', None),
         ('hub', 'Plugins', None),
         ('emulators', 'Emulators', None),
         ('portal', 'Library & Devices', None),
+        ('handheld', 'Handheld Sync', None),
+        ('targets', 'Send to devices', None),
         ('peers', 'Friends', None),
-        ('ecosystem', 'Ecosystem', None),
         ('agents', 'AI Agents', None),
         ('assistant', 'Chat Agent', None),
+        ('ecosystem', 'Ecosystem', None),
     ]),
     ('Settings', [
         ('general', 'General', None),
+        ('themes', 'Themes', None),
         ('media', 'Media Management', None),
         ('profiles', 'Profiles', None),
         ('indexers', 'Indexers', None),
@@ -1338,7 +1566,6 @@ NAV = [
         ('connections', 'Connections', None),
         ('metadata', 'Metadata', None),
         ('setup', 'Setup Guide', None),
-        ('getstarted', 'Get Started', None),
     ]),
     ('System', [
         ('status', 'Status', None),
@@ -1346,12 +1573,18 @@ NAV = [
         ('stats', 'Stats', None),
         ('update', 'Update', None),
         ('platforms', 'Platforms', None),
-        ('collections', 'Collections', None),
-        ('manualimport', 'Manual Import', None),
         ('tasks', 'Tasks', None),
         ('logs', 'Logs', None),
+        ('conversion', 'Conversion', None),
     ]),
 ]
+
+HUB_SUBGROUPS = {
+    "hub": ("plugins", "Plugins & Emulators"),
+    "portal": ("devices", "Devices"),
+    "agents": ("ai", "AI"),
+    "ecosystem": None,
+}
 
 GROUP_ICONS = {
     "Library": "▦", "Wanted": "⌕", "Activity": "◷",
@@ -1373,11 +1606,7 @@ SETTINGS_ICON = (
 )
 
 def _nav_html() -> str:
-    """Render native category disclosures and canonical route links."""
-    """Native details keep sidebar categories expandable without JavaScript.
-
-    ROMarr's go(page) and RENDER registry still require JavaScript to render pages.
-    """
+    """Render native category disclosures, subgroups, and canonical route links."""
     out = []
     for group, items in NAV:
         ident = group.lower()
@@ -1399,19 +1628,38 @@ def _nav_html() -> str:
                 'aria-label="Queued downloads"></b>'
             )
         out.append(f'</summary><div class="navlinks" id="navlinks-{ident}">')
+        subgroup_open = False
         for page, label, count in items:
+            if group == "Hub" and page in HUB_SUBGROUPS:
+                if subgroup_open:
+                    out.append('</div>')
+                subgroup = HUB_SUBGROUPS[page]
+                subgroup_open = subgroup is not None
+                if subgroup:
+                    slug, title = subgroup
+                    label_id = f'nav-subgroup-{slug}'
+                    out.append(
+                        f'<div role="group" aria-labelledby="{label_id}">'
+                        f'<div id="{label_id}" class="nav-subgroup-title" data-i18n>'
+                        f'{escape(title)}</div>'
+                    )
             badge = f'<b class="ct" data-ct="{count}"></b>' if count else ""
             out.append(
                 f'<a id="nav-{page}" class="nav" href="#{page}" data-page="{page}">'
                 f'<span class="lbl">{escape(label)}</span>{badge}</a>'
             )
+        if subgroup_open:
+            out.append('</div>')
         out.append('</div></details>')
     return ''.join(out)
 
 
 JS = r"""
 const $=s=>document.querySelector(s);
-const j=(u,o)=>fetch(u,o).then(r=>r.json());
+const j=(url,options,requireSuccess=false)=>fetch(url,options).then(response=>{
+  if(requireSuccess&&!response.ok)throw new Error('Request failed: HTTP '+response.status);
+  return response.json();
+});
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 // Library counts here run to six figures; grouped, they are readable at a
@@ -1598,23 +1846,112 @@ function toast(msg){
 // back the English text when no translation exists.
 let I18N={language:'en',languages:{en:'English'},strings:{}};
 const t=s=>(I18N.strings&&I18N.strings[s])||s;
-function applyI18n(root=document){
-  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
-    const key=el.dataset.i18nKey||el.textContent;
-    el.dataset.i18nKey=key;
-    el.textContent=t(key);
+// Pages render English. Rather than wrap every template string, the
+// translator swaps UI text whose whole value is a catalog key: the direct
+// text of buttons, labels, headings, table headers, options, help lines,
+// empty states and toasts, plus placeholder, title and aria-label. Data
+// (table cells, tiles, game names) is never matched, and anything inside
+// [data-no-i18n] is left alone. The English is remembered, so switching
+// language, or back to English, re-translates in place.
+const I18N_TEXT='button,label,th,h1,h2,h3,h4,h5,summary,option,optgroup,legend,.help,.hint,.empty,.toast,.pill,.btn,.tab,.navgroup .group-title,.navlinks .nav .lbl,[data-i18n]';
+const I18N_ATTRS=['placeholder','title','aria-label'];
+let I18N_SEEN=false;
+function i18nNode(n){
+  const raw=n.nodeValue;
+  if(n.__i18nOut!==raw){n.__i18nEn=raw.trim(); if(!n.__i18nEn) return;}
+  const en=n.__i18nEn, out=t(en);
+  if(out===en&&n.__i18nOut===undefined) return;
+  const next=raw.replace(raw.trim(),out);
+  n.__i18nOut=next;
+  if(next!==raw) n.nodeValue=next;
+}
+function i18nEl(el){
+  if(el.closest('[data-no-i18n]')) return;
+  if(el.matches(I18N_TEXT))
+    for(const n of el.childNodes) if(n.nodeType===3) i18nNode(n);
+  for(const a of I18N_ATTRS){
+    if(!el.hasAttribute(a)) continue;
+    const memo=el.__i18nAttr||(el.__i18nAttr={}), cur=el.getAttribute(a);
+    if(!memo[a]||memo[a].out!==cur) memo[a]={en:cur.trim()};
+    const next=t(memo[a].en);
+    memo[a].out=next;
+    if(next!==cur) el.setAttribute(a,next);
   }
-  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
-    el.placeholder=t(el.dataset.i18nPlaceholder);
+  if(el.dataset.i18nPlaceholder) el.placeholder=t(el.dataset.i18nPlaceholder);
+}
+const I18N_QUERY=I18N_TEXT+','+I18N_ATTRS.map(a=>'['+a+']').join(',')+',[data-i18n-placeholder]';
+function applyI18n(root=document){
+  if(!I18N_SEEN&&!Object.keys(I18N.strings||{}).length) return;
+  I18N_SEEN=true;
+  const top=root.nodeType===1?root:document.body;
+  if(!top) return;
+  if(top.matches&&top.matches(I18N_QUERY)) i18nEl(top);
+  for(const el of top.querySelectorAll(I18N_QUERY)) i18nEl(el);
   document.documentElement.lang=I18N.language||'en';
+}
+let I18N_OBSERVER;
+function watchI18n(){
+  if(I18N_OBSERVER||typeof MutationObserver==='undefined'||!document.body) return;
+  I18N_OBSERVER=new MutationObserver(list=>{
+    if(!I18N_SEEN) return;
+    for(const m of list){
+      if(m.type==='characterData'){
+        const p=m.target.parentElement;
+        if(p&&p.matches(I18N_TEXT)&&!p.closest('[data-no-i18n]')) i18nNode(m.target);
+        continue;
+      }
+      for(const n of m.addedNodes){
+        if(n.nodeType===1) applyI18n(n);
+        else if(n.nodeType===3&&n.parentElement) i18nEl(n.parentElement);
+      }
+    }
+  });
+  I18N_OBSERVER.observe(document.body,{childList:true,subtree:true,characterData:true});
 }
 async function loadI18n(lang=''){
   try{
     I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
   }catch(_){return;}
+  document.documentElement.lang=I18N.language||'en';
   applyI18n();
+  watchI18n();
+}
+let appProfile='legacy', integrationNav=false;
+const integrationPages=new Set(['search','missing','lists','discover','indexers','clients','hub','connections','cloud','agents']);
+const profileName=p=>p==='lite'?'ROMarr Lite':p==='full'?'ROMarr Full':'Classic setup';
+function presentSetupProfile(state){
+  const next=state&&state.profile;
+  if(next!=='lite'&&next!=='full'&&next!=='legacy')return;
+  if(next!==appProfile)integrationNav=false;
+  appProfile=next;
+  syncProfileNav();
+}
+function syncProfileNav(page=activePage){
+  const focus=appProfile==='lite'&&!integrationNav;
+  for(const link of document.querySelectorAll('.nav[data-page]'))
+    link.classList.toggle('profile-concealed',focus&&integrationPages.has(link.dataset.page)&&page!==link.dataset.page);
+  for(const group of document.querySelectorAll('.navgroup[data-group="wanted"]'))
+    group.classList.toggle('profile-concealed',focus&&!group.querySelector('.nav[data-page="'+(integrationPages.has(page)?page:'library')+'"]'));
+  const first=document.querySelector('.navgroup');
+  if(!first)return;
+  let row=$('#profile-nav');
+  if(!row&&appProfile!=='legacy'){
+    row=document.createElement('div');row.id='profile-nav';row.className='row';
+    row.innerHTML='<a class="btn ghost" href="#setup" id="profile-setup-name"></a><button type="button" class="btn ghost" id="profile-integration-nav"></button>';
+    first.before(row);
+    $('#profile-integration-nav').onclick=()=>{integrationNav=!integrationNav;syncProfileNav();};
+  }
+  if(row){
+    row.classList.toggle('hide',appProfile==='legacy');
+    $('#profile-setup-name').textContent=profileName(appProfile);
+    const toggle=$('#profile-integration-nav');
+    toggle.classList.toggle('hide',appProfile!=='lite');
+    toggle.textContent=integrationNav?'Focus on library':'Show integration tools';
+    toggle.setAttribute('aria-pressed',String(integrationNav));
+  }
 }
 function sidebarSyncNav(page){
+  syncProfileNav(page);
   const current = [...document.querySelectorAll('.nav[data-page]')]
     .find(link=>link.dataset.page===page);
   const parent = current ? current.closest('.navgroup') : null;
@@ -1748,10 +2085,14 @@ function go(pageSpec){
   let page=parts[0];
   ROUTE_ARGS=parts.slice(1).map(x=>{try{return decodeURIComponent(x);}catch{return x;}});
   ROUTE_SPEC=String(pageSpec);
+  // Old Quick Start bookmarks open the corresponding section of Setup Guide.
+  // Keep the original hash so Back does not get stuck on a redirect.
+  if(page==='getstarted'){page='setup';ROUTE_ARGS=['quick-start'];}
   // Hashes are untrusted input; inherited Object properties are not renderers.
   if(!Object.prototype.hasOwnProperty.call(RENDER,page)){page='library';pageSpec='library';ROUTE_ARGS=[];ROUTE_SPEC='library';}
   if(typeof RENDER!=='undefined'&&RENDER._queueTimer){clearInterval(RENDER._queueTimer);RENDER._queueTimer=null;}
   if(RENDER._libraryTimer){clearTimeout(RENDER._libraryTimer);RENDER._libraryTimer=null;}
+  if(activePage==='themes'&&page!=='themes'&&typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
   activePage=page;
   ++pageVersion;
   metadataLookup?.abort();
@@ -1760,16 +2101,16 @@ function go(pageSpec){
   sidebarSyncNav(page==='game'?'library':page);
   const titles={soundtracks:'Soundtracks',switch:'Switch Updates & DLC',library:'Games',game:'Game',add:'Add New Game',search:'Interactive Search',
     missing:'Wanted — Missing',lists:'Import Lists',stats:'Statistics',
-    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',
+    discover:'Discover',capabilities:'Everything ROMarr Can Do',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',targets:'Send to devices',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
-    general:'General',
+    general:'General',themes:'Themes',
     status:'System Status',health:'Health',platforms:'Platforms',tasks:'Tasks',logs:'Logs',
     update:'Update',
     blocklist:'Blocklist',connections:'Connections',metadata:'Metadata',
-    calendar:'Release Calendar',manualimport:'Manual Import',
+    calendar:'Release Calendar',manualimport:'Manual Import',conversion:'Conversion',
     collections:'Collections \u2014 full sets and 1G1R',
-    getstarted:'Get Started',setup:'Setup Guide',reports:'Reports & Help',
+    setup:'Setup Guide',reports:'Reports & Help',
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
@@ -1907,6 +2248,7 @@ const pluginDashboard=async(slug,onBack)=>{
     '<button class="mini" data-run="'+c+'">List '+c+'</button> '));
   p.innerHTML=back
     +'<div class="pd-head"><h2>'+esc(d.name)+'</h2><span class="pill">v'+esc(d.version)+'</span>'
+    +(d.update_available?'<span class="pill" title="Update it from the plugins page">Update available: v'+esc(d.catalogue_version)+'</span>':'')
     +'<span class="'+(d.enabled?'dot-ok':'dot-off')+'"></span><span>'+(d.enabled?'Enabled':'Disabled')+'</span>'
     +'<button class="mini" id="pd-toggle">'+(d.enabled?'Disable':'Enable')+'</button>'
     +(String(d.repository||'').startsWith('https://')?'<a href="'+esc(d.repository)+'" target="_blank" rel="noopener">Source and instructions</a>':'')
@@ -1914,6 +2256,8 @@ const pluginDashboard=async(slug,onBack)=>{
     +(d.description?'<p>'+esc(d.description)+'</p>':'')
     +(d.needs||[]).map(n=>'<div class="panel-note panel-warn">'+esc(n)+'</div>').join('')
     +'<div class="pd-grid">'
+    +((d.whats_new&&(d.whats_new.items||[]).length)?'<div class="pd-box"><h3>What\'s new in '+esc(d.whats_new.version)+'</h3><ul>'
+      +d.whats_new.items.map(i=>'<li>'+esc(i.replace(/\*\*|`/g,''))+'</li>').join('')+'</ul></div>':'')
     +'<div class="pd-box"><h3>What it does and how to use it</h3>'
     +((d.guide||[]).map(g=>'<b>'+esc(g.title)+'</b><ul>'+g.steps.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>').join('')
       ||'<p class="help">This plugin declares no capabilities ROMarr knows how to use.</p>')
@@ -2068,7 +2412,7 @@ RENDER.hub=async()=>{
 
   // State lives here rather than in the DOM: a filter that has to be read
   // back out of the markup drifts from what is actually displayed.
-  let q='', cap='', inst='', actionError='';
+  let q='', cap='', inst='', actionError='', communityStatus='', unofficialOnly=false;
 
   const load=async()=>{
     const qs=new URLSearchParams();
@@ -2136,8 +2480,8 @@ RENDER.hub=async()=>{
         +'<div style="margin-top:12px"><b>Format preview</b>'
         +'<p class="help">See which format each file would become for a platform and player, '
         +'what cannot be done and why, and the estimated saving. Read-only: nothing is converted, '
-        +'written or removed. Running a conversion and cleaning up originals are separate API '
-        +'requests (see docs/CONVERSION.md).</p>'
+        +'written or removed. Open <a href="#conversion">Conversion</a> to run a previewed conversion '
+        +'or review a recorded run before choosing whether to clean up originals.</p>'
         +'<form id="fp-form" autocomplete="off"><div class="row">'
         +'<input id="fp-dir" placeholder="/library/psx" maxlength="1024" required>'
         +'<input id="fp-platform" placeholder="platform, e.g. psx" maxlength="64">'
@@ -2255,7 +2599,8 @@ RENDER.hub=async()=>{
         ? '<div class="panel-note" style="border-left:3px solid var(--ok)"><b>FlareSolverr configured.</b> Cloudflare-challenged sources (GameFAQs, ModDB, CurseForge web) can fall back automatically through your host solver. Configure in <a href="#general">Settings &rarr; General</a>.</div>'
         : '<div class="panel-note"><b>Optional FlareSolverr support:</b> Set a FlareSolverr URL in <a href="#general">Settings &rarr; General</a> to unlock Cloudflare-protected sources like GameFAQs and ModDB alongside open APIs (StrategyWiki, Modrinth, Thunderstore, GameBanana, Nexus Mods, GitHub, YouTube).</div>');
 
-    const items=d.items||[];
+    const items=(d.items||[]).filter(item=>!unofficialOnly
+      ||(item.origin==='catalogue'&&item.catalogue==='unofficial'));
     const facets=(d.facets&&d.facets.capabilities)||[];
     const chips=facets.map(([name,n])=>
       '<span class="chip'+(cap===name?' on':'')+'" data-cap="'+esc(name)+'">'
@@ -2314,6 +2659,11 @@ RENDER.hub=async()=>{
       +'<h3 style="margin:0">Plugin Catalog <span class="pill" style="margin-left:6px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +'</div>'
       +pluginSources(d)
+      +(d.runtime===false?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
+        +'<p class="help">Add the maintained unofficial catalog to browse more plugins. Adding the catalog does not install or run plugins. Review each plugin before installing it.</p>'
+        +'<button class="mini" type="button" id="hub-add-unofficial">Add unofficial catalog</button>'
+        +(unofficialOnly?'<button class="mini" type="button" id="hub-all-catalogues">Show all catalogs</button>':'')
+        +'<p class="help" id="hub-unofficial-status" role="status">'+esc(communityStatus)+'</p></div>')
       +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
       +'<div class="cat-bar">'
       +'<input id="pq" placeholder="Search plugins by name, author or description…" value="'+esc(q)+'">'
@@ -2432,6 +2782,32 @@ RENDER.hub=async()=>{
 
     $('#hub-connect').onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());
     $('#hub-search').onclick=()=>go('search');
+    const unofficial=$('#hub-add-unofficial');
+    if(unofficial)unofficial.onclick=async()=>{
+      unofficial.disabled=true;
+      const status=$('#hub-unofficial-status');
+      status.textContent='Adding the unofficial catalog.';
+      const result=await j('/api/v1/hub/catalog/preset',{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({presets:['unofficial']})}).catch(()=>({ok:false,error:'ROMarr could not add the catalog.'}));
+      if(!current()||!unofficial.isConnected)return;
+      if(!result||result.ok!==true){
+        communityStatus=result?.error||'ROMarr could not add the catalog.';
+        status.textContent=communityStatus;
+        unofficial.disabled=false;
+        return;
+      }
+      communityStatus='Unofficial catalog registered. No plugins were installed.';
+      q='';cap='';inst='';unofficialOnly=true;
+      render(await load());
+      if(current())$('#hub-all-catalogues')?.focus();
+    };
+    const allCatalogues=$('#hub-all-catalogues');
+    if(allCatalogues)allCatalogues.onclick=()=>{
+      unofficialOnly=false;
+      render(d);
+      if(current())$('#hub-add-unofficial')?.focus();
+    };
     const copyQbit=$('#hub-copy-qbit-plugin');
     if(copyQbit)copyQbit.onclick=async()=>{
       const url='https://raw.githubusercontent.com/BlizzHacker/romarr-qbittorrent-plugin/main/romarr_games.py';
@@ -2875,7 +3251,7 @@ RENDER.hub=async()=>{
   render(await load());
 };
 
-let LIB={platform:'',genre:'',region:'',decade:'',origin:'',source:'',sort:'',
+let LIB={platform:'',genre:'',region:'',decade:'',origin:'',source:'',sort:'',tag:'',
          offset:0,limit:120,filtersOpen:null};
 // What each catalogue is called on screen. Spelled out rather than shown as
 // the raw key, because "archive" and "flashpoint" mean nothing to somebody
@@ -2928,7 +3304,7 @@ RENDER.library=async()=>{
     +`&decade=${encodeURIComponent(LIB.decade)}`
     +`&origin=${encodeURIComponent(LIB.origin)}`
     +`&source=${encodeURIComponent(LIB.source)}`
-    +`&sort=${encodeURIComponent(LIB.sort)}`)
+    +`&sort=${encodeURIComponent(LIB.sort)}&tag=${encodeURIComponent(LIB.tag)}`)
     .catch(()=>({items:[],error:'unreachable'}));
   if(!current())return;
   if((d.scan&&d.scan.running)||(d.loading&&!d.error&&!(d.scan&&d.scan.stage==='error'))){
@@ -3007,7 +3383,7 @@ RENDER.library=async()=>{
         ?`<p class="help" style="margin:6px 0 0">${num(d.cached_total)} of those
           are loaded and browsable here${scanRunning?' — still reading':d.partial?' — scan incomplete':''}.</p>`:'')}
   </div>`;
-  const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort].filter(Boolean).length;
+  const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort,LIB.tag].filter(Boolean).length;
   const head=()=>{
     const filtersOpen=LIB.filtersOpen===null?(typeof matchMedia!=='function'||!matchMedia('(max-width:700px)').matches):LIB.filtersOpen;
     return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',(d.platforms||[]).map(x=>({value:x.platform,count:x.count})))}</div>
@@ -3024,13 +3400,18 @@ RENDER.library=async()=>{
         v=>v==='local'?'On disk (plays now)':'Catalogued (needs fetching)'):''}
       ${(f.sources||[]).length>1?sel('source','Any source',f.sources,
         v=>SOURCE_LABEL[v]||v):''}
+      <select data-lf="tag" aria-label="Filter by tag" style="padding:4px 8px;font-size:12px">
+        <option value="">Any tag</option>
+        ${[...new Set([...(d.tag_options||[]),...(LIB.tag?[LIB.tag]:[])])].map(t=>
+          `<option value="${esc(t)}"${t===LIB.tag?' selected':''}>${esc(t)}</option>`).join('')}
+      </select>
       <select data-lf="sort" style="padding:4px 8px;font-size:12px">
         <option value=""${LIB.sort?'':' selected'}>Platform, then name</option>
         <option value="name"${LIB.sort==='name'?' selected':''}>Name A–Z</option>
         <option value="rating"${LIB.sort==='rating'?' selected':''}>Top rated</option>
         <option value="year"${LIB.sort==='year'?' selected':''}>Newest first</option>
       </select>
-      ${(LIB.genre||LIB.region||LIB.decade||LIB.origin||LIB.source||LIB.sort)
+      ${filterCount
         ?'<button class="btn ghost" id="lf-clear" style="padding:4px 10px;font-size:12px">Clear filters</button>':''}
       ${(f.genres||[]).length?`<span class="help" style="margin:0;font-size:11.5px">
         genre/year known for ${f.identified} of ${d.grand_total} (${coverage}%) —
@@ -3044,13 +3425,14 @@ RENDER.library=async()=>{
       ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}
       ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
       ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}
-      · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random unplayed game from your library">Backlog Roulette</button></p>
+      · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random game from your library">Backlog Roulette</button>
+      <label class="help"><input type="checkbox" id="lib-never-played"> Never played only</label></p>
       <div id="lib-roulette-box"></div>`;
   };
 
   if(!items.length){
     p.innerHTML=head()+`<div class="empty">
-      ${q||LIB.platform?'No game matches that.':'No games returned by the library.'}</div>`;
+      ${q||LIB.platform||filterCount?'No game matches that.':'No games returned by the library.'}</div>`;
     bindLibraryChips(p); return;
   }
   // The shelf: status, rating and notes set by the operator, overlaid on the
@@ -3069,17 +3451,56 @@ RENDER.library=async()=>{
     if(x.status) bits.push(`<span class="pill" data-ttb-title="${esc(g.name||'')}" hidden></span>`);
     return bits.length?`<div style="margin-top:2px">${bits.join(' ')}</div>`:'';
   };
-  const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div class="tile"
+  const bulk=`<details id="lib-tag-editor" style="margin:0 0 10px">
+    <summary>Edit tags for selected games</summary>
+    <form id="lib-tag-form" class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+      <label for="lib-tag-label">Tag</label><input id="lib-tag-label" required maxlength="64">
+      <button type="submit" class="btn" value="add">Add tag</button>
+      <button type="submit" class="btn ghost" value="remove">Remove tag</button>
+      <button type="button" id="lib-tag-all" class="btn ghost">Select all shown</button>
+      <span id="lib-tag-count" class="help" aria-live="polite">0 selected</span>
+    </form></details>`;
+  const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
+    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.name)}"> Select</label>`:''}
+    <div class="tile"
       data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
     <div class="nm">${esc(g.name)}</div>
-    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}</div>`).join('')}</div>`;
+    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
+    ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
        <button class="btn" id="lib-more">Show more
          (${d.total-LIB.offset-items.length} left)</button></div>`:'';
-  p.innerHTML=head()+grid+more;
+  p.innerHTML=head()+bulk+grid+more;
   bindLibraryChips(p);
+  const tagEditor=p.querySelector('#lib-tag-editor');
+  const tagForm=p.querySelector('#lib-tag-form');
+  const choices=[...p.querySelectorAll('[data-lib-tag-choice]')];
+  const selected=()=>choices.map(label=>label.querySelector('input')).filter(input=>input.checked);
+  const count=()=>p.querySelector('#lib-tag-count').textContent=selected().length+' selected';
+  tagEditor.ontoggle=()=>{choices.forEach(label=>label.hidden=!tagEditor.open);};
+  choices.forEach(label=>label.querySelector('input').onchange=count);
+  p.querySelector('#lib-tag-all').onclick=()=>{
+    const check=selected().length!==choices.length;
+    choices.forEach(label=>label.querySelector('input').checked=check);
+    count();
+  };
+  tagForm.onsubmit=async e=>{
+    e.preventDefault();
+    const ids=selected().map(input=>items[Number(input.value)].tag_id);
+    const value=p.querySelector('#lib-tag-label').value.trim();
+    if(!ids.length||!value){toast('Select games and enter a tag first');return;}
+    const action=e.submitter?.value==='remove'?'remove':'add';
+    const controls=[...tagForm.elements];
+    controls.forEach(control=>control.disabled=true);
+    const result=await editGameTags({ids,[action]:[value]});
+    if(!current())return;
+    controls.forEach(control=>control.disabled=false);
+    if(result.error||!result.tags){toast(result.error||'Could not save tags');return;}
+    toast('Tags updated on '+ids.length+' game'+(ids.length===1?'':'s'));
+    go('library');
+  };
   const moreBtn=p.querySelector('#lib-more');
   if(moreBtn) moreBtn.onclick=()=>{LIB.limit+=240;go('library');};
   const spinRoulette=async()=>{
@@ -3088,6 +3509,7 @@ RENDER.library=async()=>{
     box.innerHTML='<div class="card"><p class="help">Spinning Backlog Roulette…</p></div>';
     const qs=new URLSearchParams();
     if(LIB.platform)qs.set('platform',LIB.platform);
+    if(p.querySelector('#lib-never-played')?.checked)qs.set('never_played','1');
     const r=await j('/api/v1/backlog/roulette'+(qs.toString()?'?'+qs.toString():'')).catch(()=>({ok:false}));
     if(!current())return;
     if(!r.ok||!r.pick){
@@ -3175,7 +3597,7 @@ function bindLibraryChips(p){
   };
   const clear=p.querySelector('#lf-clear');
   if(clear) clear.onclick=()=>{
-    LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort='';
+    LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort=LIB.tag='';
     LIB.offset=0; LIB.limit=120; go('library');
   };
 }
@@ -3326,7 +3748,9 @@ RENDER.search=async()=>{
   let searchRequest=0;
   $('#page').innerHTML=`<div class="card">
     <h3>Interactive search</h3>
-    <p class="help">Every release your indexers returned, scored, with the
+    <p class="help">Your own library and your linked friends’ libraries are
+      searched first and shown on top: a copy you already have, or one a friend
+      can hand you, needs no download. Below them is every release your indexers returned, scored, with the
       reasoning shown &mdash; and a Grab button, so you can overrule the ranking
       when you disagree with it. This is the page to reach for when a request
       took the wrong release: the reason it outranked the one you wanted is
@@ -3348,8 +3772,44 @@ RENDER.search=async()=>{
       and the client in <a href="#clients">Download Clients</a>. A torrent indexer is optional.</p>
       <p>Try a source that covers your platform. <a href="#hub">ROM Hub plugins</a> offer other
       supported sources, including direct downloads. Availability and source access vary.</p></details>
+    <details class="help" id="s-paste" style="margin-top:10px"><summary>Paste a link</summary>
+      <p>Already have a link? Paste a magnet or an http(s) URL. It is grabbed for the
+      Game and Platform above and goes through Queue, History and import like any
+      grab. An <code>.nzb</code> goes to your Usenet client, a <code>.torrent</code> or
+      magnet to your torrent client, a file link to Direct HTTP, and a file-host link
+      to the file-host route.</p>
+      <div class="row">
+        <div class="field" style="flex:1;margin:0"><label for="s-link">Link</label>
+          <input type="url" id="s-link" maxlength="8192" placeholder="magnet:?xt=… or https://…"></div>
+        <button class="btn" id="s-push" style="margin-top:20px">Grab link</button>
+      </div>
+      <p class="help" id="s-push-msg" role="status"></p></details>
+    <div id="s-linked" style="margin-top:16px"></div>
     <div id="s-out" style="margin-top:16px"></div></div>`;
   enhancePlatformSelect($('#s-plat'));
+  $('#s-push').onclick=async()=>{
+    const link=$('#s-link').value.trim(), platform=$('#s-plat').value;
+    const msg=$('#s-push-msg'), btn=$('#s-push');
+    if(!link){msg.textContent='Paste a magnet or an http(s) link first.';return;}
+    if(!platform){msg.textContent='Pick the Platform above: a download without one cannot be imported.';return;}
+    btn.disabled=true; msg.textContent='Sending\u2026';
+    try{
+      const r=await j('/api/v1/release/push',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({download_url:link,platform,game:$('#s-name').value.trim()})});
+      if(!current())return;
+      if(r.ok){
+        msg.textContent='Grabbed '+(r.title||'the link')+'. Follow it in Queue.';
+        toast('Link sent to the download client');
+        $('#s-link').value='';
+      }else{
+        msg.textContent=r.error||'Could not grab the link';
+      }
+    }catch(e){
+      if(current())msg.textContent='Could not grab the link';
+    }finally{
+      if(current())btn.disabled=false;
+    }
+  };
 
   const mb=n=>n>=1048576?(n/1048576).toFixed(1)+' MB'
     :n>0?(n/1024).toFixed(0)+' KB':'—';
@@ -3359,8 +3819,11 @@ RENDER.search=async()=>{
     const game=$('#s-name').value.trim(), platform=$('#s-plat').value;
     if(!game){toast('Enter a game name');return;}
     $('#s-out').innerHTML='<div class="empty">Searching enabled sources…</div>';
-    const d=await j(`/api/v1/release?game=${encodeURIComponent(game)}`
-      +`&platform=${encodeURIComponent(platform)}`);
+    $('#s-linked').innerHTML='<div class="empty">Looking in your library and your friends’ libraries…</div>';
+    const qs=`game=${encodeURIComponent(game)}&platform=${encodeURIComponent(platform)}`;
+    j('/api/v1/release/linked?'+qs).catch(()=>({error:'Could not search your linked libraries'}))
+      .then(l=>{ if(current()&&request===searchRequest) renderLinked(l); });
+    const d=await j('/api/v1/release?'+qs);
     if(!current()||request!==searchRequest)return;
     if(d.error){
       $('#s-out').innerHTML=`<p class="help" style="color:var(--warn)">${esc(d.error)}</p>`;
@@ -3451,6 +3914,57 @@ RENDER.search=async()=>{
       if(!r.ok) b.disabled=false;
       toast(r.ok?`Grabbed ${r.release}`:(r.error||'Could not grab that release'));
       refreshCounts();
+    });
+  };
+  const renderLinked=(l)=>{
+    const box=$('#s-linked');
+    if(!box) return;
+    if(l.error){ box.innerHTML=`<p class="help" style="color:var(--warn)">${esc(l.error)}</p>`; return; }
+    const rows=l.items||[];
+    const problems=(l.problems||[]).map(p=>esc(p.friend)+': '+esc(p.error)).join('; ');
+    const who=l.friends?`your library and ${l.friends} linked ${l.friends===1?'library':'libraries'}`:'your library';
+    if(!rows.length){
+      box.innerHTML=`<p class="help">Not found in ${who}.${problems?' Not searched: '+problems+'.':''}
+        ${l.friends?'':' <a href="#peers">Link a friend’s ROMarr</a> to search theirs too.'}</p>`;
+      return;
+    }
+    const top=rows[0];
+    const lead=top.action==='open'?`<b>You already have this.</b> It is in ${esc(top.library_name||'your library')}, so there is nothing to download.`
+      :top.action==='copy'?`<b>${esc(top.source_name)} has it.</b> Copy it straight from their ROMarr, with no download from an indexer.`
+      :top.action==='have'?'<b>You already have this.</b>'
+      :`<b>${esc(top.source_name)} has it</b> but only shows it. Add it to Wanted and your own sources look for it.`;
+    const label={open:'Open',have:'You have this',copy:'Copy to my library',want:'Add to Wanted'};
+    const row=r=>`<tr>
+        <td><span class="pill imported" title="Title match, out of 100">${r.match}</span></td>
+        <td>${esc(r.title)}${r.platform?` <span class="pill">${esc(r.platform)}</span>`:''}
+          ${r.verified?' <span class="pill" title="Matches a known good dump">verified</span>':''}
+          ${r.file_name?`<div class="help"><code>${esc(r.file_name)}</code></div>`:''}</td>
+        <td>${r.source==='library'?'<span class="pill imported">Your library</span>'
+          :`<span class="pill">${r.kind==='romm'?'RomM':'ROMarr'}: ${esc(r.source_name)}</span>`}</td>
+        <td style="white-space:nowrap">${r.size?mb(r.size):'—'}</td>
+        <td><div class="rowact">${r.action==='open'
+          ?`<a class="mini" href="${esc(gameHref(r.platform,r.id,r.title,r.library_name,r.library_id))}">Open</a>`
+          :r.action==='have'?'<span style="color:var(--dim);font-size:12px">You have this</span>'
+          :`<button data-linked="${esc(r.action)}" data-peer="${esc(r.peer_id)}" data-title="${esc(r.title)}"
+              data-plat="${esc(r.platform)}" data-rom="${esc(r.rom_id||'')}" data-src="${esc(r.source_name)}">${label[r.action]}</button>`}</div></td></tr>`;
+    box.innerHTML=`<div class="best-match">
+      <div class="help" style="margin:0 0 8px">${lead}</div>
+      <table><thead><tr><th>Match</th><th>Game</th><th>Where</th><th>Size</th><th></th></tr></thead>
+        <tbody>${rows.map(row).join('')}</tbody></table>
+      <p class="help" style="margin:8px 0 0">Searched ${who}. Each friend’s sharing settings decide what you see and what you can copy.
+        ${problems?'Not searched: '+problems+'.':''}</p></div>`;
+    box.querySelectorAll('[data-linked]').forEach(b=>b.onclick=async()=>{
+      const copy=b.dataset.linked==='copy';
+      b.disabled=true; b.textContent=copy?'Queueing…':'Adding…';
+      const res=await j(copy?'/api/v1/friends/fetch':'/api/v1/friends/want',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({peer_id:b.dataset.peer,title:b.dataset.title,
+          platform:b.dataset.plat,rom_id:b.dataset.rom})}).catch(()=>({ok:false,error:'Request failed'}));
+      b.textContent=res.ok?(copy?'Queued':'Added'):label[b.dataset.linked];
+      if(!res.ok) b.disabled=false;
+      toast(res.ok?(copy?'Copying from '+b.dataset.src+'. Follow it on the Friends page.'
+        :(res.detail||'Added to Wanted')):(res.error||'Could not do that'));
+      if(res.ok) refreshCounts();
     });
   };
   $('#s-go').onclick=run;
@@ -3552,6 +4066,220 @@ function wireVersionActions(d,current){
   if(jump)jump.onclick=()=>{const r=$('#page').querySelector('[data-ver-current]');if(r){r.scrollIntoView({block:'center'});r.focus({preventScroll:true});}};
 }
 
+async function editGameTags(change){
+  return j('/api/v1/tag',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(change)}).catch(()=>({error:'Could not save tags'}));
+}
+function wireGameTags(d,current){
+  const card=$('#game-tags');
+  if(!card)return;
+  const draw=tags=>{
+    card.querySelector('#game-tag-chips').innerHTML=tags.length?tags.map(tag=>
+      `<button type="button" class="pill" data-game-tag-remove="${esc(tag)}"
+        aria-label="Remove tag ${esc(tag)}">${esc(tag)} ×</button>`).join(' '):
+      '<span class="help">No tags yet.</span>';
+    card.querySelectorAll('[data-game-tag-remove]').forEach(button=>button.onclick=()=>
+      change({remove:[button.dataset.gameTagRemove]},true));
+  };
+  const field=card.querySelector('#game-tag-label');
+  const change=async (edit,focusAfter)=>{
+    const controls=[...card.querySelectorAll('button,input')];
+    if(controls.some(control=>control.disabled))return;
+    controls.forEach(control=>control.disabled=true);
+    const result=await editGameTags({id:d.tag_id,...edit});
+    if(!current())return;
+    controls.forEach(control=>control.disabled=false);
+    if(result.error||!Array.isArray(result.tags)){toast(result.error||'Could not save tags');return;}
+    if(edit.add)field.value='';
+    draw(result.tags);
+    if(focusAfter)field.focus();
+  };
+  card.querySelector('form').onsubmit=e=>{
+    e.preventDefault();
+    const value=field.value.trim();
+    if(value)change({add:[value]},true);
+  };
+  draw(d.tags||[]);
+}
+// The manual panel is lazy, so the game page works even during a slow plugin query.
+function wireGameManual(d,current){
+  const panel=$('#game-manual-panel');
+  if(!panel||!d.rom_id)return;
+  const content=$('#game-manual-content');
+  const scope={platform:d.platform,id:d.rom_id,source:d.source||'',library_id:d.library_id||''};
+  const url='/api/v1/game/manual';
+  const query=new URLSearchParams(scope);
+  const pdf=url+'/pdf?'+query;
+  let started=false, saving=false;
+  const stillHere=()=>current()&&$('#game-manual-panel')===panel;
+  const link=(href,label)=>'<a class="btn ghost" href="'+esc(href)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">'+esc(label)+'</a>';
+  const external=(href)=>{
+    try{
+      const u=new URL(href);
+      return u.protocol==='https:'&&!u.username&&!u.password?u.href:'';
+    }catch{return '';}
+  };
+  const status=(message)=>{
+    const item=content.querySelector('[data-manual-status]');
+    if(item)item.textContent=message;
+  };
+  async function request(path,options){
+    try{
+      const response=await fetch(path,options);
+      const body=await response.json();
+      return response.ok?body:{error:body.error||'Could not open the manual'};
+    }catch{return {error:'Could not reach ROMarr'};}
+  }
+  async function save(fields,button){
+    if(!stillHere()||saving)return;
+    saving=true;
+    if(button)button.disabled=true;
+    const result=await request(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...scope,...fields})});
+    saving=false;
+    if(!stillHere())return;
+    if(result.error){
+      if(button)button.disabled=false;
+      status(result.error);
+      return;
+    }
+    draw(result);
+    status(fields.kind==='clear'?'Manual detached':'Manual attached');
+  }
+  function draw(data){
+    if(!stillHere())return;
+    if(data.error){
+      content.textContent=data.error;
+      started=false;
+      return;
+    }
+    const m=data.manual, candidates=data.local_candidates||[];
+    let currentManual='<p class="help">No manual attached to this library game.</p>';
+    if(m?.kind==='local'){
+      currentManual=m.available?'<p>'+esc(m.name)+'</p><div class="row">'+link(pdf,'Open PDF')
+        +'<a class="btn ghost" href="'+esc(pdf+'&export=esde')+'">Download for ES-DE</a>'
+        +'<a class="btn ghost" href="'+esc(pdf+'&export=retrobat')+'">Download for RetroBat</a></div>'
+        +'<p class="help">Put the downloaded PDF in the frontend’s manuals folder for this system.</p>'
+        :'<p class="help">The attached PDF is not beside this ROM anymore.</p>';
+    }else if(m&&external(m.url)){
+      currentManual=link(external(m.url),m.kind==='archive'?'Open Archive.org reader':'Open external PDF');
+      if(m.kind==='archive'&&external(m.pdf))
+        currentManual=link(external(m.pdf),'Open Archive.org PDF')+' '+currentManual;
+    }
+    content.innerHTML=currentManual
+      +(m?'<p><button type="button" class="btn ghost" data-manual-clear>Detach manual</button></p>':'')
+      +(candidates.length?'<form class="row" data-manual-local><label>PDF beside this ROM <select>'
+        +candidates.map(n=>'<option value="'+esc(n)+'">'+esc(n)+'</option>').join('')
+        +'</select></label><button type="submit" class="btn ghost">Attach nearby PDF</button></form>':'')
+      +'<form class="row" data-manual-link><label>External HTTPS PDF link <input type="url" required maxlength="2048" placeholder="https://example.com/manual.pdf"></label>'
+      +'<button type="submit" class="btn ghost">Attach link</button></form>'
+      +'<p><button type="button" class="btn ghost" data-manual-find>Find with Game Manuals</button></p>'
+      +'<div data-manual-results></div><p class="help" role="status" data-manual-status></p>';
+    content.querySelector('[data-manual-clear]')?.addEventListener('click',e=>save({kind:'clear'},e.currentTarget));
+    const local=content.querySelector('[data-manual-local]');
+    if(local)local.onsubmit=(event)=>{
+      event.preventDefault();
+      save({kind:'local',name:local.querySelector('select').value},local.querySelector('button'));
+    };
+    const direct=content.querySelector('[data-manual-link]');
+    direct.onsubmit=(event)=>{
+      event.preventDefault();
+      save({kind:'link',url:direct.querySelector('input').value},direct.querySelector('button'));
+    };
+    const find=content.querySelector('[data-manual-find]');
+    find.onclick=async()=>{
+      find.disabled=true;
+      status('Searching Game Manuals…');
+      const result=await request(url+'/search?'+query);
+      if(!stillHere()||!content.contains(find))return;
+      find.disabled=false;
+      const rows=(result.items||[]).filter(row=>external(row.url));
+      status(result.error||(!rows.length?'No manuals found.':'Select a result to attach its Archive.org reader.'));
+      const box=content.querySelector('[data-manual-results]');
+      box.innerHTML=rows.map((row,i)=>'<p>'+esc(row.title)+' '+link(external(row.url),'Open source')
+        +' <button type="button" class="mini" data-manual-save="'+i+'">Attach result</button></p>').join('');
+      box.querySelectorAll('[data-manual-save]').forEach(button=>button.onclick=()=>{
+        const row=rows[Number(button.dataset.manualSave)];
+        if(row)save({kind:'archive',identifier:row.identifier},button);
+      });
+    };
+  }
+  panel.addEventListener('toggle',async()=>{
+    if(!panel.open||started||!stillHere())return;
+    started=true;
+    draw(await request(url+'?'+query));
+  });
+}
+
+function gamePatchCard(d){
+  if(!d.patchable)return '';
+  const variants=d.patch_variants||[];
+  return `<section class="card" id="game-patches" aria-labelledby="game-patches-title">
+    <h3 id="game-patches-title">Patched variants</h3>
+    <div id="game-patch-variants">${variants.length?`<ul>${variants.map(v=>
+      `<li><b>${esc(v.filename)}</b> · ${esc(v.patch_filename)}</li>`).join('')}</ul>`:
+      '<p class="help">No patches applied to this ROM yet.</p>'}</div>
+    <details><summary>Apply a translation or hack</summary>
+      <p class="help">Use an IPS, BPS or UPS file up to 16 MiB. ROMarr writes a new ROM beside the original and will not replace either file.</p>
+      <form id="game-patch-form">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-file">Upload a patch</label>
+          <input id="game-patch-file" type="file" accept=".ips,.bps,.ups">
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-sidecar">Or use a patch beside the ROM</label>
+          <input id="game-patch-sidecar" maxlength="160" placeholder="Translation.bps">
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-sha">Expected base SHA-256 (required for IPS)</label>
+          <input id="game-patch-sha" maxlength="64" pattern="[a-fA-F0-9]{64}" placeholder="64 hex characters">
+        </div>
+        <button type="submit" class="btn ghost">Apply patch</button>
+        <p id="game-patch-result" class="help" role="status"></p>
+      </form>
+    </details></section>`;
+}
+function wireGamePatches(d,current){
+  const form=$('#game-patch-form');
+  if(!form)return;
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const file=$('#game-patch-file').files?.[0];
+    const beside=$('#game-patch-sidecar').value.trim();
+    const status=$('#game-patch-result');
+    const sha=$('#game-patch-sha').value.trim();
+    if(Boolean(file)===Boolean(beside)){status.textContent='Choose exactly one patch input.';return;}
+    if(file&&file.size>16*1024*1024){status.textContent='Patch must be at most 16 MiB.';return;}
+    const filename=file?.name||beside;
+    if(filename.toLowerCase().endsWith('.ips')&&!sha){status.textContent='Enter the expected base SHA-256 for IPS.';return;}
+    const controls=[...form.elements];
+    if(controls.some(control=>control.disabled))return;
+    controls.forEach(control=>control.disabled=true);
+    status.textContent='Checking and applying the patch…';
+    try{
+      const body={id:d.rom_id,library_id:d.library_id,source:d.source,filename,base_sha256:sha};
+      if(file){
+        body.data=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(String(reader.result).split(',',2)[1]);
+          reader.onerror=reject;
+          reader.readAsDataURL(file);
+        });
+      }else body.beside=true;
+      if(!current())return;
+      const result=await j('/api/v1/game/patch',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      if(!current())return;
+      if(!result.ok){status.textContent=result.error||'Patch could not be applied.';return;}
+      const row=document.createElement('p');
+      row.textContent='Created '+result.variant.filename;
+      $('#game-patch-variants').prepend(row);
+      status.textContent=result.warning||'Patched variant saved. The original is unchanged.';
+      form.reset();
+    }catch(_){if(current())status.textContent='Patch result could not be read.';}
+    finally{if(current())controls.forEach(control=>control.disabled=false);}
+  };
+}
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
@@ -3581,35 +4309,75 @@ RENDER.game=async()=>{
     return;
   }
   const w=d.wanted,it=d.item||{};
-  const cover=gameDetailURL(it.cover,true);
+  const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
   $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
-    ${d.title?`<p class="help" id="game-mods">Trending mods:
+    ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
+    ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
       <a href="https://gamebanana.com/search?_sSearchString=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">GameBanana ↗</a> ·
-      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p>`:''}
+      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p></div>`:''}
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
-    <p class="help">${esc(it.summary||'')}</p></div>
+    <p class="help">${esc(it.summary||d.identity?.summary||'')}</p>
+    ${metadataCredit(d.identity)}</div>
+    ${d.tag_id?`<section class="card" id="game-tags" aria-labelledby="game-tags-title">
+      <h3 id="game-tags-title">Tags</h3><p id="game-tag-chips" aria-live="polite"></p>
+      <form class="row" style="gap:8px;flex-wrap:wrap"><label for="game-tag-label">New tag</label>
+        <input id="game-tag-label" required maxlength="64"><button type="submit" class="btn ghost">Add tag</button>
+      </form></section>`:''}
+    ${d.rom_id?`<details class="card adv" id="game-manual-panel"><summary>Manual</summary>
+      <div id="game-manual-content"><p class="help">Loading manual…</p></div></details>`:''}
     ${gameVersionsCard(d)}
     ${(d.in_library&&d.rom_id)?'<div id="g-extras"></div>':''}
     ${gameOtherPlatformsCard(d)}
+    ${gamePatchCard(d)}
     <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
   wireVersionActions(d,current);
   if(d.in_library&&d.rom_id) extrasCards(d,version);
   wireOtherPlatforms(d,current);
+  wireGameTags(d,current);
+  wireGameManual(d,current);
+  wireGamePatches(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
+  if(d.title)gameTrendingMods(d,current);
+  const achievementButton=$('#game-achievements');
+  if(achievementButton)achievementButton.onclick=async()=>{
+    achievementButton.disabled=true;
+    const outcome=$('#game-achievements-result');
+    outcome.textContent='Checking this exact dump…';
+    const q=new URLSearchParams({platform:d.platform,id:String(it.id||''),source:d.source||'',library_id:d.library_id||''});
+    const result=await j('/api/v1/game/retroachievements?'+q).catch(()=>null);
+    if(!current())return;
+    achievementButton.disabled=false;
+    if(result?.status==='available'&&Number.isSafeInteger(result.game_id)&&result.game_id>0){
+      const link=document.createElement('a');
+      link.href='https://retroachievements.org/game/'+result.game_id;
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      link.textContent='Achievements available ('+String(result.achievements)+') ↗';
+      outcome.replaceChildren(link);
+      return;
+    }
+    outcome.textContent=({
+      no_match:'No achievements match this exact dump.',
+      unsupported:'This file format or disc layout is not supported yet.',
+      unreadable:'The local game file is not readable by ROMarr.',
+      busy:'A check is running. Try again in a moment.',
+      disabled:'RetroAchievements is not configured.'
+    })[result?.status]||'RetroAchievements could not be checked right now.';
+  };
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3672,9 +4440,34 @@ async function gameTimeToBeat(d,current){
   el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
   el.hidden=false;
 }
+// Nexus Mods' trending mods for the game, after the page, when the user set
+// their own Nexus Mods key. Without one the search links stay as they are.
+function trendingModsHtml(r){
+  if(!r||!Array.isArray(r.mods)||!r.mods.length) return '';
+  const rows=r.mods.map(m=>`<li><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.name)}</a>`
+    +(m.author?` <span class="help">by ${esc(m.author)}</span>`:'')
+    +(m.endorsements?` <span class="help">· ${esc(m.endorsements)} endorsements</span>`:'')
+    +(m.summary?`<div class="help">${esc(m.summary)}</div>`:'')+`</li>`).join('');
+  return `<h3>Trending mods</h3><ol style="margin:4px 0 6px 18px;padding:0">${rows}</ol>`
+    +(r.page?`<p class="help"><a href="${esc(r.page)}" target="_blank" rel="noopener noreferrer">More on Nexus Mods ↗</a></p>`:'');
+}
+async function gameTrendingMods(d,current){
+  const r=await j('/api/v1/game/trending-mods?title='+encodeURIComponent(d.title)).catch(()=>null);
+  const box=$('#game-mods');
+  if(!current()||!box||!r||!r.configured)return;
+  if(r.error){box.insertAdjacentHTML('beforeend',`<p class="help">${esc(r.error)}</p>`);return;}
+  const html=trendingModsHtml(r);
+  if(html) box.insertAdjacentHTML('afterbegin',html);
+}
 // Play journal and screenshots: dated sessions with a length and a note,
 // and the user's own screenshots. Keyed like the backlog, by platform and
 // title, so it follows the game whichever library row is showing.
+function playDuration(seconds){
+  const s=Math.max(0,Math.floor(Number(seconds)||0));
+  const parts=[s>=3600?Math.floor(s/3600)+'h':'',s>=60?Math.floor(s/60)%60+'m':'',
+    (s<60||s%60)?s%60+'s':''];
+  return parts.filter(Boolean).join(' ');
+}
 async function gameJournal(d,current){
   const ident={title:d.title,platform:d.platform};
   const box=$('#game-journal');
@@ -3683,15 +4476,14 @@ async function gameJournal(d,current){
   if(!current()||!box)return;
   if(!r||r.error){box.innerHTML='<h3>Play journal</h3><p class="help">The journal could not be read.</p>';return;}
   const today=new Date().toISOString().slice(0,10);
-  const hm=m=>m?(m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:''}`:`${m}m`):'';
-  const total=(r.entries||[]).reduce((n,e)=>n+(e.minutes||0),0);
-  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(hm(total))} logged</span>`:''}</h3>
+  const total=r.play_time?.seconds??(r.entries||[]).reduce((n,e)=>n+(e.seconds??(e.minutes||0)*60),0);
+  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(playDuration(total))} logged</span>`:''}</h3>
     <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
       <div class="field"><label for="gj-day">Played on</label><input id="gj-day" type="date" value="${today}" max="${today}"></div>
       <div class="field"><label for="gj-min">Minutes</label><input id="gj-min" type="number" min="0" max="1440" step="5" style="width:90px"></div>
       <div class="field" style="flex:1;min-width:200px"><label for="gj-note">Note</label><input id="gj-note" maxlength="2000" placeholder="What happened this session"></div>
       <button class="btn ghost" id="gj-add">Add entry</button></div>
-    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong>${e.minutes?` · ${esc(hm(e.minutes))}`:''}${e.note?` · ${esc(e.note)}`:''}
+    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong> ${e.seconds||e.minutes?` · ${esc(playDuration(e.seconds??e.minutes*60))}`:''}${e.source?` · ${e.source==='browser'?'Browser player':'Local emulator'}`:''}${e.note?` · ${esc(e.note)}`:''}
       <button class="mini" data-gj-del="${e.id}" aria-label="Delete entry from ${esc(e.played_on)}">Delete</button></li>`).join('')}</ul>`
       :'<p class="help">No sessions logged yet.</p>'}
     <h3 style="margin-top:12px">Screenshots</h3>
@@ -3818,6 +4610,83 @@ function giveawayRows(items,stage){
   }).join('')+'</ul>';
 }
 
+function portableExportCard(){
+  return `<details id="l-portable" style="margin-top:12px" hidden>
+    <summary>Export for RetroArch, Pegasus or Steam Deck</summary>
+    <p class="help">Choose a platform from a local folder library. ROMarr prepares a download without changing any frontend, Steam account or library file.</p>
+    <form id="l-portable-form">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label for="lp-platform">Platform</label>
+        <select id="lp-platform" required><option value="">Choose a platform</option>
+          ${PLATFORMS.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}
+        </select>
+        <label for="lp-format">Export</label>
+        <select id="lp-format"><option value="retroarch">RetroArch playlist</option>
+          <option value="pegasus">Pegasus metadata</option><option value="steam-deck">Steam Deck desktop shortcuts</option></select>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+        <label for="lp-source">Server folder</label><input id="lp-source" placeholder="/roms" maxlength="4096">
+        <label for="lp-target">Folder on your device</label><input id="lp-target" placeholder="/home/deck/roms" maxlength="4096">
+      </div>
+      <p class="help">Leave both mounts blank if the paths are the same. Otherwise enter both paths.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label for="lp-core">Installed core path</label><input id="lp-core" maxlength="4096" placeholder="Optional except for Steam Deck">
+        <label id="lp-steam-label" for="lp-steam" hidden>RetroArch installation</label>
+        <select id="lp-steam" hidden><option value="flatpak">Flatpak</option><option value="native">Native</option></select>
+      </div>
+      <p id="lp-hint" class="help"></p>
+      <button class="btn ghost" type="submit">Preview export</button>
+      <a id="lp-download" class="btn" hidden>Download export</a>
+      <p id="lp-status" class="help" role="status"></p>
+    </form></details>`;
+}
+function wirePortableExports(current){
+  const form=$('#l-portable-form');
+  if(!form)return;
+  const platform=$('#lp-platform'), format=$('#lp-format'), core=$('#lp-core'), status=$('#lp-status');
+  const download=$('#lp-download'), hint=$('#lp-hint'), steam=$('#lp-steam');
+  let serial=0, inspected=0;
+  const clear=()=>{serial++;download.hidden=true;download.removeAttribute('href');status.textContent='';};
+  const shape=()=>{
+    const deck=format.value==='steam-deck';
+    core.required=deck;
+    steam.hidden=$('#lp-steam-label').hidden=!deck;
+    clear();
+  };
+  form.oninput=clear;
+  format.onchange=shape;
+  platform.onchange=async()=>{
+    clear();
+    hint.textContent='';
+    const mine=++inspected;
+    if(!platform.value)return;
+    const found=await j('/api/v1/frontend/portable?inspect=1&platform='+encodeURIComponent(platform.value)).catch(()=>({}));
+    if(current()&&mine===inspected)
+      hint.textContent=found.core?'Emulator Hub core: '+found.core+' (.so, .dll or .dylib).':
+        'No Emulator Hub core is cataloged for this platform. Use a no-core export and select one on the device.';
+  };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const query=new URLSearchParams({platform:platform.value,format:format.value,
+      path_from:$('#lp-source').value.trim(),path_to:$('#lp-target').value.trim(),
+      core_path:core.value.trim(),steam:steam.value});
+    if(Boolean(query.get('path_from'))!==Boolean(query.get('path_to'))){
+      status.textContent='Enter both folder paths, or leave both blank.';return;
+    }
+    const id=++serial;
+    download.hidden=true;
+    status.textContent='Preparing preview…';
+    const url='/api/v1/frontend/portable?'+query;
+    const result=await j(url+'&preview=1').catch(()=>({error:'Could not preview the export.'}));
+    if(!current()||id!==serial)return;
+    if(result.error){status.textContent=result.error;return;}
+    status.textContent=result.games+' game(s) · '+result.filename+
+      (result.excluded?' · '+result.excluded+' unmapped, duplicate or unsupported path(s) skipped':'');
+    download.href=url;
+    download.download=result.filename;
+    download.hidden=false;
+  };
+}
 RENDER.lists=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='lists'&&pageVersion===version;
@@ -3851,6 +4720,7 @@ RENDER.lists=async()=>{
           target="_blank" rel="noopener">Playnite JSON</a>
       </div>
     </details>
+    ${portableExportCard()}
     <details id="l-owned-sources" style="margin-top:10px" hidden>
       <summary>Store sync status</summary><div id="l-owned-source-status"></div>
     </details>
@@ -4018,6 +4888,7 @@ RENDER.lists=async()=>{
     }
     link.href='/api/v1/frontend/export?'+params;
   });
+  wirePortableExports(current);
   search.oninput=()=>restartSearch(200);
   provider.onchange=()=>restartSearch();
   tabs.forEach(tab=>tab.onclick=()=>{
@@ -4031,6 +4902,7 @@ RENDER.lists=async()=>{
     $('#l-owned-sources').hidden=true;
     $('#l-owned-browse').hidden=mode==='owned';
     $('#l-frontend').hidden=mode==='owned';
+    const portable=$('#l-portable');if(portable)portable.hidden=mode==='owned';
     results.textContent='Loading your games…';
     restartSearch();
   });
@@ -4616,11 +5488,20 @@ async function discoverPlatform(){
 }
 
 RENDER.peers=async()=>{
-  const d=await j('/api/v1/peer').catch(()=>({peers:[]}));
+  const version=pageVersion;
+  const current=()=>activePage==='peers'&&pageVersion===version;
+  const [d,hx]=await Promise.all([
+    j('/api/v1/peer',undefined,true).catch(()=>null),
+    j('/api/v1/hashes').catch(()=>({count:0})),
+  ]);
+  if(!current()) return;
+  if(!d||d.error){
+    $('#page').innerHTML='<div class="empty">Could not load friends. Reopen Friends to retry.</div>';
+    return;
+  }
   const list=d.peers||[];
-  const hx=await j('/api/v1/hashes').catch(()=>({count:0}));
   const scopeLabel={none:'Nothing',platforms:'Named platforms only',
-    verified:'Verified dumps only',all:'Everything'};
+    verified:'Verified dumps only',libraries:'Chosen libraries only',all:'Everything'};
   const accessLabel={catalogue:'See titles only',stream:'Play here',
     fetch:'Download from me'};
   $('#page').innerHTML=`<div class="card">
@@ -4687,14 +5568,14 @@ RENDER.peers=async()=>{
         <div class="row" style="gap:8px;align-items:center">
           <h3 style="margin:0">Community Finder</h3>
           <div class="row" style="gap:4px">
-            <button type="button" class="chip on" id="dd-tab-discords">Discords (1,200+)</button>
+            <button type="button" class="chip on" id="dd-tab-discords">Discords</button>
             <button type="button" class="chip" id="dd-tab-web">Reddits, Forums &amp; Sites</button>
             <button type="button" class="chip" id="dd-tab-trailers">Game Trailers</button>
           </div>
         </div>
         <button type="button" class="btn ghost" id="dd-toggle-submit">+ Submit a Community</button>
       </div>
-      <p class="help">Search 1,200+ curated &amp; live-verified Discords, Subreddits, Forums, PCGamingWiki, StrategyWiki, and Steam Hubs for any game or your library.</p>
+      <p class="help">Find Discords, subreddits, forums, wikis, and Steam hubs for a game or your library. Available results depend on the installed community sources.</p>
       <details class="disclosure" id="dd-submit-box">
         <summary>Submit your Discord, Subreddit, Forum, Wiki, or Fan Site</summary>
         <div class="panels" style="margin-top:6px">
@@ -4759,7 +5640,12 @@ RENDER.peers=async()=>{
         <div style="color:var(--dim);font-size:11.5px">${esc(p.url||'')}</div></td>
         <td>${esc(scopeLabel[p.scope]||p.scope)}${
           p.scope==='platforms'&&(p.platforms||[]).length
-            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}</td>
+            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}${
+          p.scope==='libraries'&&(p.libraries||[]).length
+            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.libraries.join(', '))}</div>`:''}${
+          p.share_emulators?' <span class="pill">emulators &amp; BIOS</span>':''}${
+          p.share_saves?' <span class="pill">keeps saves here</span>':''}${
+          p.sync_saves?' <span class="pill">my saves sync</span>':''}</td>
         <td>${p.access==='fetch'?'<span class="pill imported">Download from me</span>':esc(accessLabel[p.access]||p.access)}${
           p.delegate_users?' <span class="pill">their users too</span>':''}</td>
         <td>${p.confirmed?'<span class="pill imported">confirmed</span>'
@@ -4770,13 +5656,31 @@ RENDER.peers=async()=>{
                      +'so there is nowhere to call. Ask them to set their '
                      +'public URL and send a fresh invitation."'}
              >Browse &amp; Pull</button>
+            ${p.kind==='romm'?'':`<button data-pemu="${esc(p.peer_id)}">Emulators</button>`}
             <button data-pedit="${i}">Sharing</button>`
             :`<button data-pconfirm="${esc(p.peer_id)}">Confirm</button>`}
           <button data-prevoke="${esc(p.peer_id)}">Remove</button>
         </div></td></tr>`).join('')}</tbody></table>
+      </div>`:'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}
+    <div class="card"><h3>Transfer and sharing settings</h3>
+      <label class="check"><input type="checkbox" id="p-ready"${d.ready_to_play?' checked':''}>
+        <span>Set up the emulator for games I copy, so they are ready to play</span></label>
+      <p class="help">Friends can only download from these folders when you explicitly allow access to emulators and BIOS.
+        Leave either path blank to look beside your libraries instead.</p>
+      ${[['bios','BIOS folder',d.bios_folder_setting,d.bios_folder],
+        ['emu','Emulators folder',d.emulators_folder_setting,d.emulators_folder]].map(([id,label,setting,found])=>`
+        <form class="row" id="p-share-${id}" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+          <label for="p-${id}-path">${label}</label>
+          <input type="text" id="p-${id}-path" style="flex:1;min-width:240px" value="${esc(setting||'')}"
+            placeholder="${esc(found||'Automatic')}">
+          <button class="mini" type="submit">Save</button>
+          <span class="dim" id="p-${id}-found">${found?'Using <code>'+esc(found)+'</code>':'No folder found'}</span>
+        </form>`).join('')}
       <div id="p-transfers" style="margin-top:14px"></div>
-      <div id="p-shelf"></div></div>`
-      :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}`;
+      <div id="p-emus"></div>
+      <div id="p-shelf"></div></div>
+    <div id="p-saves"></div>`;
+  saveSyncCard();
 
   //: Two halves, shown as two halves. The link is safe to paste anywhere a
   //: link goes because it authorises nothing; the code is the credential and
@@ -4934,6 +5838,43 @@ RENDER.peers=async()=>{
     sharingEditor(list[Number(b.dataset.pedit)]));
   document.querySelectorAll('[data-pbrowse]').forEach(b=>b.onclick=()=>
     friendShelf(b.dataset.pbrowse));
+  document.querySelectorAll('[data-pemu]').forEach(b=>b.onclick=()=>
+    friendEmulators(b.dataset.pemu, d.emulator_source));
+  [['bios','bios-folder'],['emu','emulators-folder']].forEach(([id,endpoint])=>{
+    const form=$('#p-share-'+id);
+    form.onsubmit=async(event)=>{
+      event.preventDefault();
+      const button=form.querySelector('button');
+      if(button.disabled) return;
+      button.disabled=true;
+      try{
+        const r=await j('/api/v1/peer/'+endpoint,{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({path:$('#p-'+id+'-path').value})});
+        if(!current()) return;
+        if(!r.ok){toast(r.error||'Could not use that folder');return;}
+        $('#p-'+id+'-found').innerHTML=r.folder?'Using <code>'+esc(r.folder)+'</code>':'No folder found';
+        toast('Folder saved');
+      }catch(_){if(current()) toast('Could not save that folder');}
+      finally{button.disabled=false;}
+    };
+  });
+  const ready=$('#p-ready');
+  ready.onchange=async()=>{
+    const checked=ready.checked;
+    ready.disabled=true;
+    try{
+      const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({ready_to_play:checked})});
+      if(!r.ok) throw new Error(r.error||'Could not save transfer settings');
+      if(current()){
+        ready.checked=r.ready_to_play;
+        toast(r.ready_to_play?'Copied games will be set up ready to play':'Copied games are imported only');
+      }
+    }catch(_){
+      if(current()){ready.checked=!checked;toast('Could not save transfer settings');}
+    }finally{ready.disabled=false;}
+  };
 
   //: Poll while the background read is running, so the page shows it moving
   //: rather than looking stuck. Stops itself when the page changes.
@@ -5317,7 +6258,9 @@ async function refreshPeerTransfers(){
         :t.bytes_total?mb(t.bytes_total):'—'}</td>
       <td><span class="pill ${pillCls(t.state)}">${esc(t.state)}</span></td>
       <td>${['queued','downloading'].includes(t.state)
-        ?`<button class="mini" data-pxcancel="${esc(t.id)}">Cancel</button>`:''}</td>
+        ?`<button class="mini" data-pxcancel="${esc(t.id)}">Cancel</button>`
+        :['failed','cancelled'].includes(t.state)
+        ?`<button class="mini" data-pxretry="${esc(t.id)}">${t.resumable?'Resume':'Retry'}</button>`:''}</td>
     </tr>`).join('')}</tbody></table></div>`;
   const ref=$('#px-refresh'); if(ref) ref.onclick=refreshPeerTransfers;
   const call=$('#px-cancel-all');
@@ -5325,11 +6268,76 @@ async function refreshPeerTransfers(){
     await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({all:true})});
     toast('Cancelled active P2P transfers'); refreshPeerTransfers();
   };
+  box.querySelectorAll('[data-pxretry]').forEach(b=>b.onclick=async()=>{
+    const r=await j('/api/v1/friends/transfers/retry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxretry})});
+    if(r&&r.error) toast(r.error);
+    refreshPeerTransfers();
+  });
   box.querySelectorAll('[data-pxcancel]').forEach(b=>b.onclick=async()=>{
     await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxcancel})});
     refreshPeerTransfers();
   });
   if(d.active>0) PEER_XFER_TIMER=setTimeout(refreshPeerTransfers,2000);
+}
+
+//: Emulators a linked ROMarr shares -- normally your own server's emulators
+//: folder. Installing one copies it, checks every file and writes the
+//: recommended settings, so a game copied next is ready to play.
+async function friendEmulators(peerId, source){
+  const box=$('#p-emus');
+  if(!box) return;
+  box.innerHTML='<div class="dim" style="margin-top:12px">Asking for their emulators…</div>';
+  const d=await j('/api/v1/friends/emulators?peer_id='+encodeURIComponent(peerId)).catch(()=>null);
+  if(!box.isConnected) return;
+  if(!d||!d.ok){
+    box.innerHTML=`<div class="panel panel-warn" style="margin-top:12px">${esc((d&&d.error)||'Could not read their emulators')}</div>`;
+    return;
+  }
+  const mb=n=>n>=1073741824?(n/1073741824).toFixed(2)+' GB':(n/1048576).toFixed(1)+' MB';
+  const rows=d.items||[];
+  box.innerHTML=`<div class="proof-bar" style="margin-top:12px">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <b>Emulators from ${esc(d.friend)}</b>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <label class="check" style="margin:0;font-size:12px"><input type="checkbox" id="pe-source"${d.source?' checked':''}>
+          <span>Install missing emulators and BIOS from here first</span></label>
+        <button class="mini accent" id="pe-all">Install all missing</button>
+      </div>
+    </div>
+    ${rows.length?`<table><thead><tr><th>Package</th><th>Emulator</th><th>Size</th><th></th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td><b>${esc(r.name)}</b>${r.host?` <span class="pill">${esc(r.host)}</span>`:''}</td>
+      <td>${esc(r.slug||'not recognised')}</td><td>${mb(r.bytes||0)}</td>
+      <td style="text-align:right">${r.installed?'<span class="pill imported">installed</span>'
+        :r.kind==='installer'?'<span class="dim">installer: run it yourself</span>'
+        :!r.fits_this_computer?'<span class="dim">for another system</span>'
+        :r.slug?`<button class="mini" data-peinst="${esc(r.entry)}">Install</button>`:''}</td></tr>`).join('')}
+    </tbody></table>`:'<div class="dim">They have not shared any emulators with you.</div>'}
+    <div id="pe-out"></div></div>`;
+  const out=$('#pe-out');
+  const install=async(body,label)=>{
+    out.innerHTML=`<div class="dim" style="margin-top:8px">${esc(label)}…</div>`;
+    const r=await j('/api/v1/friends/emulators/install',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({peer_id:peerId,...body})}).catch(()=>null);
+    if(!out.isConnected) return;
+    if(r&&r.ok){
+      toast(r.detail||('Installed '+(r.slug||'emulator')));
+      friendEmulators(peerId, source);
+    }else{
+      const failed=(r&&r.failed)||[];
+      out.innerHTML=`<div class="panel panel-warn" style="margin-top:8px">${esc((r&&r.error)||
+        failed.map(f=>f.entry+': '+f.error).join(' · ')||'Install failed')}</div>`;
+    }
+  };
+  $('#pe-all').onclick=()=>install({all:true},'Installing every missing emulator');
+  box.querySelectorAll('[data-peinst]').forEach(b=>b.onclick=()=>
+    install({entry:b.dataset.peinst},'Installing '+b.dataset.peinst));
+  $('#pe-source').onchange=async e=>{
+    const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({peer_id:e.target.checked?peerId:''})});
+    toast(r.error||(e.target.checked?'Missing emulators will come from '+d.friend+' first':'Emulators come from their official downloads'));
+  };
 }
 
 //: Browsing a friend's library. Their shelf is fetched once and filtered
@@ -5542,6 +6550,160 @@ function netplayVerdict(r, fetchCtx){
     ${extra}</div>`;
 }
 
+//: Save sync lives on the Friends page because the devices it syncs with are
+//: the friends listed above it (your own other ROMarrs), plus RomM. Nothing
+//: syncs until this device is switched on here AND a target is chosen.
+async function saveSyncCard(){
+  const version=pageVersion;
+  const box=$('#p-saves');
+  if(!box) return;
+  const s=await j('/api/v1/saves').catch(()=>null);
+  if(!s||version!==pageVersion||!box.isConnected) return;
+  const folder=k=>((s.folders||[]).find(f=>f.kind===k)||{}).path||'';
+  box.innerHTML=`<div class="card"><h3>Game saves across devices</h3>
+    <p class="help">Keeps in-game saves and save states the same on every device that takes part.
+      A save changed on two devices since the last sync is never overwritten: both copies are
+      backed up and the newer one wins. Saves are never deleted.</p>
+    <label class="check"><input type="checkbox" id="ss-on"${s.enabled?' checked':''}>
+      <span>Sync game saves on this device</span></label>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+      <label for="ss-saves" class="dim">Saves folder</label>
+      <input type="text" id="ss-saves" style="flex:1;min-width:220px" value="${esc(s.saves_path||'')}"
+        placeholder="${esc(folder('saves'))}">
+      <label for="ss-states" class="dim">States folder</label>
+      <input type="text" id="ss-states" style="flex:1;min-width:220px" value="${esc(s.states_path||'')}"
+        placeholder="${esc(folder('states'))}">
+    </div>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="ss-romm"${s.romm?' checked':''}
+      ${s.romm_available?'':' disabled'}><span>Sync with RomM${s.romm_available?''
+      :' (add a RomM library first)'} so Argosy and other RomM apps see the same saves</span></label>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+      <label for="ss-share" class="dim">Shared saves folder (optional)</label>
+      <input type="text" id="ss-share" style="flex:1;min-width:240px" value="${esc(s.share_folder||'')}"
+        placeholder="\\\\nas\\games\\saves-sync">
+    </div>
+    <div class="row" style="gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn" id="ss-save">Save</button>
+      <button class="btn ghost" id="ss-now"${s.enabled?'':' disabled'}>Sync now</button>
+    </div>
+    <div id="ss-status"></div>
+  </div>`;
+  // This drawing of the card owns its status box. Saving the settings draws
+  // the card again, which replaces the box, so a late answer meant for the
+  // old drawing is dropped instead of written into the new one.
+  const statusBox=box.querySelector('#ss-status');
+  const owns=()=>version===pageVersion&&box.isConnected&&statusBox.isConnected;
+  let polling=false;
+  // Each status request is numbered; only the newest one's answer is drawn,
+  // so an older answer that arrives late never undoes a finished result.
+  let asked=0;
+  // Only the status part is redrawn after a sync or a restore, so anything
+  // typed in the settings above is never thrown away. Returns the status,
+  // null when there was no answer, or false when a newer request took over.
+  const status=async()=>{
+    const mine=++asked;
+    const t=await j('/api/v1/saves').catch(()=>null);
+    if(mine!==asked) return false;
+    if(!t||!owns()) return null;
+    renderSaveSyncStatus(statusBox,t);
+    return t;
+  };
+  // One handler on the box, so every Restore button works however the
+  // status was drawn, including from the first answer.
+  statusBox.onclick=async e=>{
+    const b=e.target.closest('[data-ssrestore]');
+    if(!b) return;
+    if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
+    // A restore whose answer never came is not sent again: it may have
+    // happened. The status is read instead, which shows what is there now.
+    const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:b.dataset.ssrestore})}).catch(()=>null);
+    if(!owns()) return;
+    toast(r?(r.error||'Save restored'):'No answer about the restore. The list below shows what is there now.');
+    status();
+  };
+  // Polls until the pass ends or the card goes away. A status request that
+  // fails is tried again, more slowly, so the result is never left hidden.
+  const poll=async()=>{
+    if(polling) return;
+    polling=true;
+    try{
+      let wait=2000;
+      while(owns()){
+        await new Promise(res=>setTimeout(res,wait));
+        if(!owns()) break;
+        const t=await status();
+        if(t===false) continue;
+        if(t&&!t.running) break;
+        wait=t?2000:Math.min(wait*2,30000);
+      }
+    }finally{ polling=false; }
+  };
+  renderSaveSyncStatus(statusBox,s);
+  status();
+  if(s.running) poll();
+  $('#ss-save').onclick=async()=>{
+    const body=JSON.stringify({enabled:$('#ss-on').checked,romm:$('#ss-romm').checked,
+        saves_path:$('#ss-saves').value.trim(),states_path:$('#ss-states').value.trim(),
+        share_folder:$('#ss-share').value.trim()});
+    // The settings can't be changed while they are being saved, so the card
+    // drawn again afterwards never throws away something typed meanwhile.
+    const controls=[...box.querySelectorAll('input,button:not([data-ssrestore])')];
+    const was=controls.map(c=>c.disabled);
+    controls.forEach(c=>{ c.disabled=true; });
+    const r=await j('/api/v1/saves/settings',{method:'POST',headers:{'content-type':'application/json'},
+      body}).catch(()=>null);
+    if(!owns()) return;
+    if(!r||r.error) controls.forEach((c,i)=>{ c.disabled=was[i]; });
+    if(!r){ toast('The settings could not be saved. Try again.'); return; }
+    toast(r.error||'Save sync settings saved'); if(!r.error) saveSyncCard();
+  };
+  $('#ss-now').onclick=async()=>{
+    const r=await j('/api/v1/saves/sync',{method:'POST'}).catch(()=>null);
+    if(!owns()) return;
+    // With no answer the sync may still have started, so its status is followed.
+    if(!r){ toast('No answer from ROMarr. Checking whether the sync started.'); poll(); return; }
+    toast(r.error||r.message||'Syncing saves'); if(!r.error) poll();
+  };
+}
+
+function renderSaveSyncStatus(el,s){
+  if(!el) return;
+  const last=s.last||{};
+  const peers=(s.peers||[]).filter(p=>p.sync_saves);
+  const stamp=v=>String(v||'').replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)?.*$/,'$1-$2-$3 $4:$5 UTC');
+  const when=stamp(last.finished);
+  el.innerHTML=`<div class="dim" style="font-size:12px;margin-top:8px">Linked ROMarrs syncing: ${peers.length
+      ?peers.map(p=>esc(p.name)).join(', ')
+      :'none yet. Open <b>Sharing</b> on your own device above and tick <b>Sync my game saves</b>.'}</div>
+    ${(s.notes||[]).map(n=>`<div class="dim" style="font-size:12px;margin-top:4px">${esc(n)}</div>`).join('')}
+    <div class="dim" style="font-size:12px;margin-top:8px">${s.running?'Syncing now…'
+      :when?`Last sync ${esc(when)}: ${Number(last.uploaded||0)} sent, `
+        +`${Number(last.downloaded||0)} received, ${Number(last.conflicts||0)} conflict(s)`
+        +((last.errors||[]).length?`, <span style="color:var(--bad)">${esc(last.errors[0])}</span>`:''):''}</div>
+    ${(s.failed||{}).error&&!s.running?`<div style="font-size:12px;margin-top:4px;color:var(--bad)">The last
+      sync did not run: ${esc(s.failed.error)}</div>`:''}
+    ${(()=>{
+      // Files left out of the last pass, with why: a copy still being
+      // written, one too large, or an unfinished copy whose marker to remove.
+      const rows=(last.remotes||[]).flatMap(r=>[...(r.failed||[]).map(x=>[r.remote,x,true]),
+        ...(r.skipped||[]).map(x=>[r.remote,x,false])]);
+      return rows.length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
+        Not synced last time (${rows.length})</summary><div class="compact-list">
+        ${rows.slice(0,100).map(([who,why,bad])=>`<div style="font-size:12px${bad?';color:var(--bad)':''}"
+          class="${bad?'':'dim'}">${esc(who)}: ${esc(why)}</div>`).join('')}</div></details>`:'';
+    })()}
+    ${(last.conflict_list||[]).length?`<div style="margin-top:8px;font-size:12px"><b>Conflicts</b>
+      ${last.conflict_list.slice(0,20).map(c=>`<div class="dim">${esc(c.path)}: kept ${esc(c.kept)}. ${esc(c.detail||'')}</div>`).join('')}</div>`:''}
+    ${(s.backups||[]).length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
+      Backups (${s.backups.length})</summary><div class="compact-list">
+      ${s.backups.slice(0,100).map(b=>`<div class="row" style="gap:8px;align-items:center;font-size:12px">
+        <span style="flex:1">${esc(b.path)} <span class="dim">kept ${esc(stamp(b.kept))}, version
+          ${esc(b.version||'?')}, ${b.reason==='conflict'?`conflict copy from ${b.side==='this device'
+          ?'this device':esc(b.source)}`:`replaced, from ${esc(b.source)}`}</span></span>
+        <button class="mini" data-ssrestore="${esc(b.id)}">Restore</button></div>`).join('')}</div></details>`:''}`;
+}
+
 function sharingEditor(peer){
   const m=document.createElement('div');
   m.className='modal';
@@ -5554,11 +6716,14 @@ function sharingEditor(peer){
         ${opt('none',peer.scope,'Nothing (peered for netplay only)')}
         ${opt('platforms',peer.scope,'Only the platforms I name')}
         ${opt('verified',peer.scope,'Only DAT-verified dumps')}
+        ${opt('libraries',peer.scope,'Only the libraries I pick')}
         ${opt('all',peer.scope,'Everything in my library')}
       </select></div>
-    <div class="field"><label>Platforms (comma separated, for the option above)</label>
+    <div class="field"><label>Platforms (comma separated, for "Only the platforms I name")</label>
       <input type="text" data-f="platforms" data-list="1"
         value="${esc((peer.platforms||[]).join(', '))}" placeholder="snes, n64"></div>
+    <div class="field"><label>Libraries (for "Only the libraries I pick")</label>
+      <div id="p-libs" class="dim" style="font-size:12px">Loading your libraries…</div></div>
     <div class="field"><label>They may</label>
       <select data-f="access">
         ${opt('catalogue',peer.access,'See titles only — they acquire it themselves')}
@@ -5571,10 +6736,40 @@ function sharingEditor(peer){
     <label class="check"><input type="checkbox" data-f="delegate_users"
       ${peer.delegate_users?'checked':''}><span>Their users get this too,
       not just them</span></label>
+    <label class="check"><input type="checkbox" data-f="share_emulators"
+      ${peer.share_emulators?'checked':''}><span>They may install the emulators
+      and BIOS files on this server</span></label>
+    ${peer.kind==='romm'?'':`<label class="check"><input type="checkbox" data-f="share_saves"
+      ${peer.share_saves?'checked':''}><span>They may keep their game saves here
+      (sync saves)</span></label>
+    <label class="check"><input type="checkbox" data-f="sync_saves"
+      ${peer.sync_saves?'checked':''}><span>Sync my game saves with this ROMarr</span></label>`}
+    <div class="field"><label>Their address on your home network (optional)</label>
+      <input type="text" data-f="lan_url" value="${esc(peer.lan_url||'')}"
+        placeholder="http://192.168.1.20:6868">
+      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+        Tried first, so copies run at home-network speed when you are home.</div></div>
     <div class="foot">
+      <button class="btn ghost" id="p-mine" title="Share everything, allow downloads, emulators and save sync">This is my own device</button>
       <button class="btn ghost sp" data-close>Cancel</button>
       <button class="btn" id="p-save">Save</button></div></div>`;
   document.body.append(m);
+  j('/api/v1/library/config').catch(()=>({items:[]})).then(cfg=>{
+    const box=m.querySelector('#p-libs');
+    if(!box||!box.isConnected) return;
+    const names=[...new Set((cfg.items||[]).map(l=>l.name).filter(Boolean))];
+    const chosen=new Set(peer.libraries||[]);
+    box.innerHTML=names.length?names.map(n=>`<label class="check" style="margin:2px 0">
+      <input type="checkbox" data-lib="${esc(n)}"${chosen.has(n)?' checked':''}><span>${esc(n)}</span></label>`).join('')
+      :'No named libraries are configured.';
+  });
+  m.querySelector('#p-mine').onclick=()=>{
+    m.querySelector('[data-f="scope"]').value='all';
+    m.querySelector('[data-f="access"]').value='fetch';
+    m.querySelector('[data-f="share_emulators"]').checked=true;
+    const keep=m.querySelector('[data-f="share_saves"]'); if(keep) keep.checked=true;
+    toast('Set to share everything with your own device. Press Save to keep it.');
+  };
   m.onclick=e=>{ if(e.target===m||e.target.dataset.close!==undefined) closeModal(); };
   m.querySelector('#p-save').onclick=async()=>{
     const f=readForm();
@@ -5582,7 +6777,10 @@ function sharingEditor(peer){
       headers:{'content-type':'application/json'},
       body:JSON.stringify({peer_id:peer.peer_id,scope:f.scope,
         access:f.access,platforms:f.platforms,
-        delegate_users:f.delegate_users})});
+        delegate_users:f.delegate_users,share_emulators:f.share_emulators,
+        ...(peer.kind==='romm'?{}:{share_saves:!!f.share_saves,sync_saves:!!f.sync_saves}),
+        lan_url:f.lan_url||'',
+        libraries:[...m.querySelectorAll('[data-lib]:checked')].map(x=>x.dataset.lib)})});
     closeModal(); toast(r.error||'Saved'); go('peers');
   };
 }
@@ -6282,6 +7480,466 @@ RENDER.agents=async()=>{
     $('#mcp-copy').onclick=async()=>{try{await navigator.clipboard.writeText(config());toast('Copied connection example');}catch{toast('Copy failed');}};
 };
 
+// Handheld Sync: the built-in plugin that brings RetroBridge's curate, project
+// and deploy workflow to ROMarr. Every RomM read, projection and push is a job
+// on the server; this page starts jobs and polls /api/v1/handheld/job.
+let HH_TIMER=null, HH_TAB='overview', HH_TABLE='', HH_LAST_JOB=null;
+const hhCur=v=>activePage==='handheld'&&pageVersion===v;
+const hhPost=(url,body)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify(body||{})}).then(async r=>{const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('HTTP '+r.status)); return d;});
+const hhList=v=>String(v||'').split(/[\s,]+/).map(s=>s.trim()).filter(Boolean);
+const hhJson=(text,fallback)=>{const t=String(text||'').trim(); if(!t) return fallback; return JSON.parse(t);};
+RENDER.handheld=async()=>{
+  const version=pageVersion;
+  if(HH_TIMER){clearInterval(HH_TIMER);HH_TIMER=null;}
+  $('#page').innerHTML='<div class="empty">Loading Handheld Sync…</div>';
+  let cat;
+  try{ cat=await j('/api/v1/plugins/builtin'); if(cat&&cat.error) throw new Error(cat.error); }
+  catch(e){
+    // A failed read is not the same as "switched off": say what went wrong.
+    if(hhCur(version)){ $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}
+      <div class="row" style="justify-content:center"><button class="btn" id="hh-retry">Try again</button></div></div>`;
+      $('#hh-retry').onclick=()=>{ if(hhCur(version)) RENDER.handheld(); }; }
+    return;
+  }
+  if(!hhCur(version)) return;
+  const plugin=(cat.plugins||[]).find(p=>p.slug==='handheld-sync')||{};
+  const about=`<p class="help">${esc(plugin.summary||'')}</p>
+    <p class="help">${esc(plugin.credit||'')} ${esc(plugin.licence_note||'')}</p>`;
+  if(!plugin.enabled){
+    $('#page').innerHTML=`<div class="card"><h3>Handheld Sync</h3>${about}
+      <div class="row"><button class="btn" id="hh-on">Turn on Handheld Sync</button>
+      <a class="btn ghost" href="${esc(plugin.upstream_url||'https://github.com/gerpy/retrobridge')}" target="_blank" rel="noopener noreferrer">RetroBridge on GitHub</a></div></div>`;
+    $('#hh-on').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:true});
+      toast('Handheld Sync is on'); if(hhCur(version)) RENDER.handheld();}catch(e){toast(e.message);}};
+    return;
+  }
+  let st, presets, tables;
+  try{
+    [st,presets,tables]=await Promise.all([j('/api/v1/handheld/status'),j('/api/v1/handheld/presets'),j('/api/v1/handheld/mappings')]);
+    if(st.error) throw new Error(st.error);
+  }catch(e){ if(hhCur(version)) $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}</div>`; return; }
+  if(!hhCur(version)) return;
+  let names=(tables.tables||[]).map(t=>t.name);
+  let paintSeq=0;
+  // True while the same page and the same tab view are on screen: a late
+  // answer must not write into a view the user has left.
+  const still=seq=>hhCur(version)&&seq===paintSeq;
+  const opts=(list,sel)=>list.map(n=>`<option value="${esc(n)}"${n===sel?' selected':''}>${esc(n)}</option>`).join('');
+  const tabs=[['overview','Overview'],['project','Projections'],['deploy','Deploy'],['mappings','Mappings'],['tools','Collection tools'],['audits','Audits']];
+  const jobBox=`<div class="card" id="hh-job-card"><h3>Current job</h3><div id="hh-job" class="help">No job yet.</div>
+    <div class="row"><button class="btn ghost" id="hh-cancel">Cancel job</button><button class="btn ghost" id="hh-reset">Reset stuck job</button></div></div>`;
+  const presetRows=(kind)=>(presets[kind]||[]).map(p=>`<tr><td>${esc(p.name)}</td>
+    <td>${esc(p.target||p.source||'')}</td><td>${esc(p.mapping||(p.endpoints&&((p.endpoints.lan||{}).host||(p.endpoints.wan||{}).host))||'')}</td>
+    <td class="rowact" style="flex-wrap:wrap;gap:4px">
+    <button class="btn ghost" data-hh-edit="${esc(kind)}" data-name="${esc(p.name)}">Edit</button>
+    ${kind.startsWith('project')?`<button class="btn ghost" data-hh-plan="${esc(kind)}" data-name="${esc(p.name)}">Dry run</button>
+      <button class="btn" data-hh-apply="${esc(kind)}" data-name="${esc(p.name)}">Apply</button>`
+     :`<button class="btn ghost" data-hh-test="${esc(kind)}" data-name="${esc(p.name)}">Test SFTP</button>
+      <button class="btn ghost" data-hh-dry="${esc(kind)}" data-name="${esc(p.name)}">Dry run</button>
+      <button class="btn" data-hh-push="${esc(kind)}" data-name="${esc(p.name)}">Push</button>`}
+    <button class="btn ghost" data-hh-copy="${esc(kind)}" data-name="${esc(p.name)}">Copy for ${kind.endsWith('rom')?'BIOS':'ROMs'}</button>
+    <button class="btn ghost" data-hh-del="${esc(kind)}" data-name="${esc(p.name)}">Delete</button></td></tr>`).join('')
+    ||'<tr><td colspan="4" class="help">No presets yet.</td></tr>';
+  const projectForm=(kind)=>`<details class="adv"><summary>New or edited ${kind==='project-rom'?'ROM':'BIOS'} projection preset</summary>
+    <div class="grid2">
+      <label>Name<input id="${kind}-name"></label>
+      <label>Folder under the projections folder<input id="${kind}-target" placeholder="RG35XX"></label>
+      <label>Mapping table<select id="${kind}-mapping">${opts(names.filter(n=>n.startsWith(kind==='project-rom'?'roms-':'bios-')))}</select></label>
+      <label>Platforms<select id="${kind}-pmode"><option value="all">All platforms</option><option value="include">Only these</option><option value="exclude">All but these</option></select></label>
+      <label>Platform slugs (comma separated)<input id="${kind}-pslugs" placeholder="gba, snes, psx"></label>
+      ${kind==='project-rom'?`<label>Multi-disc games<select id="${kind}-multi">
+        <option value="folder">One folder per game</option><option value="folder-m3u">One folder per game, named Game.m3u (ES-DE)</option>
+        <option value="m3u-root">.m3u at the system root, discs in a hidden folder</option><option value="flat">Flat, all files side by side</option></select></label>
+      <label>Protected packs to switch off (comma separated)<input id="${kind}-packs" placeholder="frontends"></label>`:''}
+    </div>
+    ${kind==='project-rom'?`<label>Collections and arcade routing (JSON, optional)
+      <textarea id="${kind}-adv" rows="6" placeholder='{"collections":{"blocks":[{"all":["Favourites"],"none":["Hacks"]}],"scope":"platforms"},"arcade":{"sources":{"mame":{"enabled":false}},"priority":["fbneo","mame"],"overrides":{}}}'></textarea></label>`:''}
+    <div class="row"><button class="btn" data-hh-save="${kind}">Save preset</button></div></details>`;
+  const deployForm=(kind)=>`<details class="adv"><summary>New or edited ${kind==='deploy-rom'?'ROM':'BIOS'} deploy preset</summary>
+    <div class="grid2">
+      <label>Name<input id="${kind}-name"></label>
+      <label>Projection folder to push<input id="${kind}-source" placeholder="RG35XX"></label>
+      <label>SSH user<input id="${kind}-user" placeholder="root"></label>
+      <label>SSH password<input id="${kind}-pass" type="password" autocomplete="new-password" placeholder="leave empty to keep"></label>
+      <label>Device folder<input id="${kind}-path" placeholder="${kind==='deploy-rom'?'/userdata/roms':'/userdata/bios'}"></label>
+      <label>Address to use<select id="${kind}-use"><option value="lan">LAN</option><option value="wan">WAN</option></select></label>
+      <label>LAN host<input id="${kind}-lanhost" placeholder="192.168.1.50"></label>
+      <label>LAN port and bandwidth limit<input id="${kind}-lanport" placeholder="22, off"></label>
+      <label>WAN host (Tailscale etc.)<input id="${kind}-wanhost"></label>
+      <label>WAN port and bandwidth limit<input id="${kind}-wanport" placeholder="22, 2M"></label>
+      <label>SSH host keys (required; one line per address, from <code>ssh-keyscan host</code>)<textarea id="${kind}-keys" rows="2" spellcheck="false" placeholder="192.168.1.50 ssh-ed25519 AAAA..."></textarea></label>
+      ${kind==='deploy-rom'?`<label>Stop once this many files are deleted (0 or more; rclone may delete up to this many before it stops)<input id="${kind}-maxdel" type="number" min="0" step="1" value="200"></label>`:''}
+      <label>Exclude templates<span>${Object.keys(st.templates||{}).map(t=>`<label class="inline"><input type="checkbox" data-hh-tpl="${kind}" value="${esc(t)}"> ${esc(t)}</label>`).join(' ')}</span></label>
+    </div>
+    <label>Per-system excludes (JSON, optional)<textarea id="${kind}-excl" rows="3" placeholder='{"psx":["*.sbi"]}'></textarea></label>
+    <div class="row"><button class="btn" data-hh-save="${kind}">Save preset</button></div></details>`;
+  const table=(kind,title,cols)=>`<div class="card"><h3>${title}</h3>
+    <table class="tbl"><thead><tr><th>Name</th><th>${cols[0]}</th><th>${cols[1]}</th><th></th></tr></thead><tbody>${presetRows(kind)}</tbody></table>
+    ${kind.startsWith('project')?projectForm(kind):deployForm(kind)}</div>`;
+  let s=st.settings||{};
+  const views={
+    overview:()=>`<div class="card"><h3>Handheld Sync</h3>${about}
+      <div class="grid2"><label>Projections folder (same disk as the library)<input id="hh-root" value="${esc(s.projections_root)}" placeholder="${esc(s.suggested_projections_root)}"></label>
+      <label>RomM address (optional; ROMarr's RomM is used when empty)<input id="hh-romm" value="${esc(s.romm_url)}"></label>
+      <label>RomM API token (optional, needs collections.write to create collections)<input id="hh-token" type="password" autocomplete="off" placeholder="${s.romm_token_set?'saved; type to replace':''}"></label></div>
+      ${s.secrets_problem?`<div class="panel-note">${esc(s.secrets_problem)}</div>`:''}
+      <div class="row"><button class="btn" id="hh-save-settings">Save</button>
+      <button class="btn ghost" id="hh-health">Run health check</button><button class="btn ghost" id="hh-purge">Purge temp files and history</button>
+      <button class="btn ghost" id="hh-off">Turn off Handheld Sync</button></div>
+      <div id="hh-health-out"></div></div>`,
+    project:()=>table('project-rom','ROM projections',['Folder','Mapping'])+table('project-bios','BIOS projections',['Folder','Mapping']),
+    deploy:()=>(st.rclone?'':'<div class="panel-note">rclone is not installed, so pushing to a device is off.</div>')
+      +table('deploy-rom','ROM deploys',['Pushes','Host'])+table('deploy-bios','BIOS deploys',['Pushes','Host']),
+    mappings:()=>`<div class="card"><h3>OS folder mapping tables</h3>
+      <p class="help">One line per platform: RomM slug, a tab, the device folder. BIOS tables use <code>.</code> for the BIOS root and <code>-</code> to skip.</p>
+      <div class="row"><select id="hh-table">${opts(names,HH_TABLE)}</select><input id="hh-newtable" placeholder="roms-mydevice"></div>
+      <div id="hh-table-note" class="help"></div>
+      <textarea id="hh-table-text" rows="16" spellcheck="false"></textarea>
+      <div class="row"><button class="btn" id="hh-table-save">Save table</button><button class="btn ghost" id="hh-table-restore">Restore default</button>
+      <button class="btn ghost" id="hh-table-del">Delete table</button></div></div>
+      <div class="card"><h3>Protected folders</h3><p class="help">Folders on the device that are never written to or deleted, grouped in <code>[packs]</code>.</p>
+      <textarea id="hh-prot" rows="10" spellcheck="false"></textarea>
+      <div class="row"><button class="btn" id="hh-prot-save">Save</button><button class="btn ghost" id="hh-prot-restore">Restore default</button></div></div>`,
+    tools:()=>`<div class="card"><h3>Lists and set maths</h3>
+      <p class="help">A selection is a JSON expression: <code>{"collection":"Favourites"}</code>, <code>{"platform":"gba"}</code>, or <code>{"op":"and|or|not","of":[...]}</code>. Empty means the whole catalogue.</p>
+      <div class="grid2"><label>Selection A<input id="hh-a" placeholder='{"collection":"Favourites"}'></label>
+      <label>Selection B<input id="hh-b" placeholder='{"platform":"gba"}'></label>
+      <label>Operation<select id="hh-op"><option value="a-b">A minus B</option><option value="b-a">B minus A</option><option value="and">In both</option><option value="or">In either</option></select></label>
+      <label>Match games<select id="hh-mode"><option value="strict">Strict (same RomM entry)</option><option value="editorial">Editorial (same game)</option></select></label>
+      <label>Format<select id="hh-fmt"><option value="txt">Text list</option><option value="tsv">TSV</option></select></label></div>
+      <div class="row"><button class="btn ghost" id="hh-export">Export selection A</button><button class="btn" id="hh-setops">Compare A and B</button></div></div>
+      <div class="card"><h3>Build a collection from sets</h3>
+      <div class="row">${Object.keys(st.templates_builder||{}).map(t=>`<span class="chip" data-hh-tplb="${esc(t)}">${esc(t)}</span>`).join('')}</div>
+      <textarea id="hh-expr" rows="5" spellcheck="false"></textarea>
+      <div class="grid2"><label>Only these platforms (optional)<input id="hh-bplat"></label><label>New collection name<input id="hh-bname"></label></div>
+      <div class="row"><button class="btn ghost" id="hh-bprev">Preview</button><button class="btn" id="hh-bmake">Create in RomM</button></div></div>
+      <div class="card"><h3>Import a list as a collection</h3>
+      <p class="help">One game per line as <code>[platform] file name | title</code>, or a TSV with a platform column. Lines starting with # are skipped.</p>
+      <textarea id="hh-list" rows="8" spellcheck="false"></textarea>
+      <div class="grid2"><label class="inline"><input type="checkbox" id="hh-strict"> Exact file names only</label><label>New collection name<input id="hh-iname"></label></div>
+      <div class="row"><button class="btn ghost" id="hh-iprev">Check the list</button><button class="btn" id="hh-imake">Create in RomM</button></div></div>`,
+    audits:()=>`<div class="card"><h3>Audits</h3><p class="help">Read-only checks of the RomM catalogue and library. Results appear under Current job.</p>
+      <div class="row"><button class="btn ghost" data-hh-audit="coverage">Coverage and orphans</button>
+      <button class="btn ghost" data-hh-audit="duplicates">Duplicates</button><button class="btn ghost" data-hh-audit="hygiene">Catalogue hygiene</button>
+      <button class="btn ghost" data-hh-audit="arcade-sources">Arcade sources and clashes</button></div>
+      <div class="grid2"><label>Arcade source A<input id="hh-arc-a" placeholder="fbneo"></label><label>Arcade source B<input id="hh-arc-b" placeholder="mame"></label></div>
+      <div class="row"><button class="btn" data-hh-audit="arcade">Compare arcade sources</button></div></div>`,
+  };
+  const paint=()=>{
+    paintSeq++;
+    $('#page').innerHTML=`<div class="card"><div class="cat-bar" role="tablist" aria-label="Handheld Sync" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabs.map(([id,label])=>
+      `<button type="button" role="tab" class="chip${HH_TAB===id?' on':''}" aria-selected="${HH_TAB===id}" data-hh-tab="${id}">${esc(label)}</button>`).join('')}</div></div>${views[HH_TAB]()}${jobBox}`;
+    wire();
+    if(HH_LAST_JOB) showJob(HH_LAST_JOB);
+  };
+  const showJob=d=>{
+    HH_LAST_JOB=d;
+    const el=$('#hh-job'); if(!el) return;
+    const job=d.job;
+    if(!job){el.textContent='No job yet.';return;}
+    const prog=Array.isArray(job.progress)?` ${job.progress[0]}/${job.progress[1]??'?'}`:(job.progress&&job.progress.bytes!=null?` ${Math.round(job.progress.bytes/1048576)} MB of ${Math.round((job.progress.totalBytes||0)/1048576)} MB`:'');
+    let out=`<b>${esc(job.name)}</b>: ${esc(job.state)}${esc(prog)} ${esc(job.message||'')}`;
+    const r=job.result;
+    if(r&&typeof r==='object'){
+      if(r.warning) out+=`<div class="panel-note">${esc(r.warning)}</div>`;
+      if(r.text!=null){out+=`<p>${esc(r.count)} entries</p><textarea rows="10" readonly>${esc(r.text)}</textarea>`;}
+      else out+=`<pre style="max-height:420px;overflow:auto;white-space:pre-wrap">${esc(JSON.stringify(r,null,1))}</pre>`;
+    }
+    el.innerHTML=out;
+  };
+  const poll=async()=>{
+    if(!hhCur(version)){clearInterval(HH_TIMER);HH_TIMER=null;return;}
+    const d=await j('/api/v1/handheld/job').catch(()=>null); if(!d||!hhCur(version)) return;
+    showJob(d);
+    if(!d.job||d.job.state!=='running'){clearInterval(HH_TIMER);HH_TIMER=null;}
+  };
+  const startPoll=()=>{if(HH_TIMER) clearInterval(HH_TIMER); HH_TIMER=setInterval(poll,2000); poll();};
+  const go2=async(url,body,msg)=>{try{const d=await hhPost(url,body); if(!hhCur(version)) return d; if(msg) toast(msg); startPoll(); return d;}catch(e){if(hhCur(version)) toast(e.message);}};
+  const reload=async()=>{
+    try{ const [p,t]=await Promise.all([j('/api/v1/handheld/presets'),j('/api/v1/handheld/mappings')]);
+      if(!hhCur(version)) return;
+      presets=p; tables=t; names=(tables.tables||[]).map(x=>x.name); paint();
+    }catch(e){ if(hhCur(version)) toast(e.message); }
+  };
+  const fill=(kind,p)=>{
+    const set=(id,v)=>{const el=$('#'+kind+'-'+id); if(el) el.value=v==null?'':v;};
+    set('name',p.name);
+    if(kind.startsWith('project')){
+      set('target',p.target); set('mapping',p.mapping); set('pmode',(p.platforms||{}).mode||'all');
+      set('pslugs',((p.platforms||{}).slugs||[]).join(', '));
+      if(kind==='project-rom'){set('multi',p.multidisc||'folder'); set('packs',(p.disabled_packs||[]).join(', '));
+        set('adv',JSON.stringify({collections:p.collections||{},arcade:p.arcade||{}},null,1));}
+    }else{
+      const e=p.endpoints||{}, lan=e.lan||{}, wan=e.wan||{};
+      set('source',p.source); set('user',p.user); set('path',p.remote_path); set('use',p.use||'lan');
+      set('lanhost',lan.host); set('lanport',[lan.port||22,lan.bwlimit||''].filter(Boolean).join(', '));
+      set('wanhost',wan.host); set('wanport',[wan.port||22,wan.bwlimit||''].filter(Boolean).join(', '));
+      set('maxdel',p.max_delete??200); set('excl',p.excludes?JSON.stringify(p.excludes):'');
+      set('keys',p.known_hosts||'');
+      document.querySelectorAll(`[data-hh-tpl="${kind}"]`).forEach(c=>c.checked=(p.templates||[]).includes(c.value));
+    }
+    const det=$('#'+kind+'-name').closest('details'); if(det) det.open=true;
+    $('#'+kind+'-name').dataset.previous=p.name;
+  };
+  const collect=kind=>{
+    const v=id=>{const el=$('#'+kind+'-'+id); return el?el.value.trim():'';};
+    const raw=id=>{const el=$('#'+kind+'-'+id); return el?el.value:'';};
+    const p={name:v('name')};
+    if(kind.startsWith('project')){
+      Object.assign(p,{target:v('target')||v('name'),mapping:v('mapping'),platforms:{mode:v('pmode'),slugs:hhList(v('pslugs'))}});
+      if(kind==='project-rom'){Object.assign(p,{multidisc:v('multi'),disabled_packs:hhList(v('packs'))},hhJson(v('adv'),{}));}
+      return p;
+    }
+    const ep=(host,portbw)=>{const [port,bw]=String(portbw||'').split(',').map(x=>x.trim()); return host?{host,port:Number(port||22),bwlimit:bw||''}:{};};
+    Object.assign(p,{source:v('source'),user:v('user'),remote_path:v('path'),use:v('use'),
+      endpoints:{lan:ep(v('lanhost'),v('lanport')),wan:ep(v('wanhost'),v('wanport'))},
+      templates:[...document.querySelectorAll(`[data-hh-tpl="${kind}"]:checked`)].map(c=>c.value),
+      excludes:hhJson(v('excl'),{}),known_hosts:v('keys')});
+    if(kind==='deploy-rom'){
+      const md=v('maxdel');
+      if(md!==''&&!/^\d+$/.test(md)) throw new Error('Stop once this many files are deleted: give a whole number, 0 or more');
+      p.max_delete=md===''?200:Number(md);
+    }
+    // The password is sent exactly as typed: spaces are part of it.
+    if(raw('pass')) p.password=raw('pass');
+    return p;
+  };
+  const tool=body=>go2('/api/v1/handheld/tools',body,'Started');
+  const wire=()=>{
+    const seq=paintSeq;
+    document.querySelectorAll('[data-hh-tab]').forEach(el=>el.onclick=()=>{HH_TAB=el.dataset.hhTab;paint();});
+    $('#hh-cancel').onclick=()=>hhPost('/api/v1/handheld/job/cancel').then(()=>toast('Asked the job to stop')).catch(e=>toast(e.message));
+    $('#hh-reset').onclick=()=>hhPost('/api/v1/handheld/job/reset').then(()=>{toast('Job reset');poll();}).catch(e=>toast(e.message));
+    document.querySelectorAll('[data-hh-save]').forEach(el=>el.onclick=async()=>{
+      const kind=el.dataset.hhSave; let preset;
+      try{preset=collect(kind);}catch(e){toast(e instanceof SyntaxError?'The JSON box is not valid JSON':e.message);return;}
+      try{await hhPost('/api/v1/handheld/presets/save',{kind,preset,previous_name:$('#'+kind+'-name').dataset.previous||''});
+        if(hhCur(version)){toast('Saved');reload();}}catch(e){if(hhCur(version)) toast(e.message);}
+    });
+    document.querySelectorAll('[data-hh-edit]').forEach(el=>el.onclick=()=>{
+      const kind=el.dataset.hhEdit; const p=(presets[kind]||[]).find(x=>x.name===el.dataset.name); if(p) fill(kind,p);});
+    document.querySelectorAll('[data-hh-del]').forEach(el=>el.onclick=async()=>{
+      if(!confirm(`Delete preset ${el.dataset.name}? Files already on disk or on the device stay.`)) return;
+      try{await hhPost('/api/v1/handheld/presets/delete',{kind:el.dataset.hhDel,name:el.dataset.name});reload();}catch(e){toast(e.message);}});
+    document.querySelectorAll('[data-hh-copy]').forEach(el=>el.onclick=async()=>{
+      const kind=el.dataset.hhCopy, to=kind.endsWith('rom')?kind.replace('rom','bios'):kind.replace('bios','rom');
+      const nn=prompt('Name for the copy',el.dataset.name+(to.endsWith('bios')?' BIOS':' ROMs')); if(!nn) return;
+      try{await hhPost('/api/v1/handheld/presets/copy',{kind,name:el.dataset.name,to_kind:to,new_name:nn});toast('Copied; check its folders before using it');reload();}catch(e){toast(e.message);}});
+    const projKind=k=>k==='project-bios'?'bios':'rom';
+    document.querySelectorAll('[data-hh-plan]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/project',{kind:projKind(el.dataset.hhPlan),name:el.dataset.name,apply:false},'Dry run started'));
+    document.querySelectorAll('[data-hh-apply]').forEach(el=>el.onclick=()=>{
+      if(!confirm(`Apply ${el.dataset.name}? Files this preset made before and no longer selects are removed from the projection folder.`)) return;
+      go2('/api/v1/handheld/project',{kind:projKind(el.dataset.hhApply),name:el.dataset.name,apply:true},'Apply started');});
+    document.querySelectorAll('[data-hh-test]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/deploy/test',{kind:el.dataset.hhTest,name:el.dataset.name},'Testing'));
+    document.querySelectorAll('[data-hh-dry]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/deploy',{kind:el.dataset.hhDry,name:el.dataset.name,dry_run:true},'Dry run started'));
+    document.querySelectorAll('[data-hh-push]').forEach(el=>el.onclick=()=>{
+      const rom=el.dataset.hhPush==='deploy-rom';
+      if(!confirm(rom?`Push ${el.dataset.name}? Files on the device that are not in the projection are deleted (protected folders and excludes are left alone). Run a dry run first if unsure.`:`Copy the BIOS files of ${el.dataset.name} to the device?`)) return;
+      go2('/api/v1/handheld/deploy',{kind:el.dataset.hhPush,name:el.dataset.name,dry_run:false},'Push started');});
+    document.querySelectorAll('[data-hh-audit]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/audit',{audit:el.dataset.hhAudit,a:($('#hh-arc-a')||{}).value,b:($('#hh-arc-b')||{}).value},'Audit started'));
+    if(HH_TAB==='overview'){
+      $('#hh-save-settings').onclick=async()=>{const body={projections_root:$('#hh-root').value.trim(),romm_url:$('#hh-romm').value.trim()};
+        if($('#hh-token').value) body.romm_api_token=$('#hh-token').value;
+        // The fields are locked while the save runs, so nothing typed after
+        // pressing Save is lost when the saved values are painted back.
+        const locked=['#hh-root','#hh-romm','#hh-token','#hh-save-settings'].map(q=>$(q)).filter(Boolean);
+        locked.forEach(el=>el.disabled=true);
+        try{const saved=await hhPost('/api/v1/handheld/settings',body);
+          if(!hhCur(version)) return;
+          // Keep what the server saved, so another tab and back shows it.
+          s=saved; st.settings=saved; toast('Saved'); if(still(seq)) paint();
+        }catch(e){if(hhCur(version)) toast(e.message);}
+        finally{locked.forEach(el=>{if(el.isConnected) el.disabled=false;});}};
+      $('#hh-health').onclick=async()=>{const d=await j('/api/v1/handheld/health').catch(e=>({checks:[],error:e.message}));
+        if(!still(seq)) return;
+        $('#hh-health-out').innerHTML=d.error?`<div class="panel-note">${esc(d.error)}</div>`:
+          `<table class="tbl"><tbody>${(d.checks||[]).map(c=>`<tr><td>${esc(c.check)}</td><td>${esc(c.state)}</td><td>${esc(c.detail)}</td></tr>`).join('')}</tbody></table>`;};
+      $('#hh-purge').onclick=()=>hhPost('/api/v1/handheld/purge').then(d=>{if(hhCur(version)) toast(`Removed ${d.temp_files_removed} temporary files`);}).catch(e=>{if(hhCur(version)) toast(e.message);});
+      $('#hh-off').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:false}); if(hhCur(version)) RENDER.handheld();}catch(e){if(hhCur(version)) toast(e.message);}};
+    }
+    if(HH_TAB==='mappings'){
+      // Each read gets a number; only the newest one for this view may fill
+      // the editor, and a failed read leaves Save off so a blank box can
+      // never be written over a table.
+      let loadSeq=0, loaded=false;
+      const saveBtn=$('#hh-table-save'), note=$('#hh-table-note');
+      const load=async()=>{const n=$('#hh-table').value; if(!n) return; HH_TABLE=n;
+        const mine=++loadSeq; loaded=false; saveBtn.disabled=!$('#hh-newtable').value.trim(); note.textContent='Loading…';
+        let d;
+        try{ d=await j('/api/v1/handheld/mapping?name='+encodeURIComponent(n)); if(d&&d.error) throw new Error(d.error); }
+        catch(e){ if(still(seq)&&mine===loadSeq){ note.textContent=`Could not read ${n}: ${e.message}. Save stays off until it loads.`; $('#hh-table-text').value=''; } return; }
+        if(!still(seq)||mine!==loadSeq) return;
+        $('#hh-table-text').value=d.text||''; note.textContent=''; loaded=true; saveBtn.disabled=false;};
+      $('#hh-table').onchange=load; load();
+      // A new table name saves the box as a new table, so it needs no read.
+      $('#hh-newtable').oninput=()=>{ saveBtn.disabled=!($('#hh-newtable').value.trim()||loaded); };
+      j('/api/v1/handheld/protected').then(d=>{if(still(seq)) $('#hh-prot').value=d.text||'';}).catch(e=>{if(still(seq)) toast(e.message);});
+      const tname=()=>$('#hh-newtable').value.trim()||$('#hh-table').value;
+      saveBtn.onclick=async()=>{const name=tname(); try{const d=await hhPost('/api/v1/handheld/mappings/save',{name,text:$('#hh-table-text').value});
+        if(!hhCur(version)) return;
+        if(d.ok===false){toast((d.errors||[]).slice(0,3).join('; '));return;} toast('Saved'); HH_TABLE=name; reload();}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-table-restore').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/restore',{name:$('#hh-table').value}); if(!still(seq)) return; if(d.ok===false) toast(d.error); else load();}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-table-del').onclick=async()=>{if(!confirm('Delete this table?')) return; try{await hhPost('/api/v1/handheld/mappings/delete',{name:$('#hh-table').value}); if(hhCur(version)){HH_TABLE=''; reload();}}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-prot-save').onclick=()=>hhPost('/api/v1/handheld/protected/save',{text:$('#hh-prot').value}).then(()=>{if(hhCur(version)) toast('Saved');}).catch(e=>{if(hhCur(version)) toast(e.message);});
+      $('#hh-prot-restore').onclick=()=>hhPost('/api/v1/handheld/protected/restore').then(()=>{if(!hhCur(version)) return; toast('Restored'); if(still(seq)) paint();}).catch(e=>{if(hhCur(version)) toast(e.message);});
+    }
+    if(HH_TAB==='tools'){
+      const sel=id=>{try{return hhJson($('#'+id).value,null);}catch(e){toast('Selection '+id.slice(-1).toUpperCase()+' is not valid JSON');throw e;}};
+      $('#hh-export').onclick=()=>{try{tool({tool:'export',selection:sel('hh-a'),format:$('#hh-fmt').value});}catch(e){}};
+      $('#hh-setops').onclick=()=>{try{tool({tool:'setops',a:sel('hh-a'),b:sel('hh-b'),op:$('#hh-op').value,mode:$('#hh-mode').value,format:$('#hh-fmt').value});}catch(e){}};
+      document.querySelectorAll('[data-hh-tplb]').forEach(el=>el.onclick=()=>{$('#hh-expr').value=JSON.stringify((st.templates_builder||{})[el.dataset.hhTplb],null,1);});
+      const build=create=>{let expr; try{expr=JSON.parse($('#hh-expr').value);}catch(e){toast('The expression is not valid JSON');return;}
+        tool({tool:create?'build-create':'build-preview',expression:expr,platforms:hhList($('#hh-bplat').value),mode:$('#hh-mode').value,name:$('#hh-bname').value.trim()});};
+      $('#hh-bprev').onclick=()=>build(false); $('#hh-bmake').onclick=()=>build(true);
+      const imp=create=>tool({tool:create?'import-create':'import-preview',text:$('#hh-list').value,strict:$('#hh-strict').checked,name:$('#hh-iname').value.trim()});
+      $('#hh-iprev').onclick=()=>imp(false); $('#hh-imake').onclick=()=>imp(true);
+    }
+  };
+  paint(); startPoll();
+};
+/* ---------------- capability directory ---------------- */
+// One place for everything ROMarr can do: built-in features, built-in plugins
+// and ROM Hub plugins (official, community and newly published), grouped by
+// what they do. Each card carries the one action that gets it going.
+const CAP_OS_MARK={yes:'✓',limited:'◐',server:'⇄',no:'✕'};
+const CAP_OS_WORD={yes:'works',limited:'works with limits',server:'through your ROMarr server',no:'not available'};
+const CAP_DOCS='https://github.com/BlizzHacker/romarr/blob/main/docs/';
+RENDER.capabilities=async()=>{
+  const version=typeof pageVersion==='number'?pageVersion:null;
+  const current=()=>version===null||(version===pageVersion&&activePage==='capabilities');
+  const p=$('#page');
+  const st={q:'',group:'',kind:'',os:'',status:'',platform:''};
+  const groupArg=String(ROUTE_ARGS[0]||'');
+  if(/^[a-z]+$/.test(groupArg)) st.group=groupArg;
+  let data=null, seq=0, timer=null;
+  p.innerHTML=`<div class="card" id="cap-head"><h3>Everything ROMarr can do</h3>
+    <p class="help" id="cap-sum">Reading features and plugins…</p>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <input id="cap-q" type="search" maxlength="120" style="flex:2;min-width:220px"
+        placeholder="Search: handheld, BIOS, Discord, PSX, debrid…" aria-label="Search capabilities">
+      <select id="cap-kind" aria-label="Kind"><option value="">Built in and plugins</option>
+        <option value="feature">Built in</option><option value="plugin">All plugins</option>
+        <option value="official">Official plugins</option><option value="unofficial">Community plugins</option></select>
+      <select id="cap-os" aria-label="Works on"><option value="">Any platform</option></select>
+      <select id="cap-status" aria-label="Status"><option value="">Any status</option>
+        <option value="here">Works on this install</option><option value="ready">Ready to use</option>
+        <option value="todo">Needs something from you</option><option value="not_installed">Not installed</option></select>
+      <select id="cap-platform" aria-label="Game system"><option value="">Any game system</option></select>
+    </div>
+    <button class="mini" id="cap-live">Check published official plugins</button>
+    <div class="cat-bar" id="cap-groups" style="border-bottom:0;margin-bottom:0;padding-bottom:0"></div>
+    <p class="help" id="cap-notice" style="display:none"></p></div>
+    <div id="cap-list"><div class="empty">Reading everything ROMarr can do…</div></div>`;
+  const osBadges=it=>Object.entries(data.os_labels||{}).map(([k,label])=>{
+    const v=(it.os||{})[k]||'no';
+    const note=k==='android'?(it.android_note||''):(it.os_note||'');
+    return '<span class="pill cap-os cap-os-'+esc(v)+'" title="'+esc(label+': '+t(CAP_OS_WORD[v]||v)+(note&&v!=='yes'?' — '+note:''))
+      +'" style="opacity:'+(v==='no'?'.45':'1')+'">'+esc(CAP_OS_MARK[v]||'')+' '+esc(label)+'</span>';
+  }).join(' ');
+  const card=it=>{
+    const a=it.action||{};
+    const review=it.id.startsWith('plugin:')&&a.kind==='activate';
+    const primary=a.kind==='none'
+      ?'<span class="help" style="margin:0">'+esc(a.label||'')+'</span>'
+      :'<button class="mini accent" data-cap-go="'+esc(it.id)+'">'+esc(review?'Review in ROM Hub':(a.label||'Open'))+'</button>';
+    const systems=(it.platforms||[]);
+    const caps=(it.capability_labels||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
+    const by=it.author?'<span class="help" style="margin:0"> by '+esc(it.author)+'</span>':'';
+    const more=[];
+    if(it.docs) more.push('<a class="mini" href="'+esc(CAP_DOCS+it.docs)+'" target="_blank" rel="noopener noreferrer">Docs</a>');
+    if(it.repository&&/^https:\/\//.test(it.repository)) more.push('<a class="mini" href="'+esc(it.repository)+'" target="_blank" rel="noopener noreferrer">Source</a>');
+    return `<div class="pcard cap-card" data-cap="${esc(it.id)}">
+      <h4>${esc(it.name)} <span class="pill">${esc(t(it.kind_label||''))}</span>${it.new?' <span class="pill" style="border-color:var(--accent)">New</span>':''}${by}</h4>
+      <div class="desc">${esc(it.summary||'')}</div>
+      ${caps?'<div style="margin-top:6px">'+caps+'</div>':''}
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px">${osBadges(it)}</div>
+      ${systems.length?'<div class="help" style="margin:6px 0 0">'+esc(t('Game systems'))+': '+esc(systems.slice(0,12).join(', '))+(systems.length>12?' +'+(systems.length-12):'')+'</div>':''}
+      <div class="rowact" style="margin-top:8px;flex-wrap:wrap;gap:6px;align-items:center">
+        <span class="${(it.status==='ready'||it.status==='on')?'dot-ok':'dot-off'}"></span>
+        <span class="help" style="margin:0">${esc(t(it.status_label||''))}</span>
+        ${primary}${more.join('')}</div></div>`;
+  };
+  const paintFilters=()=>{
+    const f=data.facets||{};
+    const g=$('#cap-groups');
+    if(g) g.innerHTML='<span class="chip'+(st.group?'':' on')+'" data-cap-group="">'+esc(t('All'))+' '+fmt((data.summary||{}).total)+'</span>'
+      +(f.groups||[]).map(x=>'<span class="chip'+(st.group===x.id?' on':'')+'" data-cap-group="'+esc(x.id)+'" title="'+esc(x.blurb)+'">'
+        +esc(t(x.label))+' '+fmt(x.count)+'</span>').join('');
+    const os=$('#cap-os');
+    if(os&&os.options.length<2) for(const x of f.os||[]){
+      const o=document.createElement('option');o.value=x.id;
+      o.textContent=x.label+(x.id===data.here?' ('+t('this install')+')':'');os.appendChild(o);}
+    const pl=$('#cap-platform');
+    if(pl&&pl.options.length<2) for(const [name,count] of f.platforms||[]){
+      const o=document.createElement('option');o.value=name;o.textContent=name+' ('+count+')';pl.appendChild(o);}
+    document.querySelectorAll('[data-cap-group]').forEach(el=>el.onclick=()=>{st.group=el.dataset.capGroup;refresh();});
+  };
+  const paint=()=>{
+    const s=data.summary||{};
+    const sum=$('#cap-sum');
+    if(sum) sum.textContent=fmt(s.total)+' '+t('capabilities')+': '+fmt(s.features)+' '+t('built in')+', '
+      +fmt(s.plugins)+' '+t('plugins')+' ('+fmt(s.official)+' '+t('official')+', '+fmt(s.unofficial)+' '+t('community')+')'
+      +(s.new?', '+fmt(s.new)+' '+t('newly published'):'')+'. '+fmt(s.ready)+' '+t('ready to use here.');
+    const n=$('#cap-notice');
+    if(n){n.textContent=data.notice||data.error||'';n.style.display=(data.notice||data.error)?'':'none';}
+    paintFilters();
+    const list=$('#cap-list');
+    if(!list) return;
+    const items=data.items||[];
+    if(!items.length){list.innerHTML='<div class="empty">'+esc(t('Nothing matches. Try fewer words or clear a filter.'))+'</div>';return;}
+    const byGroup=new Map();
+    for(const it of items){if(!byGroup.has(it.group))byGroup.set(it.group,[]);byGroup.get(it.group).push(it);}
+    const label=id=>((data.facets||{}).groups||[]).find(x=>x.id===id)||{label:id,blurb:''};
+    list.innerHTML=[...byGroup.entries()].map(([gid,rows])=>`<div class="card"><h3>${esc(t(label(gid).label))}
+      <span class="help" style="font-weight:400">${fmt(rows.length)}</span></h3>
+      <p class="help">${esc(t(label(gid).blurb||''))}</p>
+      <div class="pgrid">${rows.map(card).join('')}</div></div>`).join('')
+      +'<p class="help">'+esc(t('Missing something? Add a community plugin catalogue on the Plugins page, or ask for it with Report an issue or idea.'))+'</p>';
+    list.querySelectorAll('[data-cap-go]').forEach(b=>b.onclick=()=>act(b));
+  };
+  const act=async b=>{
+    const it=(data.items||[]).find(x=>x.id===b.dataset.capGo);
+    if(!it) return;
+    const a=it.action||{};
+    if(a.kind==='open'){go(a.page||'library');return;}
+    if(a.kind==='configure'){return pluginDashboard(it.slug,()=>go('capabilities'+(st.group?'/'+st.group:'')));}
+    if(it.id.startsWith('plugin:')){go('hub');return;}
+    b.disabled=true;b.textContent=t('Working…');
+    let r={};
+    try{
+      const res=await fetch('/api/v1/capabilities/activate',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({id:it.id})});
+      try{r=await res.json();}catch(_){r={};}
+      if(!res.ok&&r.ok!==false) r={ok:false,error:'HTTP '+res.status};
+    }catch(e){r={ok:false,error:e&&e.message?e.message:'ROMarr did not answer.'};}
+    if(!current()) return;
+    if(!r.ok){toast(r.error||t('That did not work. Check the server log.'));b.disabled=false;b.textContent=a.label||'';return;}
+    if(r.warning) toast(r.warning);
+    const next=r.next||{};
+    if(next.configure){toast(t('Done. Here is how to set it up.'));return pluginDashboard(next.configure,()=>go('capabilities'+(st.group?'/'+st.group:'')));}
+    if(next.page){toast(t('Turned on.'));return go(next.page);}
+    refresh();
+  };
+  const refresh=async(live=false)=>{
+    const my=++seq;
+    const qs=new URLSearchParams();
+    for(const [k,v] of Object.entries(st)) if(v) qs.set(k,v);
+    if(live) qs.set('live','1');
+    const d=await j('/api/v1/capabilities?'+qs.toString())
+      .catch(()=>({items:[],facets:{},summary:{},error:t('ROMarr did not answer. Try again in a moment.')}));
+    if(my!==seq||!current()) return;
+    data=d; paint();
+  };
+  const bindSel=(id,key)=>{const el=$(id);if(el){el.value=st[key];el.onchange=()=>{st[key]=el.value;refresh();};}};
+  bindSel('#cap-kind','kind');bindSel('#cap-os','os');bindSel('#cap-status','status');bindSel('#cap-platform','platform');
+  const qi=$('#cap-q');
+  if(qi) qi.oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{st.q=qi.value.trim();refresh();},200);};
+  $('#cap-live').onclick=()=>refresh(true);
+  await refresh();
+};
+
 RENDER.ecosystem=async()=>{
   const d=await j('/api/v1/ecosystem').catch(()=>({categories:{}}));
   const igir=await j('/api/v1/hub/igir').catch(()=>({}));
@@ -6395,18 +8053,52 @@ const installedBuildIdentity=(build,runningVersion='',nightlyRevision='')=>{
     const type=build.type==='release'?'Release'
       :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
     const revision=type==='Release'?build.source_ref.replace(/^refs\/tags\//,''):build.source_revision.slice(0,8);
-    return {known,type,revision,label:type+' · '+revision};
+    return {known,type,revision,label:type+' · '+(type==='Release'?displayStableVersion(revision):revision)};
   }
   const revision=nightlyRevision?nightlyRevision.slice(0,8)
     :build?.version_known!==false&&runningVersion&&runningVersion!=='0.0.0+unknown'?runningVersion:'';
-  const label=nightlyRevision?'Nightly · '+revision:revision?revision+' · channel unverified':'Unverified';
+  const label=nightlyRevision?'Nightly · '+revision:revision?displayStableVersion(revision)+' · channel unverified':'Unverified';
   return {known,type:'Unknown',revision,label};
+};
+const updateChannels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
+const numericDate={year:'numeric',month:'numeric',day:'numeric'};
+const localDay=new Intl.DateTimeFormat(undefined,numericDate);
+const calendarDay=new Intl.DateTimeFormat(undefined,{...numericDate,timeZone:'UTC'});
+const useUsDateSeparators=localDay.resolvedOptions().locale==='en-US';
+const formatDay=(date,formatter=localDay)=>{
+  const formatted=formatter.format(date);
+  return useUsDateSeparators?formatted.replaceAll('/','-'):formatted;
+};
+const buildDate=(value,stamp)=>{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return {label:'—',instant:null};
+  const date=_parseUtc(value+'T00:00:00Z');
+  if(!date||date.toISOString().slice(0,10)!==value)return {label:'—',instant:null};
+  const instant=typeof stamp==='string'&&stamp.startsWith(value+'T')?_parseUtc(stamp):null;
+  return {label:instant?formatDay(instant):formatDay(date,calendarDay),instant};
+};
+const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
+const installedBuildDate=(build,check)=>{
+  const checked=buildDate(check.installed_build_date,check.installed_build_at);
+  return checked.label==='—'
+    ?publicationBuildDate(hasUpdateBuildIdentity(build)?build.source_committed_at:''):checked;
 };
 const buildIdentityLine=(build,runningVersion)=>{
   const {known,type,label}=installedBuildIdentity(build,runningVersion);
   return '<p class="help">Build: <b>'+esc(label)+'</b>'
     +(known?' &middot; <code>'+esc(build.source_ref)+'</code>':'')
     +(type==='Release'?' &middot; <code>'+esc(build.source_revision.slice(0,8))+'</code>':'')+'</p>';
+};
+const statusVersionLabel=(build,runningVersion,installedChannel,check)=>{
+  const channel=updateChannels.find(([id])=>id===installedChannel)?.[1];
+  const {known,type,revision}=installedBuildIdentity(build,runningVersion);
+  const version=type==='Release'?displayStableVersion(revision)
+    :runningVersion&&runningVersion!=='0.0.0+unknown'&&build?.version_known!==false
+      ?displayStableVersion(runningVersion):'';
+  if(!channel)return version||'—';
+  const date=installedBuildDate(build,check).label;
+  const detail=installedChannel==='stable'?version
+    :date!=='—'?date:type==='Release'?version:known?build.source_revision.slice(0,8):'';
+  return channel+(detail?' · '+detail:'');
 };
 const autoApplyDetail=(settings,install)=>{
   const st=settings||{},kind=(install||{}).kind;
@@ -6456,6 +8148,17 @@ const statsUpdateMessage=(stats,update)=>{
     +esc(running)+'. '+esc(action)+'</p></div>';
 };
 
+const advancedToggleMarkup=prefix=>'<button class="btn ghost" type="button" id="'+prefix
+  +'-advanced-toggle" aria-expanded="false" aria-controls="'+prefix+'-advanced-card">Show Advanced</button>';
+const bindAdvancedToggle=(prefix,isCurrent)=>{
+  $('#'+prefix+'-advanced-toggle').onclick=()=>{
+    if(!isCurrent()||typeof ROMTHEME==='undefined')return;
+    ROMTHEME.setUiMode(ROMTHEME.uiMode()==='advanced'?'simple':'advanced');
+  };
+};
+
+const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
+
 RENDER.stats=async()=>{
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
   const [s,up]=await Promise.all([j('/api/v1/stats'),
@@ -6483,6 +8186,7 @@ RENDER.stats=async()=>{
       <div><b>${num(s.library_games)}</b><span>Total known</span></div>
       <div><b>${s.wanted}</b><span>Wanted</span></div>
       <div><b>${hours}h</b><span>Uptime</span></div>
+      <div><b>${esc(playDuration(s.play_time?.seconds||0))}</b><span>Play time logged</span></div>
       <div><b>${(s.events||{}).grabbed||0}</b><span>Grabbed, ever</span></div>
       <div><b>${(s.events||{}).imported||0}</b><span>Imported, ever</span></div>
       <div><b>${(s.events||{}).failed||0}</b><span>Failures</span></div>
@@ -6513,7 +8217,20 @@ RENDER.stats=async()=>{
         <option value="playing">From Playing</option>
         <option value="shelved,playing">From both</option></select>
         <button class="btn" id="rl-go">Pick my next game</button></div>
-      <div id="rl-out" style="margin-top:8px"></div></div>
+      <div id="rl-out" style="margin-top:8px"></div>
+      <details id="never-backlog" style="margin-top:8px"><summary>Never-played backlog</summary>
+        <div id="never-backlog-out" aria-live="polite"></div></details></div>
+    <div class="card"><h3>Stats card and friends</h3>
+      <p class="help">Download a card of your library to share wherever you like. Nothing is posted for you.
+        Friends you have linked on the Peers page see a leaderboard only if they turn on
+        <b>Share my stats with friends</b> under Settings, General.</p>
+      <div class="row"><button class="btn" id="sc-dark">Download card (dark)</button>
+        <button class="btn ghost" id="sc-light">Download card (light)</button></div>
+      <div class="row" style="margin-top:8px"><select id="lb-sort" aria-label="Rank friends by">
+        <option value="completed">Rank by completed</option><option value="hours">Rank by hours</option>
+        <option value="games">Rank by games</option><option value="platforms">Rank by platforms</option></select>
+        <button class="btn ghost" id="lb-go">Show leaderboard</button></div>
+      <div id="lb-out" style="margin-top:8px"></div></div>
     <details class="adv"><summary>Advanced maintenance: Library audit &amp; Fix existing filenames</summary>
     <div class="card"><h3>Library audit</h3>
       <p class="help">Verify what is already on the shelf: every file hashed
@@ -6541,6 +8258,41 @@ RENDER.stats=async()=>{
       <div id="rn-journals" style="margin-top:10px"></div></div></details>`;
   enhancePlatformSelect($('#au-plat'), 'Select a platform');
   enhancePlatformSelect($('#rn-plat'), 'Select a platform');
+  const statsCard=async theme=>{
+    const r=await fetch('/api/v1/stats/card.svg?theme='+theme,
+      {headers:typeof authHeaders==='function'?authHeaders():{}});
+    if(!r.ok){toast('The card could not be made.');return;}
+    const url=URL.createObjectURL(await r.blob());
+    const a=document.createElement('a');a.href=url;a.download='romarr-stats.svg';
+    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  const scd=document.getElementById('sc-dark'); if(scd)scd.onclick=()=>statsCard('dark');
+  const scl=document.getElementById('sc-light'); if(scl)scl.onclick=()=>statsCard('light');
+  const lb=document.getElementById('lb-go');
+  if(lb)lb.onclick=async()=>{
+    const out=document.getElementById('lb-out'); if(!out)return;
+    out.innerHTML='<span class="help">Asking your friends…</span>';
+    const b=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value)).catch(()=>({items:[]}));
+    const rows=b.items||[];
+    out.innerHTML=rows.length<2&&!rows.some(r=>!r.me)?'<span class="help">Link a friend on the Peers page to compare.</span>':
+      '<table class="tbl"><tr><th>#</th><th>Server</th><th>Completed</th><th>Hours</th><th>Games</th><th>Platforms</th></tr>'
+      +rows.map(r=>'<tr><td>'+(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
+        +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td>'+esc(String(r[k]??0))+'</td>').join('')
+        :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';};
+  const never=$('#never-backlog');
+  if(never)never.ontoggle=async()=>{
+    if(!never.open)return;
+    const out=never.querySelector('#never-backlog-out');
+    out.textContent='Loading backlog…';
+    try{
+      const b=await j('/api/v1/backlog?never_played=1&limit=100');
+      if(!out.isConnected||!never.open)return;
+      if(!Array.isArray(b.items)){out.textContent='Could not load the backlog.';return;}
+      out.innerHTML=b.items.length
+        ?'<ul>'+b.items.map(row=>`<li><a href="${esc(gameHref(row.platform,'',row.title))}">${esc(row.title)}</a> <span class="help">${esc(row.platform)} · ${esc(row.status)}</span></li>`).join('')+'</ul>'
+          +(b.items.length===100?'<p class="help">Showing the first 100 entries.</p>':'')
+        :'<p class="help">No backlog entries without recorded play time.</p>';
+    }catch{if(out.isConnected)out.textContent='Could not load the backlog.';}
+  };
   const rl=document.getElementById('rl-go');
   if(rl)rl.onclick=async()=>{
     const out=document.getElementById('rl-out');
@@ -7112,10 +8864,12 @@ RENDER.queue=async()=>{
   const d=await j('/api/v1/queue');
   if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==ver)||(RENDER._qVer||0)!==qv) return;
   const failed=(d.items||[]).filter(i=>i.state==='failed').length;
+  const done=(d.items||[]).filter(i=>i.state==='imported').length;
   $('#page').innerHTML=`<div class="row" style="margin-bottom:12px">
       <button class="btn ghost" id="q-import">Import completed now</button>
       <button class="btn ghost" id="q-refresh">Refresh</button>
       ${failed?`<button class="btn ghost" id="q-clearfail">Clear ${failed} failed</button>`:''}
+      ${done?`<button class="btn ghost" id="q-cleardone">Clear ${done} imported</button>`:''}
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
@@ -7150,6 +8904,15 @@ RENDER.queue=async()=>{
     await j('/api/v1/queue/clear',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({state:'failed'})});
+    go('queue'); refreshCounts();
+  };
+  const cd=$('#q-cleardone');
+  if(cd) cd.onclick=async()=>{
+    clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
+    RENDER._qVer=(RENDER._qVer||0)+1;
+    await j('/api/v1/queue/clear',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({state:'imported'})});
     go('queue'); refreshCounts();
   };
   const act=async(index,action)=>{
@@ -7247,7 +9010,7 @@ RENDER.history=async()=>{
       <td><span class="pill ${esc(e.kind)}">${esc(e.kind)}</span></td>
       <td>${esc(e.game)}</td><td>${esc(e.platform)}</td>
       <td style="color:var(--dim)">${esc(e.release||'—')}
-        ${e.kind==='compress'&&e.detail?`<div class="help">${esc(e.detail)}</div>`:''}</td>
+        ${(e.kind==='compress'||e.kind==='unpack')&&e.detail?`<div class="help">${esc(e.detail)}</div>`:''}</td>
       <td style="color:var(--dim)">${esc(e.indexer||'—')}</td></tr>`).join('')}</tbody></table>`
     :'<div class="empty">No history yet.</div>';
 };
@@ -7457,6 +9220,36 @@ const sel=(k,label,options,val,help='')=>`<div class="field"><label>${label}</la
     `<option value="${v}"${String(val)===v?' selected':''}>${t}</option>`).join('')}</select>
   ${help?`<div style="color:var(--dim);font-size:11.5px;margin-top:4px">${help}</div>`:''}</div>`;
 
+// A small settings form embedded in a page with unrelated actions.
+const inlineConfig=(id,title,body)=>`<form class="card" id="${id}">
+  <h3>${title}</h3>${body}<button class="btn" type="submit">${esc(t('Save'))}</button></form>`;
+function wireInlineConfig(id, afterSave){
+  const form=document.getElementById(id);
+  if(!form) return;
+  form.onsubmit=async(event)=>{
+    event.preventDefault();
+    const button=form.querySelector('button[type="submit"]');
+    if(button.disabled||!form.reportValidity()) return;
+    const patch={};
+    form.querySelectorAll('[data-k]').forEach(el=>{
+      patch[el.dataset.k]=el.type==='checkbox'?el.checked
+        :el.type==='number'?el.valueAsNumber:el.value.trim();
+    });
+    button.disabled=true;
+    try{
+      const saved=await j('/api/v1/config',{method:'PUT',
+        headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
+      if(saved.error){toast(saved.error);return;}
+      Object.keys(patch).forEach(k=>{SETTINGS[k]=saved[k];});
+      if(form.isConnected){
+        if(afterSave) afterSave(saved);
+        toast(t('Saved'));
+      }
+    }catch(_){if(form.isConnected) toast('Could not save settings');}
+    finally{button.disabled=false;}
+  };
+}
+
 const mapLines=m=>(m||[]).map(x=>(x.remote||'')+' = '+(x.local||'')).join('\n');
 const folderLines=m=>Array.isArray(m)
   ?m.map(x=>(x.platform||x.slug||'')+' = '+(x.folder||x.name||'')).join('\n')
@@ -7536,6 +9329,8 @@ RENDER.media=()=>settingsPage('Media Management',
   +`<div id="s-xci-warn" class="help" style="color:var(--warn);${SETTINGS.compress_switch_xci?'':'display:none'}">
      ${esc(XCI_WARNING)}</div>`
   +fld('nsz_compression','NSZ compression (solid or block, level 1-22; XCZ always uses block)',SETTINGS.nsz_compression||'block:18','text','placeholder="block:18" pattern="(solid|block):([1-9]|1[0-9]|2[0-2])"')
+  +chk('decompress_switch_imports','Decompress Switch imports (NSZ to NSP, XCZ to XCI) with ROMarr\'s built-in converter, for players and installers that cannot read NSZ. The compressed file is kept. Cannot be on together with compressing imports.',SETTINGS.decompress_switch_imports)
+  +fld('switch_keys_path','Switch keys file: the path on this server to your own prod.keys (or its folder). Only the nsz tool reads it, to compress NSP/XCI and to decompress XCZ. NSZ to NSP needs no keys. ROMarr never ships, downloads or copies keys.',SETTINGS.switch_keys_path||'','text','placeholder="/config/prod.keys" autocomplete="off"')
   +chk('game_package_folders','In RomM libraries, file games with updates and DLC (PlayStation, 3DS, Wii U, Switch) as one game folder: base game in &lt;Title&gt;/, update in update/, DLC in dlc/',SETTINGS.game_package_folders!==false)
   +fld('keep_update_versions','Keep only the newest N updates of each game (0 keeps them all). Older updates in the game\'s folder are deleted when a newer one is imported; a file whose version cannot be read is never deleted.',SETTINGS.keep_update_versions||0,'number','min="0" max="99" step="1"')
   +`</details>`
@@ -7549,6 +9344,10 @@ RENDER.media=()=>settingsPage('Media Management',
       VirusTotal needs ROMARR_VIRUSTOTAL_API_KEY. It receives file hashes only.
       Enabled scanners must finish before a manual or completed download import can proceed.</p>`
   +chk('scan_extracted_files','Also scan the files an archive unpacks to, before they reach the library',SETTINGS.scan_extracted_files!==false)
+  +chk('unpack_pc_repacks','Unpack FitGirl and DODI PC repacks into a game folder before import',SETTINGS.unpack_pc_repacks)
+  +`<p class="help">Reads the installer with innoextract and never runs it. Needs innoextract on this host
+      and at least one scanner in this section turned on, because the unpacked files are scanned before import.
+      Repacks whose data only their own Windows installer can read (most FreeArc data) import as the installer, as before.</p>`
   +chk('clamav_enabled','Scan downloads with ClamAV before importing them',SETTINGS.clamav_enabled)
   +fld('clamav_address','ClamAV address',SETTINGS.clamav_address||'','text',
      'placeholder="tcp://clamav:3310 or /run/clamav/clamd.sock"')
@@ -7602,6 +9401,59 @@ RENDER.media=()=>settingsPage('Media Management',
     };
   });
 
+// Switch package tools on the Switch page: per-file actions and the job list
+// (switch_nsz for NSZ and the nsz tool, switch_pack for XCI/XCZ/NSP/NSZ work).
+const nszButtons=(platform,file)=>{
+  const ext=(String(file).match(/\.[^.\/]+$/)||[''])[0].toLowerCase();
+  const b=(endpoint,action,label,to='')=>` <button class="btn small nsz-run" data-endpoint="${endpoint}" data-platform="${esc(platform)}" data-file="${esc(file)}" data-action="${action}" data-to="${to}">${label}</button>`;
+  const out=[];
+  if(ext==='.nsz')out.push(b('package','convert','Convert to NSP','nsp'));
+  if(ext==='.nsp'||ext==='.nsz')out.push(b('package','convert','Make XCI (your keys)','xci'));
+  if(ext==='.xci')out.push(b('package','convert','Convert to NSP','nsp'));
+  if(ext==='.xcz')out.push(b('package','convert','Convert to XCI','xci'),b('package','convert','Convert to NSP','nsp'),b('package','convert','Convert to NSZ','nsz'));
+  if(ext==='.xci'||ext==='.xcz')out.push(b('package','firmware','Extract firmware'));
+  if(ext==='.nsp'||ext==='.xci')out.push(b('nsz','compress','Compress (nsz tool)'));
+  if(['.nsp','.nsz','.xci','.xcz'].includes(ext))out.push(b('package','verify','Verify'),b('package','split','Split for FAT32'));
+  if(['.nsp','.nsz','.xci','.xcz'].includes(ext))out.push(` <button class="btn small ghost dbi-send" data-platform="${esc(platform)}" data-file="${esc(file)}">Install with DBI</button>`);
+  return out.join('');
+};
+const mergeButton=row=>{
+  const files=(row.files||[]).filter(f=>/\.(nsp|nsz|xci|xcz)$/i.test(f));
+  if(files.length<2)return '';
+  const name=String(row.name||row.game||'Merged').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'').replace(/^\.+/,'').trim()+' (merged)';
+  return `<p><button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="nsp">Merge base, updates and DLC into one NSP</button> <button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="xci">Merge into one XCI (your keys)</button></p>`;
+};
+// DBI USB installs (#581): ROMarr serves the file, DBI on the Switch installs it.
+const dbiTools=async(current)=>{
+  const box=$('#dbi-tools'); if(!box||!current())return;
+  let d; try{d=await j('/api/v1/switch/dbi');}catch(error){box.innerHTML='<h2>DBI over USB</h2><p role="alert">'+esc(error.message||'unavailable')+'</p>';return;}
+  if(!current())return;
+  box.innerHTML=`<h2>DBI over USB</h2>
+    <p>Plug the Switch into the computer running ROMarr, open DBI and choose <strong>Install title from DBIbackend</strong>. Then press <strong>Install with DBI</strong> beside a file above.</p>
+    <p>USB: <strong>${d.usb_ready?'ready':'not ready'}</strong>${d.usb_ready?'':' · '+esc(d.usb_message||'')}. Works on Linux, Windows and macOS; on Android the Switch cannot be reached over USB.</p>
+    <p>${d.running?'Running':'Idle'}${d.message?' · '+esc(d.message):''}${d.sent_bytes?' · '+Math.round(d.sent_bytes/1048576)+' MB sent':''}</p>
+    ${d.running?'<button class="btn small" id="dbi-stop">Stop</button>':''}`;
+  const stop=$('#dbi-stop'); if(stop)stop.onclick=async()=>{await j('/api/v1/switch/dbi/stop',{method:'POST'}).catch(()=>null);dbiTools(current);};
+  if(d.running)setTimeout(()=>{if(current())dbiTools(current);},3000);
+};
+const nszTools=async(current)=>{
+  let data;
+  try{data=await j('/api/v1/switch/nsz');}catch(error){if(current()&&$('#nsz-tools'))$('#nsz-tools').innerHTML=`<h2>Switch package tools</h2><p role="alert">${esc(error.message||'Switch package tools unavailable')}</p>`;return;}
+  const box=$('#nsz-tools');
+  if(!current()||!box)return;
+  const eng=data.engine||{},keys=data.keys||{};
+  const jobs=(data.jobs||[]).map(job=>{const r=job.result||{};
+    const pct=job.total?Math.floor(100*job.done/job.total)+'%':'';
+    const state=job.state==='finished'?esc(r.status||'')+(r.error?': '+esc(r.error):'')+(r.note?' · '+esc(r.note):''):esc(job.state)+' '+pct;
+    return `<li><strong>${esc(job.action)}</strong> ${esc(String(job.source).split(/[\\/]/).pop())} · ${state}</li>`;}).join('');
+  box.innerHTML=`<h2>Switch package tools</h2>
+    <p>Convert XCI to NSP, XCZ to XCI, NSP or NSZ, merge a game with its updates and DLC, split for FAT32 and extract a card's firmware without keys. Making an XCI from an NSP or NSZ, and marking XCI content as downloaded for installers, uses the keys file set under Settings. New files go beside the source, which is never changed or removed.</p>
+    <p>Built-in NSZ/XCZ decompressor: <strong>${eng.available?'ready':'unavailable'}</strong>${eng.available?` (zstd: ${esc(eng.zstd)}, AES: ${esc(eng.aes)})`:' · missing '+esc((eng.missing||[]).join('; '))}. It needs no keys and checks every rebuilt NCA against its ID before keeping the NSP. The NSZ is never changed or removed.</p>
+    <p>nsz tool (compress, XCZ): <strong>${data.nsz_tool?'installed':'not installed'}</strong> · keys file: <strong>${keys.configured?(keys.readable&&keys.has_header_key?'ready':esc(keys.error||'not usable')):'not set'}</strong></p>
+    ${jobs?`<ul>${jobs}</ul>`:'<p class="muted">No jobs yet. Use the buttons beside each inventory file.</p>'}`;
+  if((data.jobs||[]).some(job=>job.state!=='finished'))setTimeout(()=>{if(current())nszTools(current);},3000);
+};
+
 RENDER.switch=async()=>{
   const version=pageVersion;
   const alive=()=>activePage==='switch'&&pageVersion===version;
@@ -7625,8 +9477,38 @@ RENDER.switch=async()=>{
           <code>${esc(row.base_tid)}</code><p>Update: <strong>${esc(row.update)}</strong> · installed ${esc(row.installed_version??'unknown')} / latest ${esc(row.latest_version??'unknown')}${row.base_present?'':' · base file missing'}</p>
           <p>${Number(row.dlc_installed)||0} installed DLC IDs · ${row.dlc_total===null?'catalogue coverage unknown':esc(row.dlc_total)+' known regional IDs'}${row.catalog_region?' ('+esc(row.catalog_region)+')':''}</p>
           ${[...(row.dlc_missing||[]).map(d=>({...d,ignored:false})),...(row.dlc_ignored||[]).map(d=>({...d,ignored:true}))].map(d=>`<p>${esc(d.name||d.tid)} <code>${esc(d.tid)}</code> <button class="btn small switch-ignore" data-tid="${esc(d.tid)}" data-ignore="${d.ignored?'false':'true'}">${d.ignored?'Resume tracking':'Ignore this DLC'}</button></p>`).join('')}
-          <details><summary>Inventory files</summary><ul>${row.files.map(f=>`<li>${esc(f)}</li>`).join('')}</ul></details></article>`).join('')}</div></div>`;
+          <details><summary>Inventory files</summary><ul>${row.files.map(f=>`<li>${esc(f)}${nszButtons(row.platform,f)}</li>`).join('')}</ul>${mergeButton(row)}</details></article>`).join('')}</div></div>
+        <div class="card" id="nsz-tools"><h2>Switch package tools</h2><p class="muted">Loading…</p></div>
+        <div class="card" id="dbi-tools"><h2>DBI over USB</h2><p class="muted">Loading…</p></div>`;
       $('#switch-refresh').onclick=()=>load(true);
+      dbiTools(current);
+      document.querySelectorAll('.dbi-send').forEach(button=>button.onclick=async()=>{
+        try{
+          await j('/api/v1/switch/dbi/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({platform:button.dataset.platform,files:[button.dataset.file]})});
+          toast('Offered to DBI: '+button.dataset.file);
+          if(current())dbiTools(current);
+        }catch(error){toast(error.message||'DBI could not start');}
+      });
+      document.querySelectorAll('.nsz-run').forEach(button=>button.onclick=async()=>{
+        button.disabled=true;
+        try{
+          const d=button.dataset,payload={platform:d.platform,file:d.file,action:d.action};
+          if(d.to)payload.to=d.to;
+          await j(d.endpoint==='package'?'/api/v1/switch/package/run':'/api/v1/switch/nsz/convert',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+          toast('Queued: '+d.file);
+          if(current())nszTools(current);
+        }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue that file');}}
+      });
+      document.querySelectorAll('.pkg-merge').forEach(button=>button.onclick=async()=>{
+        button.disabled=true;
+        try{
+          const d=button.dataset;
+          await j('/api/v1/switch/package/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'merge',platform:d.platform,files:JSON.parse(d.files),name:d.name,to:d.to})});
+          toast('Queued: '+d.name);
+          if(current())nszTools(current);
+        }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue the merge');}}
+      });
+      nszTools(current);
       document.querySelectorAll('.switch-ignore').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         try{
@@ -8074,7 +9956,14 @@ RENDER.clients=async()=>{
       bot-detection challenge is reported as unavailable rather than worked
       around.</p>`:''}
     </details>
-  </div>`;
+  </div>`+inlineConfig('download-handling-settings','Failed and stalled downloads',
+    chk('blocklist_failed_downloads','Blocklist failed downloads and look for replacements',
+      SETTINGS.blocklist_failed_downloads!==false)
+    +fld('stalled_timeout_minutes','Stalled download timeout (minutes)',
+      SETTINGS.stalled_timeout_minutes??180,'number','required min="0" max="2147483647" step="1"')
+    +'<p class="help">Set the timeout to 0 to leave stalled downloads alone. '
+    +'A stalled download is only replaced when both the blocklist and timeout are enabled.</p>');
+  wireInlineConfig('download-handling-settings');
   $('#c-add').onclick=()=>addItem('downloadclient');
   const quickBtn=$('#c-quick-builtin');
   if(quickBtn) quickBtn.onclick=async()=>{
@@ -8140,8 +10029,54 @@ RENDER.clients=async()=>{
   });
 };
 
+/* Box art and metadata for a folder library (#542). The preview reads the
+   disk only, so opening it costs no provider quota; Apply starts the run. */
+async function scrapePost(body){
+  const r=await fetch('/api/v1/library/scrape',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
+  return d;
+}
+async function scrapePreview(id){
+  const box=$('#l-scrape'); if(!box) return;
+  box.innerHTML='<div class="card"><p class="help">Checking which games have no media&hellip;</p></div>';
+  let d;
+  try{ d=await scrapePost({library:id}); }
+  catch(e){ box.innerHTML=`<div class="card"><p class="panel-note panel-warn">${esc(e.message)}</p></div>`; return; }
+  const rows=(d.items||[]).slice(0,50).map(x=>`<tr><td>${esc(x.title)}</td>
+    <td style="color:var(--dim)">${esc(x.system)}</td><td>${(x.missing||[]).map(k=>`<span class="pill">${esc(k)}</span>`).join(' ')}</td></tr>`).join('');
+  box.innerHTML=`<div class="card"><h3>Scrape media: ${esc(d.library)}</h3>
+    <p class="help">${esc(d.style_label)}${d.media_root?` &mdash; ${esc(d.media_root)}`:''}.
+      ${d.missing} of ${d.games} games have no ${esc((d.kinds||[]).join(', '))}.
+      Existing media and gamelist fields are never replaced.</p>
+    ${d.can_identify?'':`<p class="panel-note panel-warn">No metadata provider can name games yet. Add one under Settings, Metadata.</p>`}
+    ${rows?`<table><thead><tr><th>Game</th><th>System</th><th>Missing</th></tr></thead><tbody>${rows}</tbody></table>`:''}
+    ${d.missing>50?`<p class="help">and ${d.missing-50} more.</p>`:''}
+    ${d.missing&&d.can_identify?`<div class="row"><button class="btn sp" id="l-scrape-go">Scrape ${Math.min(d.missing,d.limit)} games</button>
+      <span class="help" style="margin:0">One game at a time. A run stops when ScreenScraper says the daily quota is spent.</span></div>`:''}
+    <div id="l-scrape-state"></div></div>`;
+  const go=$('#l-scrape-go');
+  if(go) go.onclick=async()=>{
+    go.disabled=true;
+    try{ await scrapePost({library:id,apply:true}); scrapeWatch(); }
+    catch(e){ go.disabled=false; toast(e.message); }
+  };
+}
+async function scrapeWatch(){
+  const el=$('#l-scrape-state'); if(!el) return;
+  const s=await j('/api/v1/library/scrape/status').catch(()=>({state:'idle'}));
+  el.innerHTML=`<p class="help">${esc(s.state)}: ${s.done||0} of ${s.total||0} games asked,
+    ${s.found||0} found, ${s.saved||0} images saved, ${s.gamelist_fields||0} gamelist fields filled.
+    ${s.detail?esc(s.detail):''}</p>`;
+  if(s.state==='running') setTimeout(scrapeWatch,2000);
+}
+
 RENDER.libraries=async()=>{
+  const version=pageVersion;
   const d=await j('/api/v1/library');
+  // A late answer must not paint Libraries over the page the user moved to.
+  if(activePage!=='libraries'||pageVersion!==version) return;
   // Answering is not the same as usable. A RomM whose credentials had
   // expired answered its heartbeat and rejected every read, so this said
   // "connected" while nothing could be read out of it.
@@ -8149,10 +10084,15 @@ RENDER.libraries=async()=>{
     :l.readable===false?'<span class="dot down"></span>cannot read'
     :!l.path_exists?'<span class="dot warn"></span>path missing'
     :'<span class="dot up"></span>connected';
+  // catches_rest is the server's answer (route_library): the default, or the
+  // first library when none is marked. Reading is_default alone called that
+  // first library unused while every import went to it.
+  const catchAll=l=>l.catches_rest!==undefined?l.catches_rest:l.is_default;
   const rules=l=>(l.platforms&&l.platforms.length)
     ? l.platforms.map(p=>`<span class="pill">${esc(p)}</span>`).join(' ')
-    : (l.is_default?'<span style="color:var(--dim)">any platform</span>'
-                   :'<span style="color:var(--warn)">nothing routes here</span>');
+      +(catchAll(l)?' <span style="color:var(--dim)">+ unmatched platforms</span>':'')
+    : (catchAll(l)?'<span style="color:var(--dim)">unmatched platforms</span>'
+                   :'<span style="color:var(--warn)" title="Platforms without a rule go to the fallback library: the one marked Default, or the first listed when none is marked">nothing routes here &mdash; add platforms or tick Default</span>');
   const noDefault=d.items.length>1&&!d.items.some(l=>l.is_default);
   const unmounted=d.items.filter(l=>l.ok&&!l.path_exists);
   $('#page').innerHTML=`<div class="card">
@@ -8164,6 +10104,11 @@ RENDER.libraries=async()=>{
       some platforms elsewhere &mdash; a platform rule wins over the default,
       so &ldquo;N64 goes to Retrom&rdquo; is one row here rather than a second
       ROMarr. Each server needs its own path, as <b>ROMarr</b> sees it.</p>
+    <p class="help">After an import, <b>ROMarr</b> asks the library it filed into
+      to rescan: RomM rescans that platform, Retrom updates its whole library,
+      and Jellyfin refreshes its configured library, or everything when none is
+      set. Folder libraries are read straight from disk. Turn it off under Media Management &rarr;
+      &ldquo;Tell your library server to rescan after an import&rdquo;.</p>
     ${noDefault?`<p class="help" style="color:var(--warn)">
       No library is marked default, so anything without a matching platform rule
       goes to the first one listed. Mark one to make that a decision.</p>`:''}
@@ -8181,11 +10126,17 @@ RENDER.libraries=async()=>{
         <td style="color:var(--dim)">${esc(l.path||'—')}</td>
         <td>${rules(l)}</td>
         <td>${state(l)}</td>
-        <td><div class="rowact"><button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
+        <td><div class="rowact">${['folder','retrobat'].includes(String(l.type||'').toLowerCase())?`<button class="btn ghost" data-lscrape="${esc(l.id||'')}">Scrape media</button> `:''}<button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
         </tr>`).join('')}</tbody></table>`
     :'<div class="empty">No library yet. Add one, or nothing can be imported.</div>'}
-  </div>`;
+  </div><div id="l-scrape"></div>`+inlineConfig('romm-link-settings','RomM links',
+    fld('romm_public_url','Public RomM URL (optional)',SETTINGS.romm_public_url||'',
+      'url','placeholder="https://romm.example.com"')
+    +'<p class="help">Address your browser uses to open RomM when one library is configured. '
+    +'A public URL set on that library takes priority. Leave blank to use its configured address.</p>');
+  wireInlineConfig('romm-link-settings');
   $('#l-add').onclick=()=>addItem('library');
+  document.querySelectorAll('[data-lscrape]').forEach(b=>b.onclick=()=>scrapePreview(b.dataset.lscrape));
   document.querySelectorAll('[data-lshell]').forEach(b=>b.onclick=()=>{
     window._portalTargetUrl=b.dataset.lshell||'';
     window._portalTargetName=b.dataset.lname||'';
@@ -8353,8 +10304,8 @@ RENDER.indexers=async()=>{
 // Settings > General > LanCache prefill (romarr/lancache.py). Save the path
 // first; the button runs what is saved, never what is typed but unsaved.
 function lancacheRunText(st){
-  if(!st||!st.configured) return 'Set the path to SteamPrefill and save first.';
-  if(st.running) return 'Prefilling…';
+  if(!st||!st.configured) return 'Set the path to a prefill program and save first.';
+  if(st.running) return 'Prefilling…'+((st.queue||[]).length?' ('+st.queue.length+' more after this)':'');
   if(st.exit_code===0) return 'Last prefill finished.';
   if(st.exit_code!=null) return 'Last prefill stopped with exit code '+st.exit_code+'.';
   if((st.output||[]).length) return 'Last prefill could not finish.';
@@ -8384,6 +10335,16 @@ function wireLancachePrefill(){
       headers:{'content-type':'application/json'},body:JSON.stringify({provider:prov})}).catch(()=>({error:'Request failed'}));
     if(r.error){toast(r.error);return;}
     poll();
+  };
+  const check=$('#g-lccheck');
+  if(check) check.onclick=async()=>{
+    check.disabled=true;
+    const r=await j('/api/v1/lancache/check').catch(()=>({ok:false,message:'Request failed'}));
+    check.disabled=false;
+    if(activePage!=='general'||pageVersion!==ver) return;
+    const msg=$('#g-lccheckmsg');
+    msg.textContent=(r.ok?'✓ ':'⚠ ')+(r.message||'');
+    msg.style.color=r.ok?'':'var(--warn)';
   };
   poll();
 }
@@ -8440,10 +10401,30 @@ RENDER.general=async()=>{
      'Stable follows published releases. RC, Beta and Alpha include more stable releases too and require manual application. Nightly follows main by exact revision. PR previews are separate, explicit choices under System → Updates.'))
   +chk('auto_update_plugins',esc(t('Update ROM Hub plugins daily from their sources')),
        SETTINGS.auto_update_plugins)
+  +`<details class="adv">
+    <summary>${esc(t('Pair a device'))}</summary>
+    <div class="field"><label for="g-pair-address">${esc(t('HTTPS server address'))}</label>
+      <input id="g-pair-address" type="url" maxlength="275"
+             placeholder="https://romarr.example.org"
+             value="${esc(SETTINGS.public_url || location.origin)}"></div>
+    <button class="btn ghost" id="g-pair-show" type="button">${esc(t('Show pairing QR code'))}</button>
+    <p class="help" id="g-pair-status" role="status"></p>
+    <div id="g-pair-result" hidden>
+      <canvas id="g-pair-qr" role="img" aria-label="${esc(t('Device pairing QR code'))}"></canvas>
+      <div class="field"><label for="g-pair-link">${esc(t('Pairing link'))}</label>
+        <input id="g-pair-link" type="text" readonly></div>
+    </div>
+  </details>`
   +`<h3 style="margin-top:18px">${esc(t('Security'))}</h3>
     <div class="row" style="gap:8px;align-items:center;margin:8px 0">
       <button class="btn ghost" id="g-key" type="button">${esc(t('Reveal API key'))}</button>
       <code id="g-keyout" style="font-size:12px;color:var(--dim)"></code></div>`
+  +(SETTINGS.account_roles_enabled?`<details class="adv" id="g-requests">
+    <summary>${esc(t('Account requests'))}</summary>
+    <p role="status" id="g-request-message"></p>
+    <button type="button" class="mini" id="g-request-reload" hidden>Retry</button>
+    <ul id="g-request-list"></ul>
+  </details>`:'')
   +`<details class="adv"><summary>Advanced: Scheduler intervals (The clock)</summary>
     <h3 style="margin-top:12px">${esc(t('The clock'))}</h3>
     <p class="help">How often the scheduled jobs run. Zero turns a job off;
@@ -8460,6 +10441,8 @@ RENDER.general=async()=>{
        SETTINGS.max_queue??500,'number')
   +chk('auto_clear_failed_queue','Automatically remove retired failed downloads from Queue (logged to History & returned to Wanted)',
        SETTINGS.auto_clear_failed_queue!==false)
+  +fld('auto_clear_imported_queue_hours','Clear imported downloads from Queue after (hours, 0 = never)',
+       SETTINGS.auto_clear_imported_queue_hours??0,'number')
   +`</details>`
   +`<details class="adv"><summary>Advanced: Peering URL, FlareSolverr, custom plugin forges &amp; GitHub token</summary>
     <div class="field"><label>Your public URL (for Friends)</label>
@@ -8485,6 +10468,13 @@ RENDER.general=async()=>{
        Plugins install from GitHub, GitLab, Codeberg, sourcehut, Bitbucket,
        git.moveweight.com, git.romarr.app, git.blizzhackers.net and git.blizzhackers.com. Add the host of your own git forge here, comma separated.
        Only https sources are accepted.</div></div>`
+  +`<div class="field"><label>Nexus Mods API key (trending mods)</label>
+     <input type="password" data-k="nexus_mods_api_key" autocomplete="new-password" maxlength="512"
+       placeholder="${SETTINGS.nexus_mods_api_key_set?'Saved. Leave blank to keep it':'Not set'}">
+     <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+       Shows the mods trending on Nexus Mods on each PC game's page. Copy your personal
+       API key from nexusmods.com &rarr; Site preferences &rarr; API Keys. It is sent only
+       to api.nexusmods.com, only when you open a game page, and never shown again.</div></div>`
   +`<div class="field"><label>GitHub token for ROM Hub plugins</label>
      <input type="password" data-k="_github_token" autocomplete="new-password" maxlength="255"
        placeholder="${SETTINGS.github_token_set?'Saved. Leave blank to keep it':'Not set'}">
@@ -8510,6 +10500,12 @@ RENDER.general=async()=>{
       the issuer blank to keep it off. Set your public URL above first — the
       callback is <code>&lt;public-url&gt;/oidc/callback</code>, which is the
       redirect URI to register with your provider.</p>`
+  +`<div class="panel-note${SETTINGS.oidc_signature_verification_requested===false?' panel-warn':''}">
+    OIDC signature verification setting: <b>${SETTINGS.oidc_signature_verification_requested===false
+      ?'Disabled':'Enabled'}</b> (read-only).
+    ${SETTINGS.oidc_signature_verification_requested===false
+      ?' Warning: ROMarr is not checking token signatures. Re-enable verification in your server configuration.'
+      :' Asymmetric signatures require the cryptography package. Without it, eligible HTTPS providers use TLS channel trust instead.'}</div>`
   +chk('oidc_enabled','Enable OIDC sign-in',SETTINGS.oidc_enabled)
   +fld('oidc_display_name','Button label',SETTINGS.oidc_display_name||'SSO',
        'text','placeholder="Authentik"')
@@ -8542,9 +10538,11 @@ RENDER.general=async()=>{
        restriction to work — Authentik needs it in the scope mapping.</div></div></details>`
   +`<details class="card" style="margin-top:12px"><summary><b>LanCache prefill</b></summary>
     <p class="help">If you run <a href="https://lancache.net" target="_blank" rel="noopener noreferrer">LanCache</a>,
-      ROMarr can run SteamPrefill to download your Steam games through it ahead of time,
-      so the next real download comes from your network. Install SteamPrefill and sign it
-      in to Steam once yourself; ROMarr never sees that login. Leave the path blank to keep this off.</p>`
+      ROMarr can run SteamPrefill, EpicPrefill and BattleNetPrefill to download your games
+      through it ahead of time, so the next real download comes from your network. Install
+      each tool and sign it in once yourself; ROMarr never sees those logins. A scheduled
+      run goes through every tool with a path, one after another, and each only downloads
+      what is new or not cached yet. Leave a path blank to keep that tool off.</p>`
   +fld('lancache_steam_prefill','Path to SteamPrefill',SETTINGS.lancache_steam_prefill||'',
        'text','placeholder="/opt/SteamPrefill/SteamPrefill"')
   +fld('lancache_epic_prefill','Path to EpicPrefill (optional)',SETTINGS.lancache_epic_prefill||'',
@@ -8558,18 +10556,147 @@ RENDER.general=async()=>{
         ['recent','Those, plus games played or bought in the last two weeks (Steam)'],
         ['all','Every owned game']],
        SETTINGS.lancache_prefill_mode||'selected')
+  +fld('lancache_address','LanCache server address (for the check)',SETTINGS.lancache_address||'',
+       'text','placeholder="192.168.1.20"')
   +sel('lancache_prefill_os','Download for (Steam)',
        [['windows','Windows'],['linux','Linux'],['macos','macOS']],
        SETTINGS.lancache_prefill_os||'windows')
   +`<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <select id="g-prefill-provider" aria-label="LanCache provider" style="width:auto">
-        <option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
+        <option value="all">Every configured tool</option><option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
       </select>
       <button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
       <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
-    <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <button class="btn ghost" type="button" id="g-lccheck">Check the cache is used</button>
+      <span id="g-lccheckmsg" class="help" style="margin:0"></span></div>
+    <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`
+  +`<details class="card" style="margin-top:12px"><summary><b>Discord, friends and shared cache</b></summary>
+    <p class="help">Discord status shows the game ROMarr launches on this computer while it runs. It needs the
+      Discord desktop app open on the same computer, and a Discord application ID from the Discord developer portal.
+      Android cannot show it.</p>`
+  +chk('auto_play_time','Record supported game launches in my play journal',!!SETTINGS.auto_play_time)
+  +chk('discord_presence_enabled','Show what I am playing in Discord',!!SETTINGS.discord_presence_enabled)
+  +fld('discord_presence_client_id','Discord application ID',SETTINGS.discord_presence_client_id||'',
+       'text','inputmode="numeric" placeholder="123456789012345678"')
+  +`<p class="help">Friends you have linked on the Peers page can see a few counts (games, completed, playing,
+      hours, platforms) on their leaderboard when this is on. Nothing is public.</p>`
+  +chk('share_stats_with_friends','Share my stats with friends',!!SETTINGS.share_stats_with_friends)
+  +`<p class="help">Several ROMarr instances can share lookups through Redis or Valkey. Leave blank to keep
+      the cache in memory. To keep state in SQLite, PostgreSQL or MariaDB instead of romarr.json, set
+      <code>ROMARR_DATABASE_URL</code> before starting ROMarr; see the docs.</p>`
+  +fld('redis_url','Redis address',SETTINGS.redis_url||'','text','placeholder="redis://redis:6379/0"')
+  +fld('redis_password','Redis password (optional)',SETTINGS.redis_password||'','password','autocomplete="new-password"')
+  +`<p class="help" id="g-storage"></p></details>`,
   ()=>{
+    const requestPanel=$('#g-requests');
+    if(requestPanel){
+      const message=$('#g-request-message'), list=$('#g-request-list'), retry=$('#g-request-reload');
+      const requestLabels={pending:'Pending review',approved:'Approved',declined:'Declined'};
+      const decisions=new Map(), reviewing=new Set();
+      let loadVersion=0;
+      async function loadAccountRequests(){
+        const version=++loadVersion;
+        retry.hidden=true;
+        let items;
+        try{
+          const result=await j('/api/v1/account-requests');
+          if(!Array.isArray(result.items)) throw new Error(result.error);
+          items=result.items;
+        } catch(_){
+          if(version!==loadVersion||!requestPanel.isConnected) return;
+          message.textContent=t('Could not load account requests.');
+          retry.hidden=false;
+          return;
+        }
+        if(version!==loadVersion||!requestPanel.isConnected) return;
+        list.replaceChildren();
+        message.textContent=items.length?'':t('No account requests.');
+        items.forEach(item=>{
+          const row=document.createElement('li'), description=document.createElement('span');
+          const status=decisions.get(item.id)||item.status;
+          const describe=value=>[item.title,item.platform,item.username,t(requestLabels[value])].join(' · ');
+          description.textContent=describe(status);
+          row.append(description);
+          if(status==='pending'){
+            [['approved','Approve request'],['declined','Decline request']].forEach(([decision,label])=>{
+              const button=document.createElement('button');
+              button.type='button';
+              button.className='mini';
+              button.textContent=t(label);
+              button.disabled=reviewing.has(item.id);
+              button.onclick=async()=>{
+                reviewing.add(item.id);
+                ++loadVersion;
+                row.querySelectorAll('button').forEach(control=>control.disabled=true);
+                let saved=false;
+                try{
+                  const result=await j('/api/v1/account-requests',{
+                    method:'PUT',headers:{'Content-Type':'application/json','X-ROMarr-Request':'1'},
+                    body:JSON.stringify({id:item.id,status:decision}),
+                  });
+                  saved=result.ok===true;
+                } catch(_) {}
+                reviewing.delete(item.id);
+                if(!saved){
+                  message.textContent=t('Could not save the request decision.');
+                  if(row.isConnected) row.querySelectorAll('button').forEach(control=>control.disabled=false);
+                  retry.hidden=false;
+                  return;
+                }
+                decisions.set(item.id,decision);
+                description.textContent=describe(decision);
+                await loadAccountRequests();
+              };
+              row.append(' ',button);
+            });
+          }
+          list.append(row);
+        });
+      }
+      retry.onclick=loadAccountRequests;
+      requestPanel.addEventListener('toggle',()=>{
+        if(requestPanel.open) loadAccountRequests();
+      });
+    }
+    const pairButton=$('#g-pair-show');
+    const pairResult=$('#g-pair-result');
+    $('#g-pair-address').oninput=()=>{ pairResult.hidden=true; $('#g-pair-status').textContent=''; };
+    pairButton.onclick=async()=>{
+      const address=$('#g-pair-address').value.trim();
+      pairButton.disabled=true;
+      pairResult.hidden=true;
+      $('#g-pair-status').textContent='';
+      try {
+        const result=await j('/api/v1/device-pairing/qr',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({address}),
+        });
+        if(activePage!=='general'||pageVersion!==opVer||$('#g-pair-address').value.trim()!==address) return;
+        if(result.error||!result.rows?.length) throw new Error();
+        const canvas=$('#g-pair-qr'), scale=Math.max(3,Math.floor(232/result.rows.length));
+        canvas.width=canvas.height=result.rows.length*scale;
+        const context=canvas.getContext('2d');
+        context.fillStyle='#fff';
+        context.fillRect(0,0,canvas.width,canvas.height);
+        context.fillStyle='#000';
+        result.rows.forEach((row,y)=>[...row].forEach((cell,x)=>{
+          if(cell==='1') context.fillRect(x*scale,y*scale,scale,scale);
+        }));
+        $('#g-pair-link').value=result.link;
+        $('#g-pair-status').textContent=t('Copy the scanned text and paste it through Paste pairing invitation in the Android app.');
+        pairResult.hidden=false;
+      } catch (_) {
+        if(activePage==='general'&&pageVersion===opVer)
+          $('#g-pair-status').textContent=t('Enter an HTTPS server address.');
+      } finally {
+        pairButton.disabled=false;
+      }
+    };
     wireLancachePrefill();
+    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
+      'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')
+      +((st.cache||{}).error?' ('+st.cache.error+')':'');}).catch(()=>{});
     $('#g-key').onclick=async()=>{
       const d=await j('/api/v1/system/apikey').catch(()=>({}));
       $('#g-keyout').textContent=d.api_key||'could not read it';
@@ -8597,122 +10724,114 @@ RENDER.general=async()=>{
 
 /* ---------------- system ---------------- */
 RENDER.status=async()=>{
+  if(typeof activePage==='string'&&activePage!=='status')return;
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
   const runId=RENDER._statusRunId=(RENDER._statusRunId||0)+1;
   const current=()=>runId===RENDER._statusRunId
     &&(typeof activePage!=='string'||activePage==='status')
     &&(viewVersion===null||pageVersion===viewVersion);
-  const h=await j('/api/v1/system/status');
+  const validStatus=data=>data&&typeof data.version==='string'&&!data.error;
+  $('#page').innerHTML='<div class="empty" role="status">Reading system status…</div>';
+  let h;
+  try{h=await j('/api/v1/system/status',undefined,true);}catch(_){}
+  if(!current())return;
+  if(!validStatus(h)){
+    $('#page').innerHTML='<section class="card update-heading-group"><h2 role="status">Couldn’t Load System Status</h2> <button class="btn ghost" id="status-retry">Try Again</button></section>';
+    $('#status-retry').onclick=()=>{if(current())RENDER.status();};
+    return;
+  }
   if(h.dats_loading){
     // Update only the DAT tiles: re-rendering the page would reset its forms.
     const poll=async()=>{
       if(!current()||!$('#status-dats'))return;
-      const s=await j('/api/v1/system/status').catch(()=>null);
+      const s=await j('/api/v1/system/status',undefined,true).catch(()=>null);
       if(!current()||!$('#status-dats'))return;
-      if(!s||s.dats_loading){setTimeout(poll,3000);return;}
+      if(!validStatus(s)||s.dats_loading){setTimeout(poll,3000);return;}
       $('#status-dats').innerHTML='<b>'+(s.dats||0)+'</b><span>DATs loaded</span>';
-      $('#status-dat-games').innerHTML='<b>'+(s.dat_games||0)+'</b><span>Known dumps</span>';
+      $('#status-dat-games').innerHTML='<b>'+(s.dat_games||0)+'</b><span>Games in DATs</span>';
     };
     setTimeout(poll,3000);
   }
   if(!current())return;
-  const row=(l,ok,extra='')=>`<tr><td>${l}</td>
-    <td><span class="dot ${ok?'up':'down'}"></span>${ok?'OK':'Not available'}</td>
-    <td style="color:var(--dim)">${esc(extra)}</td></tr>`;
-  const g=h.ggrequestz||{};
-  $('#page').innerHTML=`<div class="card"><h3>Connections</h3><p class="help">Problems, explanations and fixes are on the <a href="#health" data-go="health">Health page</a>.</p><table><tbody>
-      ${row('Prowlarr',h.prowlarr,h.prowlarr_url)}
-      ${(h.clients||[]).map(c=>row(
-        `${c.name} <span class="pill">${esc(c.protocol)}</span>`,
-        c.ok, c.configured?c.url:'not configured')).join('')}
-      ${(h.libraries||[]).length
-        ? (h.libraries||[]).map(l=>row(
-            `${esc(l.name)} <span class="pill">${esc(l.type)}</span>${
-              l.is_default?' <span class="pill">default</span>':''}`,
-            l.ok && l.path_exists,
-            !l.ok ? (l.url||'unreachable')
-                  : (l.path_exists ? l.path : (l.path_hint||l.path)))).join('')
-        : row('RomM',h.romm,h.romm_url)
-          +row('ROM library',h.library,h.library?h.library_path:(h.library_path_hint||h.library_path))}
-      ${g.configured?row('GG Requestz page',g.ok,
-          g.url+' (reachability only; request delivery is configured below)')
-        :`<tr><td>GG Requestz page</td><td><span class="dot"></span>not configured</td>
-          <td style="color:var(--dim)">GGREQUESTZ_URL only adds and checks the
-          front-end link; it does not deliver requests</td></tr>`}
-      ${h.stream_url
-        ? row('Stream server',(h.play_routes||{}).stream>0,h.stream_url)
-        : `<tr><td>Stream server</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">set STREAM_SERVER_URL to play PS2, GameCube,
-           Wii, Dreamcast and 3DS here</td></tr>`}
-      ${(h.clamav||{}).configured
-        ? row('ClamAV (scans downloads before import)',(h.clamav||{}).ok,
-              (h.clamav||{}).ok?`${(h.clamav||{}).address} — ${(h.clamav||{}).version}`
-                :((h.clamav||{}).problem||''))
-        : `<tr><td>ClamAV</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">turn it on under Media Management to scan
-           downloads before they reach the library</td></tr>`}
-      ${(h.retroarch_nci||{}).configured
-        ? row('RetroArch (network commands)',(h.retroarch_nci||{}).ok,
-              (h.retroarch_nci||{}).ok
-                ?`${esc((h.retroarch_nci||{}).label)} — ${esc((h.retroarch_nci||{}).engine)}${
-                    (h.retroarch_nci||{}).state==='playing'||(h.retroarch_nci||{}).state==='paused'
-                    ?`, playing ${esc((h.retroarch_nci||{}).game||'content')} (${esc((h.retroarch_nci||{}).system_id||'')})`
-                    :', nothing loaded'} — reports what is playing, never which cores are installed`
-                :((h.retroarch_nci||{}).problem||''))
-        : `<tr><td>RetroArch (network commands)</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">set RETROARCH_NCI_HOST to a RetroArch with
-           network_cmd_enable = "true" (UDP 55355); ROMarr only reads from it</td></tr>`}
-      ${(h.moonlight||{}).configured
-        ? row(esc((h.moonlight||{}).kind_label||'Moonlight host'),
-              (h.moonlight||{}).ok,
-              (h.moonlight||{}).ok?(h.moonlight||{}).label
-                                  :((h.moonlight||{}).problem||''))
-        : `<tr><td>Moonlight host</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">set MOONLIGHT_HOST to a Wolf, Sunshine or
-           Steam Headless machine</td></tr>`}
+  const row=(label,ok,target='',state=ok?'OK':'Not available',badges='')=>`<tr role="row"><td role="cell">${esc(label)}${badges}</td>
+    <td role="cell"><span class="dot${state==='OK'?' up':state==='Not available'?' down':''}"></span>${esc(state)}</td>
+    <td role="cell" style="color:var(--dim)">${esc(target)}</td></tr>`;
+  const hostTarget=service=>{
+    const host=service.host||'';
+    if(!host||!service.port)return host;
+    return (host.includes(':')&&!host.startsWith('[')?'['+host+']':host)+':'+service.port;
+  };
+  const g=h.ggrequestz||{}, clamav=h.clamav||{}, retro=h.retroarch_nci||{}, moonlight=h.moonlight||{};
+  const retroActivity=retro.ok
+    ?retro.state==='playing'||retro.state==='paused'
+      ?(retro.state==='paused'?'Paused: ':'Playing: ')+(retro.game||'content')+(retro.system_id?' ('+retro.system_id+')':'')
+      :'Nothing loaded'
+    :retro.problem;
+  const retroDetails=[hostTarget(retro),retroActivity].filter(Boolean).join(' — ');
+  const connectionRows=[
+    row('Prowlarr',false,h.prowlarr_url,h.prowlarr?'Configured':'Not configured'),
+    ...(h.clients||[]).map(c=>row(c.name,c.ok,c.url||c.save_path,
+      c.configured===false?'Not configured':undefined,
+      c.protocol?' <span class="pill">'+esc(c.protocol)+'</span>':'')),
+    ...((h.libraries||[]).length
+      ? h.libraries.map(l=>row(l.name,l.ok&&l.path_exists&&l.readable!==false,l.path||l.url,undefined,
+        (l.type?' <span class="pill">'+esc(l.type)+'</span>':'')+(l.is_default?' <span class="pill">default</span>':'')))
+      : [row('RomM',h.romm,h.romm_url,h.romm_url?undefined:'Not configured'),
+         row('ROM library',h.library,h.library_path)]),
+    row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured'),
+    row('Stream server',false,h.stream_url,h.stream_url?'Configured':'Not configured'),
+    row('ClamAV',clamav.ok,clamav.configured?clamav.address:'Enable in Media Management',
+      clamav.configured?undefined:'Not configured'),
+    row('RetroArch (network commands)',retro.ok,retro.configured?retroDetails:'Set RETROARCH_NCI_HOST',
+      retro.configured?undefined:'Not configured'),
+    row(moonlight.kind_label||'Moonlight host',moonlight.ok,hostTarget(moonlight),
+      moonlight.configured?undefined:'Not configured'),
+  ];
+  $('#page').innerHTML=`<div class="card status-connections"><div class="status-connections-head"><h2>Connections</h2>
+    ${advancedToggleMarkup('status')}</div><p class="help">See the <a href="#health" data-go="health">Health page</a> for troubleshooting.</p><table role="table" aria-label="Connections"><tbody role="rowgroup">
+    ${connectionRows.join('')}
     </tbody></table></div>
-    <div class="card"><h3>About</h3><div class="st">
-      <div><b>${esc(h.version||"unknown")}</b><span>Version</span></div>
+    <div class="card status-overview"><h3>About</h3><div class="status-metrics">
+      <div><b>${esc(statusVersionLabel(h.build,h.version,h.installed_channel,h))}</b><span>Version</span></div>
       <div><b>${h.platforms}</b><span>Platforms</span></div>
-      <div id="status-dats"><b>${h.dats_loading?"…":(h.dats||0)}</b><span>${h.dats_loading?"Loading DATs":"DATs loaded"}</span></div>
-      <div id="status-dat-games"><b>${h.dat_games||0}</b><span>Known dumps</span></div>
+      <div id="status-dats"><b>${h.dats_loading?"…":(h.dats||0)}</b><span>${h.dats_loading?"Loading DATs…":"DATs loaded"}</span></div>
+      <div id="status-dat-games"><b>${h.dat_games||0}</b><span>Games in DATs</span></div>
       <div><b>${h.events}</b><span>History events</span></div>
       <div><b>${esc(h.uptime)}</b><span>Uptime</span></div>
-    </div>${buildIdentityLine(h.build,h.version)}<p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
-    <details class="adv"><summary>Advanced: Backup, export, GG Requestz webhook &amp; game streaming hosts</summary>
+    </div><p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
+    <section class="card status-advanced" id="status-advanced-card" aria-labelledby="status-advanced-heading" hidden><h3 id="status-advanced-heading">Advanced Options</h3>
+    <div class="card status-section"><h3>Backup and Export</h3>
+    <div class="status-action-group"><div><p class="help">Download a backup or restore settings from a file. The standard backup excludes credentials. If state encryption is enabled, credential backups are encrypted and need the original key, which is not included.</p></div>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <button class="btn ghost accent-label" id="bk-dl">Download Settings Backup</button>
+      <button class="btn ghost" id="bk-dls">Download Backup with Credentials</button>
+      <button class="btn ghost" id="bk-rs">Restore Settings…</button>
+      <input type="file" id="bk-file" accept="application/json" style="display:none">
+    </div>
+    <div id="bk-msg" class="testline" role="status"></div></div>
+    <div class="status-action-group"><div><h4>Export Lists</h4><p class="help">Choose a list and download it as JSON or CSV.</p></div>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <select class="btn ghost status-export-select" id="ex-what" aria-label="List to export">
+        <option value="library">Library</option>
+        <option value="wanted">Wanted list</option>
+        <option value="blocklist">Blocklist</option>
+      </select>
+      <select class="btn ghost status-export-select" id="ex-fmt" aria-label="Export format"><option value="json">JSON</option>
+        <option value="csv">CSV</option></select>
+      <button class="btn ghost" id="ex-go">Download Export</button>
+    </div>
+    </div><div class="status-action-group"><div><h4>Or Export for a Frontend</h4></div>
+    <div class="row" style="flex-wrap:wrap;gap:8px" id="fe-row"></div>
+    </div>
+    </div>
     ${ggrequestzCard(g)}
     ${playCard(h.play_routes||{})}
     ${moonlightCard(h.moonlight||{})}
-    <div class="card"><h3>Backup and export</h3>
-    <p class="help">A snapshot restores an install: settings, libraries,
-    indexers, clients, history and the wanted list. Credentials are stripped
-    unless you ask for them, so the safe file is the default and the one
-    holding secrets takes a deliberate click.</p>
-    <div class="row" style="flex-wrap:wrap;gap:8px">
-      <button class="btn" id="bk-dl">Download backup</button>
-      <button class="btn ghost" id="bk-dls">Download with credentials</button>
-      <button class="btn ghost" id="bk-rs">Restore from file…</button>
-      <input type="file" id="bk-file" accept="application/json" style="display:none">
-    </div>
-    <div id="bk-msg" class="testline"></div>
-    <p class="help" style="margin-top:16px">Export the library itself, for a
-    spreadsheet or another tool:</p>
-    <div class="row" style="flex-wrap:wrap;gap:8px">
-      <select id="ex-what">
-        <option value="library">Library</option>
-        <option value="wanted">Wanted</option>
-        <option value="blocklist">Blocklist</option>
-      </select>
-      <select id="ex-fmt"><option value="json">JSON</option>
-        <option value="csv">CSV</option></select>
-      <button class="btn ghost" id="ex-go">Export</button>
-    </div>
-    <p class="help" style="margin-top:16px">Or as a frontend's own format:</p>
-    <div class="row" style="flex-wrap:wrap;gap:8px" id="fe-row"></div>
-    </div></details>`;
+    </section>`;
 
+  bindAdvancedToggle('status',current);
   wireGGRequestz();
-  wireMoonlight(h.moonlight||{});
+  wireMoonlight(current);
 
   const msg=(ok,text)=>{const m=$('#bk-msg');
     m.className='testline '+(ok?'ok':'bad'); m.textContent=text;};
@@ -8721,24 +10840,34 @@ RENDER.status=async()=>{
 
   $('#bk-dl').onclick=()=>save('/api/v1/backup','romarr-backup.json');
   $('#bk-dls').onclick=()=>{
-    if(confirm('This file will contain your API key and every stored password '
-      +'in plain text.\n\nDownload it?'))
+    if(confirm('This backup includes sensitive credentials, including your ROMarr API key. If state encryption is enabled, they are encrypted and the key is not included.\n\nDownload it?'))
       save('/api/v1/backup?secrets=1','romarr-backup-with-credentials.json');
   };
   $('#bk-rs').onclick=()=>$('#bk-file').click();
   $('#bk-file').onchange=async e=>{
     const file=e.target.files[0]; if(!file) return;
-    if(!confirm('Restore from '+file.name+'?\n\nThis replaces your current '
-      +'settings, libraries, indexers and clients.')) { e.target.value=''; return; }
-    msg(true,'Restoring…');
+    if(!confirm('Restore settings from “'+file.name+'”?\n\nSettings in this file will replace their current values.')) { e.target.value=''; return; }
+    msg(true,'Restoring settings…');
     try{
       const r=await j('/api/v1/restore',{method:'POST',
         headers:{'Content-Type':'application/json'}, body:await file.text()});
-      msg(!r.error, r.error||'Restored. Reloading…');
+      if(current())msg(!r.error, r.error||'Settings restored. Reloading…');
       if(!r.error) setTimeout(()=>location.reload(),1200);
-    }catch(_){ msg(false,'That file is not a ROMarr backup.'); }
+    }catch(_){
+      if(current())msg(false,'Couldn’t restore settings. Check the backup file and try again.');
+    }
     e.target.value='';
   };
+  for(const select of [$('#ex-what'),$('#ex-fmt')]){
+    const reset=()=>delete select.dataset.selectionComplete;
+    select.onpointerenter=reset;
+    select.onpointerdown=reset;
+    select.onkeydown=event=>{
+      if(['Enter',' ','ArrowUp','ArrowDown','Home','End'].includes(event.key))reset();
+    };
+    select.onblur=()=>{if(!select.matches(':hover'))reset();};
+    select.onchange=()=>{select.dataset.selectionComplete='';};
+  }
   $('#ex-go').onclick=()=>save('/api/v1/export?what='+$('#ex-what').value
     +'&format='+$('#ex-fmt').value,
     'romarr-'+$('#ex-what').value+'.'+$('#ex-fmt').value);
@@ -8759,31 +10888,21 @@ RENDER.status=async()=>{
 // labelled as the opposite direction. The API key is revealed only after a
 // deliberate click, just like Settings -> General, because the finished URL
 // is itself a credential and should not sit in the page by default.
-const ggrequestzCard=g=>`<div class="card"><h3>GG Requestz requests</h3>
-  <p class="help"><b>Configure this in GG Requestz, not ROM Hub.</b>
-  Set <code>REQUEST_WEBHOOK_URL</code> in the GG Requestz container to ROMarr's
-  authenticated receiver. <code>GGREQUESTZ_URL</code> in ROMarr only creates
-  the page link and reachability check above.</p>
-  <label>ROMarr URL as the GG Requestz container reaches it</label>
-  <input id="ggr-base" placeholder="http://romarr:6868">
-  <p class="help">On the same Docker network this is normally
-  <code>http://romarr:6868</code>. On Unraid or separate networks, use ROMarr's
-  LAN or HTTPS URL. The value must be reachable from inside GG Requestz.</p>
+const ggrequestzCard=g=>`<div class="card status-section"><h3>GG Requestz Webhook</h3>
+  <p class="help">Send approved GG Requestz requests to ROMarr.</p>
+  <div class="status-webhook-form"><div><label for="ggr-base">ROMarr URL that GG Requestz can reach</label>
+  <input id="ggr-base" placeholder="http://romarr:6868"></div>
   <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
-    <button class="btn" id="ggr-build" type="button">Reveal setup value</button>
-    <button class="btn ghost" id="ggr-copy" type="button" disabled>Copy</button>
+    <button class="btn ghost accent-label" id="ggr-build" type="button">Show Webhook URL</button>
+    <button class="btn ghost" id="ggr-copy" type="button" disabled>Copy Setup Value</button>
   </div>
+  </div>
+  <p class="help">On the same Docker network, use <code>http://romarr:6868</code>. Otherwise, enter ROMarr’s LAN address or HTTPS&nbsp;URL.</p>
   <pre id="ggr-value" style="display:none;font:12px/1.6 ui-monospace,Menlo,monospace;
     color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);
     border:1px solid var(--line);border-radius:6px;padding:10px"></pre>
-  <p class="help">Restart GG Requestz after changing its environment. In GG
-  Requestz 1.5+, the webhook fires when a request becomes <b>approved</b>;
-  enable <code>request.auto_approve</code> or approve it manually. A successful
-  delivery now receives HTTP 202. Rejected payloads receive HTTP 422 and are
-  named in both applications' logs.</p>
-  <p class="help">Treat the finished URL like a password: it contains ROMarr's
-  API key. Keep it on a trusted Docker network or HTTPS and do not paste it in
-  public logs.</p></div>`;
+  <p class="help">Add the copied <code>REQUEST_WEBHOOK_URL</code> setting to GG Requestz and restart it. In version 1.5 or later, approve requests manually or enable <code>request.auto_approve</code>.</p>
+  <p class="help">The URL contains your ROMarr API key. Keep it private and use HTTPS or a trusted Docker network.</p></div>`;
 
 const wireGGRequestz=()=>{
   const base=$('#ggr-base'), build=$('#ggr-build'), copy=$('#ggr-copy');
@@ -8831,80 +10950,64 @@ const wireGGRequestz=()=>{
 // is typed into, and the copy says so before the input rather than after a
 // failure.
 const moonlightCard=m=>{
-  if(!m.configured) return `<div class="card"><h3>Game streaming host</h3>
-    <p class="help">${esc(m.hint||'')}. A Moonlight host renders a real
-    desktop emulator on the host's GPU and sends video &mdash; which is how
-    machines with no browser core get played. ROMarr reports what it can
-    verify about one and never guesses the rest.</p>
+  if(!m.configured) return `<div class="card status-section"><h3>Streaming Host</h3>
+    <p class="help">${esc(m.hint||'')}</p>
     <p class="help">${esc(m.manual||'')}</p></div>`;
 
-  if(!m.ok) return `<div class="card"><h3>${esc(m.kind_label||'Moonlight')}</h3>
+  if(!m.ok) return `<div class="card status-section"><h3>${esc(m.kind_label||'Moonlight')}</h3>
     <p class="testline bad">No answer from ${esc(m.host||'')}:${esc(String(m.port||''))}
     &mdash; ${esc(m.problem||'unreachable')}</p>
-    <p class="help">ROMarr probes <code>/serverinfo</code> on the Moonlight
-    port, which needs no credential and no pairing. If that does not answer,
-    the host is down, firewalled, or on another port.</p></div>`;
+    <p class="help">Check that the host is running and that ROMarr can reach its Moonlight port.</p></div>`;
 
-  const slugs=Object.keys(m.platforms||{});
+  const platforms=Object.entries(m.platforms||{}).map(([slug,emulator])=>{
+    const name=slug==='ngc'?'GameCube':PLATFORMS.find(platform=>platform.slug===slug)?.name||slug;
+    return {name,emulator};
+  }).sort((a,b)=>a.name.localeCompare(b.name));
+  const emulators=new Set(platforms.map(({emulator})=>emulator));
+  const otherApps=m.apps_read?(m.apps||[]).filter(app=>!emulators.has(app)):[];
   const pend=(m.pairing||{}).pending||[];
   const canList=(m.pairing||{}).can_list_pending;
 
-  return `<div class="card"><h3>${esc(m.kind_label||'Moonlight')}</h3>
-    <div class="st">
+  return `<div class="card status-section" id="status-moonlight"><h3>${esc(m.kind_label||'Moonlight')}</h3>
+    <div class="status-playback-metrics">
       <div><b>${esc(m.hostname||m.host||'?')}</b><span>Host</span></div>
       <div><b>${esc(m.appversion||'?')}</b><span>Version</span></div>
       <div><b>${m.busy?'In a game':'Idle'}</b><span>State</span></div>
       <div><b>${(m.paired||[]).length}</b><span>Paired clients</span></div>
     </div>
 
-    <h4 style="margin:18px 0 6px">What this host adds</h4>
-    ${m.apps_read
-      ? (slugs.length
-          ? `<p class="help">${slugs.length} platform${slugs.length===1?'':'s'}
-             gain a stream route here, each because a named single-machine
-             emulator is on this host's app list:</p>
-             <table><tbody>${slugs.map(s=>`<tr><td>${esc(s)}</td>
-               <td style="color:var(--dim)">${esc(m.platforms[s])}</td></tr>`).join('')}
-             </tbody></table>`
-          : `<p class="help">Its app list was read (${(m.apps||[]).length}
-             app${(m.apps||[]).length===1?'':'s'}) and <b>no platform gains a
-             route from it</b>. ROMarr only counts an app whose name is an
-             emulator for exactly one machine &mdash; PCSX2, Dolphin, flycast.
-             A RetroArch or a Steam proves nothing, because nothing in the API
-             says which cores or games are inside it.</p>`)
-      : `<p class="help"><b>Reachable, but its app list could not be read</b>,
-         so ROMarr cannot say which platforms it plays and does not guess.
-         ${esc(m.apps_problem||'')}</p>`}
-    ${(m.apps||[]).length?`<p class="help">Apps: ${
-      (m.apps||[]).map(a=>'<span class="pill">'+esc(a)+'</span>').join(' ')}</p>`:''}
+    <h4>Supported Platforms</h4>
+    ${!m.apps_read
+      ? `<p class="help">Couldn’t read the host’s app list. ${esc(m.apps_problem||'')}</p>`
+      : platforms.length
+        ? `<ul class="status-platform-list" role="list" aria-label="Supported platforms">${platforms.map(({name,emulator})=>
+          `<li>${esc(name)} <span>· ${esc(emulator)}</span></li>`).join('')}</ul>`
+        : '<p class="help">No recognized emulator apps found.</p>'}
+    ${otherApps.length?`<p class="help">Apps: ${
+      otherApps.map(app=>'<span class="pill">'+esc(app)+'</span>').join(' ')}</p>`:''}
 
-    <h4 style="margin:18px 0 6px">Pairing</h4>
+    <h4 class="status-pairing-heading">Pairing</h4>
     <p class="help">${esc((m.pairing||{}).manual||'')}</p>
     ${canList
       ? (pend.length
           ? `<p class="help">${pend.length} client${pend.length===1?'':'s'}
              waiting:</p>`
-          : `<p class="help">No client is waiting to pair right now. Open
-             Moonlight, add <code>${esc(m.host||'')}</code>, and select it
-             &mdash; then come back here with the PIN it shows you.</p>`)
+          : `<p class="help">Add <code>${esc(m.host||'')}</code> in Moonlight. When Moonlight shows a PIN, check for pending clients.</p>`)
       : `<p class="help">${esc((m.pairing||{}).detail||'')}</p>`}
     <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
       ${canList&&pend.length
-        ? `<select id="ml-secret">${pend.map(p=>
+        ? `<select id="ml-secret" aria-label="Moonlight client">${pend.map(p=>
             `<option value="${esc(p.pair_secret)}">${esc(p.client_ip||p.pair_secret)}</option>`
           ).join('')}</select>`
         : ''}
-      <input id="ml-pin" placeholder="PIN from your Moonlight client"
+      <input id="ml-pin" aria-label="PIN from Moonlight" placeholder="PIN from your Moonlight client"
              maxlength="8" style="max-width:230px" ${canList&&!pend.length?'disabled':''}>
-      <button class="btn" id="ml-send" ${canList&&!pend.length?'disabled':''}>Send PIN to host</button>
+      <button class="btn ghost accent-label" id="ml-send" ${canList&&!pend.length?'disabled':''}>Send PIN to Host</button>
+      ${canList&&!pend.length?'<button class="btn ghost" id="ml-refresh" type="button">Check for Pending Clients</button>':''}
     </div>
-    <div id="ml-msg" class="testline"></div>
+    <div id="ml-msg" class="testline" role="status"></div>
 
-    <h4 style="margin:18px 0 6px">Connecting</h4>
-    <p class="help">ROMarr cannot start the stream for you. Launching is
-    behind the same paired client certificate as the app list, on the host's
-    HTTPS port, and there is no <code>moonlight://</code> link a browser can
-    hand off &mdash; Moonlight registers no URL scheme. What does work:</p>
+    <h4>Connect with Moonlight</h4>
     <p class="help">Add <code>${esc(m.host||'')}</code> in the Moonlight app,
     or run <code>${esc(m.connect_hint||'')}</code> on a desktop.</p>
     ${m.desktop_url?`<p class="help">This host also serves a browser desktop:
@@ -8913,10 +11016,31 @@ const moonlightCard=m=>{
     </div>`;
 };
 
-// Wired after every status render, and defensive about the card being absent:
-// it is not drawn at all when no host is configured, and this runs regardless.
-const wireMoonlight=m=>{
+// Bind the pairing controls on Status and after a pairing card refresh.
+const wireMoonlight=isCurrent=>{
   const send=$('#ml-send'); if(!send) return;
+  const refresh=$('#ml-refresh');
+  if(refresh)refresh.onclick=async()=>{
+    if(!isCurrent()||refresh.getAttribute('aria-disabled')==='true')return;
+    const out=$('#ml-msg');
+    refresh.setAttribute('aria-disabled','true');
+    out.className='testline'; out.textContent='Checking for pending clients…';
+    const host=await j('/api/v1/moonlight',undefined,true).catch(()=>null);
+    if(!isCurrent())return;
+    refresh.removeAttribute('aria-disabled');
+    if(!host?.ok||!host.pairing?.can_list_pending){
+      out.className='testline bad'; out.textContent='Couldn’t check for pending clients.';
+      return;
+    }
+    if(!host.pairing.pending?.length){
+      out.textContent='No clients are waiting to pair.';
+      return;
+    }
+    const moveFocus=document.activeElement===refresh;
+    $('#status-moonlight').outerHTML=moonlightCard(host);
+    wireMoonlight(isCurrent);
+    if(moveFocus)$('#ml-pin').focus();
+  };
   send.onclick=async()=>{
     const out=$('#ml-msg');
     const pin=($('#ml-pin')||{}).value||'';
@@ -8930,9 +11054,10 @@ const wireMoonlight=m=>{
     // right on this call -- Sunshine returns true for a wrong PIN whenever a
     // request is outstanding (LizardByte/Sunshine#3944) -- so the strongest
     // honest word is "accepted", and the check is the paired-client count.
+    if(!isCurrent())return;
     out.className='testline '+(r.ok?'ok':'bad');
-    out.textContent=r.detail||(r.ok?'Accepted.':'Refused.');
-    if(r.ok) setTimeout(()=>RENDER.status(),1500);
+    out.textContent=r.ok?'PIN sent. Check Moonlight to confirm pairing.':r.detail||'The host refused the PIN request.';
+    if(r.ok) setTimeout(()=>{if(isCurrent())RENDER.status();},1500);
   };
 };
 
@@ -8942,19 +11067,18 @@ const wireMoonlight=m=>{
 // depends on the operator's own setup: configuring a stream server moves five
 // platforms out of "download only", and nothing else in the UI would show
 // that it had worked.
-const playCard=r=>`<div class="card"><h3>How platforms play here</h3>
-  <div class="st">
-    <div><b>${r.local||0}</b><span>In the browser (EmulatorJS)</span></div>
-    <div><b>${r.stream||0}</b><span>Streamed server-side</span></div>
+const playCard=r=>`<div class="card status-section status-playback"><h3>Playback Options</h3>
+  <div class="status-playback-metrics">
+    <div><b>${r.local||0}</b><span>In browser (EmulatorJS)</span></div>
+    <div><b>${r.stream||0}</b><span>Via stream server</span></div>
     <div><b>${r.archive||0}</b><span>On Archive.org</span></div>
     <div><b>${r.download_only||0}</b><span>Download only</span></div>
   </div>
-  <p class="help">Every platform can be downloaded. ${
+  <p class="help"> ${
     (r.download_only||0)>0
-      ? `${r.download_only} have no player on this install &mdash; a stream
-         server is what plays PS2, GameCube, Wii, Dreamcast and 3DS.`
+      ? `Games for ${r.download_only} ${r.download_only===1?'platform':'platforms'} are download only.`
       : 'Every supported platform also plays here without downloading.'}
-    See <a href="#platforms">Platforms</a> for the per-platform answer.</p></div>`;
+    Open <a href="#platforms">Platforms</a> to see the options for each system.</p></div>`;
 
 RENDER.platforms=async()=>{
   const rows=await j('/api/platforms').catch(()=>[]);
@@ -9035,13 +11159,50 @@ RENDER.connections=async()=>{
     +'<button class="btn ghost" id="ctest">Send a test notification</button>'
     +'<span id="ctestmsg" class="help" style="margin:0"></span></div></div>'
 
+    +'<div class="card"><h3>Custom Script (host-managed)</h3>'
+    +'<p class="help">'+esc(conns.local_script?.enabled
+      ?'Enabled from the host. This connection cannot be edited here.'
+      :conns.local_script?.message||'Disabled by default. Configure it on the host.')
+    +' See the <a href="https://github.com/BlizzHacker/romarr/blob/main/docs/INSTALL.md#local-custom-script-notifications">host setup</a> for the local test.</p></div>'
     +'<div class="card"><h3>Available providers</h3>'
     +'<div class="pgrid">'+types.map(t=>
       '<div class="pcard"><h4>'+esc(t.label)+'</h4>'
       +'<div class="desc">'+esc(t.help)+'</div>'
       +'<div class="meta">'+(t.fields||[]).map(f=>'<span class="pill">'+esc(f)+'</span>').join(' ')+'</div>'
-      +'</div>').join('')+'</div></div>';
+      +'</div>').join('')+'</div></div>'
 
+    +'<div class="card" id="c-addons"><h3>'+esc(t('More connection types'))+'</h3>'
+    +'<p class="help">Built-in plugins that teach ROMarr more services: chat apps, '
+    +'media servers that should rescan, home automation, monitoring. Each is off '
+    +'until you turn it on here; then it appears under Add Connection. Turning one '
+    +'off hides it and pauses its saved connections.</p>'
+    +((schema.addons||[]).map(g=>'<h4 style="margin:14px 0 6px">'+esc(g.category)+'</h4>'
+      +'<div class="pgrid">'+g.plugins.map(p=>
+        '<div class="pcard"><h4>'+esc(p.name)
+        +(p.enabled?' <span class="pill">'+esc(t('On'))+'</span>':'')+'</h4>'
+        +'<div class="desc">'+esc(p.summary)+'</div>'
+        +'<div class="row" style="margin-top:8px">'
+        +'<button class="btn'+(p.enabled?' ghost':'')+'" data-caddon="'+esc(p.slug)
+        +'" data-on="'+(p.enabled?'0':'1')+'">'+esc(t(p.enabled?'Turn off':'Turn on'))+'</button>'
+        +(p.doc?'<a class="btn ghost" target="_blank" rel="noopener" href="https://github.com/BlizzHacker/romarr/blob/main/'
+          +esc(p.doc)+'">'+esc(t('Guide'))+'</a>':'')
+        +'</div></div>').join('')+'</div>').join('')
+     ||'<div class="empty-cat">No add-on connection types in this build.</div>')
+    +'</div>';
+
+  document.querySelectorAll('[data-caddon]').forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{
+      const r=await fetch('/api/v1/plugins/builtin/toggle',{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({slug:b.dataset.caddon,enabled:b.dataset.on==='1'})});
+      const d=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
+      SCHEMA.connection={};  // the editor caches types; this one just changed
+      toast((d.name||'Plugin')+(d.enabled?' is on. Add it under Add Connection.':' is off.'));
+      RENDER.connections();
+    }catch(e){toast(e.message);b.disabled=false;}
+  });
   $('#c-add').onclick=()=>addItem('connection');
   document.querySelectorAll('[data-cedit]').forEach(b=>b.onclick=()=>
     editItem('connection', have[Number(b.dataset.cedit)]));
@@ -9505,9 +11666,12 @@ RENDER.metadata=async()=>{
     metadataProviderRevision=mine.revision;
   }
   $('#page').innerHTML='<div class="card"><h3>Configured providers</h3>'
-    +'<p class="help"><b>This is where the keys go.</b> Add RAWG (a free key) '
-    +'or IGDB (a Twitch client id + bearer token) and lookups, Discover and '
-    +'the Calendar light up.</p>'
+    +'<p class="help">Providers are used in the order you add them. RAWG and IGDB '
+    +'also power Discover and Calendar. LaunchBox needs no key; MobyGames needs a v2 API key.</p>'
+    +(schema.launchbox?'<p class="help" id="mlb-status">LaunchBox catalog: '+esc(
+      ({waiting:'waiting for the background index',indexing:'downloading and indexing',ready:'ready',
+        error:schema.launchbox.available?'refresh failed; using the last index':'not available; will retry'})[schema.launchbox.state]||'waiting')
+      +'.</p>':'')
     +'<div class="row" style="margin-bottom:10px">'
     +'<button class="btn" id="mp-add">Add Provider</button></div>'
     +(!providerVerified ? '<div class="empty">Unable to verify provider settings. '
@@ -9539,6 +11703,10 @@ RENDER.metadata=async()=>{
     +'<p class="help">A live lookup against whatever you have configured.</p>'
     +'<div class="field"><label>Filename</label>'
     +'<input id="mfn" value="'+esc(metadataFilename)+'"></div>'
+    +'<div class="field"><label for="mplatform">Platform (required for LaunchBox and MobyGames)</label>'
+    +'<select id="mplatform"><option value="">Choose a platform</option>'
+    +(typeof PLATFORMS==='undefined'?[]:PLATFORMS).map(p=>'<option value="'+esc(p.slug)+'">'+esc(p.name)+'</option>').join('')
+    +'</select></div>'
     +'<details><summary class="help">Look up by a verified dump\'s hashes (ScreenScraper)</summary>'
     +'<div class="row" style="gap:8px;flex-wrap:wrap">'
     +'<div class="field"><label>CRC</label><input id="mcrc" placeholder="8 hex"></div>'
@@ -9548,11 +11716,11 @@ RENDER.metadata=async()=>{
     +'<button class="mini accent" id="mgo">Identify</button>'
     +'<div id="mout" role="status" style="margin-top:12px"></div></div></details>';
 
-  const input=$('#mfn'), output=$('#mout');
+  const input=$('#mfn'), output=$('#mout'), platform=$('#mplatform');
   const lookup=async()=>{
     if(!current() || !output.isConnected) return;
     metadataLookup?.abort();
-    const filename=input.value.trim();
+    const filename=input.value.trim(), chosen=platform?.value||'';
     metadataFilename=input.value;
     if(!filename){
       metadataLookup=null;
@@ -9567,18 +11735,19 @@ RENDER.metadata=async()=>{
       const hashQuery=['crc','md5','sha1'].map(k=>{const v=($('#m'+k)?.value||'').trim().toLowerCase();
         return v?'&'+k+'='+encodeURIComponent(v):'';}).join('');
       result=await j('/api/v1/metadata/lookup?filename='
-        +encodeURIComponent(filename)+hashQuery,{signal:request.signal});
+        +encodeURIComponent(filename)+hashQuery+(chosen?'&platform='+encodeURIComponent(chosen):''),
+        {signal:request.signal});
       if(result?.error) throw new Error('Lookup returned an error');
     }catch(e){failed=true;}
     if(metadataLookup!==request) return;
     metadataLookup=null;
-    if(current() && output.isConnected && input.value.trim()===filename){
+    if(current() && output.isConnected && input.value.trim()===filename && (platform?.value||'')===chosen){
       if(failed){
         if(metadataCachedFilename===filename) metadataInvalidate();
         output.textContent='Lookup failed. Click Identify to retry.';
       }else{
         output.innerHTML=metaResult(result);
-        if(providerVerified && result?.found && result.title && result.matched_by){
+        if(providerVerified && !chosen && result?.found && result.title && result.matched_by){
           metadataCachedFilename=filename;
           metadataCachedResult=result;
         }else if(providerVerified && metadataCachedFilename===filename) metadataInvalidate();
@@ -9592,7 +11761,7 @@ RENDER.metadata=async()=>{
     const filename=input.value.trim();
     if(!providerVerified)
       output.textContent='Provider settings unavailable. Click Identify to try a fresh lookup.';
-    else if(filename && metadataCachedResult && metadataCachedFilename===filename)
+    else if(!platform?.value && filename && metadataCachedResult && metadataCachedFilename===filename)
       output.innerHTML=metaResult(metadataCachedResult);
     else output.textContent=filename
       ? 'Click Identify to run a lookup.' : 'Enter a filename to identify.';
@@ -9600,10 +11769,11 @@ RENDER.metadata=async()=>{
   input.onkeydown=e=>{
     if(e.key==='Enter'){e.preventDefault();lookup();}
   };
+  if(platform)platform.onchange=input.oninput;
   $('#mgo').onclick=lookup;
   if(!providerVerified)
     output.textContent='Provider settings unavailable. Click Identify to try a fresh lookup.';
-  else if(metadataCachedResult && metadataCachedFilename===input.value.trim())
+  else if(!platform?.value && metadataCachedResult && metadataCachedFilename===input.value.trim())
     output.innerHTML=metaResult(metadataCachedResult);
   else lookup();
   $('#mp-add').onclick=()=>addItem('metadataprovider');
@@ -9611,14 +11781,38 @@ RENDER.metadata=async()=>{
     editItem('metadataprovider', mine.items[Number(b.dataset.mpedit)]));
 };
 
+function metadataCredit(data){
+  if(!data?.source_url)return '';
+  const names={'MobyGames':'Data by MobyGames.com','LaunchBox Games Database':'LaunchBox Games Database'};
+  const name=names[data.source];
+  if(!name)return '';
+  try{
+    const source=new URL(data.source_url);
+    const expected=data.source==='MobyGames'?'www.mobygames.com':'gamesdb.launchbox-app.com';
+    if(source.protocol!=='https:'||source.host!==expected||source.username||source.password)return '';
+    return '<p class="help"><a href="'+esc(source.href)+'" target="_blank" rel="noopener noreferrer">'
+      +esc(name)+'</a></p>';
+  }catch(_){return '';}
+}
 const metaResult=d=>{
   if(!d||!d.matched_by) return '<div class="help">No answer.</div>';
   const badge = d.matched_by==='dat'
     ? '<span class="pill" style="background:var(--ok);color:#08210d">matched by DAT — exact</span>'
     : '<span class="pill">matched by filename — a guess</span>';
-  return '<div class="pcard"><h4>'+esc(d.title||'Not identified')+'</h4>'
+  let cover='';
+  if(d.cover_url&&['MobyGames','LaunchBox Games Database'].includes(d.source)){
+    try{
+      const url=new URL(d.cover_url);
+      const allowed=d.source==='MobyGames'
+        ?['www.mobygames.com','cdn.mobygames.com','mobygames.com']:['images.launchbox-app.com'];
+      if(url.protocol==='https:'&&allowed.includes(url.host)&&!url.username&&!url.password)
+        cover='<img width="120" loading="lazy" alt="Cover for '+esc(d.title)+'" referrerpolicy="no-referrer" src="'+esc(url.href)+'">';
+    }catch(_){}
+  }
+  return '<div class="pcard"><h4>'+esc(d.title||'Not identified')+'</h4>'+cover
     +'<div class="meta">'+badge+(d.source?'<span class="pill">'+esc(d.source)+'</span>':'')+'</div>'
     +(d.summary?'<div class="desc">'+esc(d.summary)+'</div>':'')
+    +metadataCredit(d)
     +(d.found?'':'<div class="help" style="margin:0">Configure a provider above to '
       +'turn this into a title, cover and description.</div>')+'</div>';
 };
@@ -9891,13 +12085,14 @@ RENDER.reports=async()=>{
 };
 
 // The optional guide uses the same editors and connection checks as Settings.
-const SETUP={step:0,mode:'organize',initialized:false};
+const SETUP={step:0,mode:'organize',initialized:false,picked:false,automatic:false,automaticTouched:false};
 const setupDatState=state=>state.dat_loading
   ?'<p class="help"><b>Loading DATs…</b> Verification starts when they are ready.</p>'
   :(state.dat_loaded?'<p class="help"><b>'+fmt(state.dat_loaded)+' DAT(s) loaded</b> · '+fmt(state.dat_games)+' games</p>':'');
 RENDER.setup=async()=>{
   const version=typeof pageVersion==='number'?pageVersion:null;
   const current=()=>version===null||(version===pageVersion&&activePage==='setup');
+  if(ROUTE_ARGS[0]==='quick-start')return renderSetupQuickStart(current);
   const state=await j('/api/v1/setup/status').catch(()=>null);
   if(!current())return;
   if(state&&state.dat_loading){
@@ -9913,15 +12108,26 @@ RENDER.setup=async()=>{
     setTimeout(poll,3000);
   }
   if(!state||state.error){
-    $('#page').innerHTML='<div class="card"><h3>Setup Guide</h3><p class="help">We could not read your setup. Refresh this page to try again.</p></div>';
+    $('#page').innerHTML='<div class="card"><h3>Setup Guide</h3><p class="help">We could not read your setup. Refresh this page to try again.</p><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a></div>';
     return;
   }
-  if(!SETUP.initialized){SETUP.mode=state.mode||'organize';SETUP.initialized=true;}
+  presentSetupProfile(state);
+  const profileLocked=state.profile_source==='environment';
+  const effective=state.profile==='full'?'download':state.profile==='lite'?'organize':state.mode||'organize';
+  if(!SETUP.initialized){SETUP.mode=effective;SETUP.initialized=true;SETUP.automatic=state.automatic_downloads===true;}
+  if(profileLocked){SETUP.mode=effective;if(!SETUP.automaticTouched)SETUP.automatic=state.automatic_downloads===true;}
+  const mustChoose=!profileLocked&&!['lite','full'].includes(state.profile)&&!SETUP.picked;
+  if(mustChoose)SETUP.step=0;
+  const selectedProfile=SETUP.mode==='organize'?'lite':'full';
+  const shownProfile=profileName(selectedProfile);
+  const profileStatus='<p class="help"><b>Active: '+profileName(state.profile)+'</b>'
+    +(profileLocked?' (profile set by server operator; automatic downloads can be changed separately).':'. A different profile takes effect only when you finish.')
+    +'</p>';
   const titles=['Start here','Your library','Downloads','Search sources','Optional extras','Your next step'];
   const order=SETUP.mode==='organize'?[0,1,4,5]:[0,1,2,3,4,5];
   const active=SETUP.step;
   const added=rows=>rows.length?'<ul style="padding-left:20px;margin:12px 0">'
-    +rows.map(row=>'<li><b>'+esc(row.name)+'</b>'+(row.enabled?' <span class="pill" style="background:var(--ok);color:#08210d">✓ Proven &amp; Ready</span>':' <span class="help">(disabled)</span>')+'</li>').join('')+'</ul>':'';
+    +rows.map(row=>'<li><b>'+esc(row.name)+'</b>'+(row.enabled?' <span class="pill">Configured</span>':' <span class="help">(disabled)</span>')+'</li>').join('')+'</ul>':'';
   const action=(id,label)=>'<button class="btn ghost" id="'+id+'">'+label+'</button>';
   const hasLib=(state.libraries||[]).some(r=>r&&r.enabled!==false);
   const hasClient=(state.download_clients||[]).some(r=>r&&r.enabled!==false);
@@ -9929,7 +12135,7 @@ RENDER.setup=async()=>{
   const hasDat=(state.dat_loaded||0)>0;
   const proofPill=(ok,label)=>'<span class="proof-pill'+(ok?' ok':'')+'">'+(ok?'✓ ':'○ ')+'<b>'+label+'</b></span>';
   const proofBar='<div class="proof-bar"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">'
-    +'<span><b>Live Readiness Proof</b></span>'
+    +'<span><b>Setup checklist</b><small> Configured or loaded only; connections and playback are not tested here.</small></span>'
     +'<div class="row" style="flex-wrap:wrap;gap:6px">'
     +proofPill(hasLib,'Library')
     +(SETUP.mode==='download'?proofPill(hasClient,'Downloads')+proofPill(hasSource,'Search Sources'):'')
@@ -9938,10 +12144,12 @@ RENDER.setup=async()=>{
   let content='';
   if(active===0){
     content='<h3>Welcome to ROMarr</h3><p class="help">Let’s get one game into your library. Choose a starting point; you can add more connections later.</p>'
-      +'<div class="pick"><button data-setup-mode="organize" aria-pressed="'+(SETUP.mode==='organize')+'">ROMarr Lite · I already have ROMs<small>Use your own folders or connect a library you already run. Add search, downloads, or integrations whenever you need them.</small></button>'
-      +'<button data-setup-mode="download" aria-pressed="'+(SETUP.mode==='download')+'">Find and download games<small>Choose a library, a download client, and a search source. Use built-in engines or services you already run.</small></button></div>'
+      +profileStatus
+      +(mustChoose?'<p class="help">Choose Lite or Full to continue, or set up later to keep your current setup.</p>':'')
+      +'<div class="pick"><button data-setup-mode="organize" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='organize')+'">ROMarr Lite - I already have ROMs<small>Organize, import, and verify files you already have. Starts with a library-focused menu; you can reveal integration tools at any time.</small></button>'
+      +'<button data-setup-mode="download" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='download')+'">ROMarr Full - Find and download games<small>Choose a library, download client, and search sources. Nothing connects or starts downloading just because you choose Full.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
-    content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
+    content+='<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
     content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)
@@ -9981,7 +12189,7 @@ RENDER.setup=async()=>{
       +'<div id="setup-dat-state">'+setupDatState(state)+'</div>'
       +'<div class="field"><label for="setup-dat-path">Folder containing your DAT files</label><input id="setup-dat-path" value="'+esc(state.dat_path)+'" placeholder="/dats"></div>'
       +action('setup-dats','Check and load DATs')+'<div id="setup-dat-result" role="status" class="testline"></div>'
-      +'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
+      +(SETUP.mode==='download'?'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
       +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. Plugin repositories are hosted on dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) so your sources stay independent, fast, and always available.</p>'
       +(state.hub_available
         ?'<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">'
@@ -9992,41 +12200,54 @@ RENDER.setup=async()=>{
           +'<div id="setup-hub-result" role="status" class="testline"></div>'
           +'<p class="help"><b>Official starter pack</b> connects <code>git.romarr.app</code> and installs 5 freeware/homebrew sources (Archive.org, Homebrew Hub, Libretro Content, ScummVM Freeware, Universal-DB). <b>Community &amp; Unofficial catalogs</b> adds the MoveWeight, BlizzHackers, and Unofficial listings (all 60 plugins, including separated downloaders). See the <a href="https://github.com/BlizzHacker/rom-hub/wiki/Unofficial-search-plugins" target="_blank" rel="noopener">Unofficial Plugins Wiki</a> or <a href="https://romarr.app/#plugin-contact" target="_blank" rel="noopener">contact the maintainer</a>.</p>'
         :'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
-          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>');
+          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>'):'');
   }else{
-    content='<h3>Choose your first small task</h3><p class="help">You’re ready to try one small task. Finishing this guide saves your choices; check History after your first import to confirm it worked. You can reopen this guide from <b>Settings → Setup Guide</b> whenever you need it.</p>'
+    content='<h3>'+shownProfile+': choose a first task</h3>'+profileStatus+'<p class="help">Finish to save the selected setup. Check History after your first import to confirm it worked.</p>'
       +(SETUP.mode==='organize'
         ?'<p><a class="btn" href="#manualimport">Preview existing ROMs</a></p><p class="help">Manual Import shows what ROMarr recognizes before you import. For missing games and DAT comparison, open <a href="#collections">Collections</a>. Exact duplicate cleanup starts with an audit under <a href="#stats">Stats</a>.</p>'
         :'<p><a class="btn" href="#search">Preview a game search</a></p><p class="help">Interactive Search shows the available releases before you choose one. Follow its progress in <a href="#queue">Queue</a>. If you prefer to start with files you already have, use <a href="#manualimport">Manual Import</a>.</p>')
+      +(((state.profile==='legacy'||!state.profile)&&!SETUP.picked)?'':'<label><input type="checkbox" id="setup-auto-downloads" '+(SETUP.automatic?'checked':'')+'> Allow automatic downloads</label><p class="help">Optional. Manual actions still require you to choose what to do.</p>')
       +'<h4 style="margin-top:22px">Want a dedicated player?</h4><p class="help">Cartridge is an optional companion for a RomM library. Choose the version for your device; ROMarr works without it.</p>'
       +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/download/v1.8.0/Cartridge-Windows-Portable-0.2.0-x64.exe" target="_blank" rel="noopener">Cartridge for Windows</a><a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a></div>'
-      +'<h4 style="margin-top:22px">Mobile App Beta &amp; Community</h4><p class="help">We are looking for 12 testers for the official ROMarr Android release on Google Play, and you can connect with the community on Discord or back ROMarr on Open Collective.</p>'
-      +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener">📲 Join the Android beta testers group</a><a class="btn ghost" href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
+      +'<h4 style="margin-top:22px">Mobile App Beta &amp; Community</h4><p class="help">Help ROMarr reach Google Play: join the testers group with the Google account you use on Play, then tap Become a tester. You can connect with the community on Discord or back ROMarr on Open Collective.</p>'
+      +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener">📲 1. Join the Android testers group</a><a class="btn ghost" href="https://play.google.com/apps/testing/org.romarr.android" target="_blank" rel="noopener noreferrer">2. Become a tester on Google Play</a><a class="btn ghost" href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
       +'<p class="help">Stuck? You do not need to know the technical terms. Tell us the last step you reached. <a href="https://github.com/BlizzHacker/romarr/issues" target="_blank" rel="noopener">Open a GitHub issue</a> with your ROMarr version, what you expected, and the relevant error. Remove passwords and API keys from logs.</p>';
   }
-  $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><button class="btn ghost" id="setup-dismiss">Set up later</button></div>'
+  $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><div class="row"><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a><button class="btn ghost" id="setup-dismiss">Set up later</button></div></div>'
     +proofBar
     +'<div class="row" style="flex-wrap:wrap;gap:6px;margin:12px 0 24px">'+order.map((step,n)=>
-      '<button class="chip '+(step===active?'on':'')+'" data-setup-step="'+step+'">'+(n+1)+'. '+titles[step]+'</button>').join('')+'</div>'
+      '<button class="chip '+(step===active?'on':'')+'" data-setup-step="'+step+'" '+(mustChoose&&step!==0?'disabled':'')+'>'+(n+1)+'. '+titles[step]+'</button>').join('')+'</div>'
     +content+'<div class="row" style="margin-top:24px;justify-content:space-between">'
     +'<button class="btn ghost" id="setup-back" '+(active===0?'disabled':'')+'>Back</button>'
     +'<span class="row">'+(active>0&&active<5?'<button class="btn ghost" id="setup-skip">Skip this step</button>':'')
-    +'<button class="btn" id="setup-next">'+(active===5?'Finish guide':'Continue')+'</button></span></div></div>';
-  const finish=async()=>{
+    +'<button class="btn" id="setup-next" '+(mustChoose?'disabled':'')+'>'+(active===5?'Finish guide':'Continue')+'</button></span></div></div>';
+  const finish=async(applyProfile=true)=>{
+    const body={mode:applyProfile?SETUP.mode:state.mode||'organize'};
+    if(applyProfile){
+      if(SETUP.picked&&!profileLocked)body.profile=selectedProfile;
+      if(SETUP.automaticTouched)body.automatic_downloads=SETUP.automatic;
+    }
     const result=await j('/api/v1/setup/complete',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:SETUP.mode})}).catch(()=>({error:'Could not save. Please try again.'}));
-    if(result.error){toast(result.error);return;}
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>({error:'Could not save. Please try again.'}));
+    if(!result||result.error){toast(result?.error||'Could not save setup.');return;}
+    presentSetupProfile(result);
+    SETUP.initialized=false;SETUP.picked=false;SETUP.automaticTouched=false;SETUP.step=0;
     go('library');
   };
-  $('#setup-dismiss').onclick=finish;
+  $('#setup-dismiss').onclick=()=>finish(false);
+  const auto=$('#setup-auto-downloads');
+  if(auto)auto.onchange=()=>{SETUP.automatic=auto.checked;SETUP.automaticTouched=true;};
   $('#setup-back').onclick=()=>{SETUP.step=order[Math.max(0,order.indexOf(active)-1)];RENDER.setup();};
-  const next=()=>{if(active===5){finish();return;}SETUP.step=order[order.indexOf(active)+1];RENDER.setup();};
+  const next=()=>{if(mustChoose)return;if(active===5){finish();return;}SETUP.step=order[order.indexOf(active)+1];RENDER.setup();};
   $('#setup-next').onclick=next;
   const skip=$('#setup-skip');if(skip)skip.onclick=next;
   document.querySelectorAll('[data-setup-step]').forEach(btn=>btn.onclick=()=>{
+    if(mustChoose)return;
     SETUP.step=Number(btn.dataset.setupStep);RENDER.setup();});
   document.querySelectorAll('[data-setup-mode]').forEach(btn=>btn.onclick=()=>{
-    SETUP.mode=btn.dataset.setupMode;RENDER.setup();});
+    if(profileLocked)return;
+    if(SETUP.mode!==btn.dataset.setupMode){SETUP.automatic=btn.dataset.setupMode===effective&&state.automatic_downloads===true;SETUP.automaticTouched=false;}
+    SETUP.mode=btn.dataset.setupMode;SETUP.picked=true;RENDER.setup();});
   const bind=(id,fn)=>{const button=$('#'+id);if(button)button.onclick=fn;};
   const saved=()=>{if(current())RENDER.setup();};
   bind('setup-folder',()=>editItem('library',{type:'folder',name:'My ROMs',path:state.library_path,is_default:true},saved));
@@ -10108,7 +12329,7 @@ RENDER.setup=async()=>{
   });
 };
 
-RENDER.getstarted=async()=>{
+async function renderSetupQuickStart(current){
   // The question a capable new self-hoster actually asked: "if I host ROMs,
   // where do I play them?" ROMarr acquires and files; something else plays.
   // Saying so plainly beats implying ROMarr is a frontend it is not.
@@ -10118,6 +12339,7 @@ RENDER.getstarted=async()=>{
     j('/api/v1/library').catch(()=>({items:[]})),
     j('/api/platforms').catch(()=>({platforms:[]}))
   ]);
+  if(!current())return;
   const items=libs.items||[];
   const platforms=plat.platforms||[];
   const ok=x=>x?'<span class="pill" style="background:var(--ok);color:#08210d">ready</span>'
@@ -10157,10 +12379,10 @@ RENDER.getstarted=async()=>{
      +'<td class="help" style="margin:0">'+what+'</td></tr>':'';
 
   $('#page').innerHTML=
-    '<div class="card"><h3>Quick Start</h3>'
+    '<div class="card"><h3>Get Started</h3>'
     +'<p class="help">Find, verify, and organize your games in minutes. Press <b>Ctrl+K</b> (or <b>⌘K</b>) anywhere to jump to any game, search, or setting.</p>'
     +'<div class="row" style="flex-wrap:wrap;gap:10px;margin:12px 0">'
-    +'<a class="btn" href="#setup">Open Setup Guide</a>'
+    +'<a class="btn" href="#setup">Back to setup steps</a>'
     +'<a class="btn ghost" href="#search">Interactive Search</a>'
     +'<a class="btn ghost" href="#hub">Starter Plugins</a>'
     +'<a class="btn ghost" href="#manualimport">Adopt Existing ROMs</a>'
@@ -10232,12 +12454,85 @@ RENDER.getstarted=async()=>{
     +'If you want a whole system at once, <a href="#collections">Collections</a> '
     +'compares a DAT against your shelf and requests only what is missing.'
     +'</p></div>';
-};
+}
 
 // Shared torrent clients also hold films and TV. The picker lists only
 // game-looking torrents; the rest are fetched too but stay hidden until
 // "Show them anyway" reveals them in place, so DAT, platform and plan
 // choices already made on this page are kept.
+function arcadeRebuildCard(st){
+  if(!st.arcade_layouts)return '';
+  const platforms=[['arcade','Arcade / MAME'],['neogeoaes','Neo Geo AES'],['neogeomvs','Neo Geo MVS']];
+  return `<details class="adv" style="margin-top:16px"><summary>Rebuild an arcade set (Igir)</summary>
+    <section class="card" style="margin-top:8px" id="arcade-rebuild">
+      <p class="help">Use a MAME XML DAT with parent and clone entries. Preview what Igir can match; a rebuild writes a separate set and leaves the original alone.</p>
+      <form id="arc-rebuild-form">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="arc-platform">Platform</label>
+          <select id="arc-platform">${platforms.map(([v,label])=>`<option value="${v}">${label}</option>`).join('')}</select>
+          <label for="arc-layout">Set layout</label>
+          <select id="arc-layout" required><option value="">Choose a layout</option>
+            ${Object.entries(st.arcade_layouts).map(([v,label])=>`<option value="${esc(v)}">${esc(label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+          <label for="arc-source">Source library folder</label><input id="arc-source" required maxlength="4096" placeholder="/library/arcade">
+          <label for="arc-dat">MAME DAT file</label><input id="arc-dat" required maxlength="4096"
+            placeholder="${esc(st.arcade_dat_root?st.arcade_dat_root+'/MAME.dat':'/config/dats/MAME.dat')}">
+        </div>
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button type="submit" class="btn ghost">Preview rebuild</button>
+          <button type="button" class="btn" id="arc-apply" hidden>Build separate set</button>
+        </div>
+      </form>
+      <div id="arc-result" style="margin-top:8px" aria-live="polite"></div>
+    </section></details>`;
+}
+function wireArcadeRebuild(current){
+  const form=$('#arc-rebuild-form');
+  if(!form)return;
+  const out=$('#arc-result'), apply=$('#arc-apply');
+  let token='', pending=false, request=0;
+  const data=()=>({platform:$('#arc-platform').value,layout:$('#arc-layout').value,
+    source:$('#arc-source').value.trim(),dat:$('#arc-dat').value.trim()});
+  const mode=()=>{
+    token='';apply.hidden=true;
+    if(!pending)out.textContent='';
+    request++;
+  };
+  form.oninput=mode;
+  form.onchange=mode;
+  const send=async(build)=>{
+    if(pending||!form.reportValidity()||(build&&!token))return;
+    pending=true;
+    const ticket=++request, payload=data();
+    if(build)Object.assign(payload,{apply:true,preview_token:token});
+    token='';apply.hidden=true;
+    const controls=[...form.elements];
+    controls.forEach(x=>x.disabled=true);
+    out.textContent=build?'Igir is copying and verifying the separate set…':'Reading the DAT and checking source archives…';
+    const result=await j('/api/v1/collection/arcade-rebuild',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify(payload)})
+      .catch(()=>({error:'Could not read the Igir result.'}));
+    pending=false;
+    if(!current()||ticket!==request)return;
+    controls.forEach(x=>x.disabled=false);
+    if(!result.ok){out.textContent=[result.error,result.detail].filter(Boolean).join(' ');return;}
+    const counts=result.counts||{};
+    const summary=`${counts.FOUND||0} complete · ${counts.MISSING||0} missing · ${counts.UNUSED||0} unused`;
+    const location=result.output||result.output_parent;
+    out.innerHTML=`<p class="help"><b>${esc(summary)}</b> · ${result.output?'Built in':'Output parent'} <code>${esc(location)}</code>.</p>
+      ${result.rows?.length?`<div class="tablewrap"><table><thead><tr><th>Set</th><th>Status</th>
+        <th>${result.output?'Output files':'Matching source files'}</th></tr></thead><tbody>
+        ${result.rows.map(row=>`<tr><td>${esc(row.set||'—')}</td><td>${esc(row.status)}</td>
+          <td>${esc(row.files||'—')}</td></tr>`).join('')}</tbody></table></div>`:''}
+      ${result.truncated?'<p class="help">Showing the first 100 rows.</p>':''}
+      ${!result.output&&!result.preview_token?'<p class="help">No current build is ready. Check the source and preview again.</p>':''}`;
+    if(result.preview_token){token=result.preview_token;apply.hidden=false;}
+  };
+  form.onsubmit=e=>{e.preventDefault();send(false);};
+  apply.onclick=()=>send(true);
+}
 RENDER.collections=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='collections'&&pageVersion===version;
@@ -10328,6 +12623,7 @@ RENDER.collections=async()=>{
        +'<span class="help" style="margin:0">Reads the DAT and your library. Nothing is downloaded.</span></div>'
       :collectionsNoDat())
     +'<div id="cres" style="margin-top:16px"></div></div>'
+    +arcadeRebuildCard(st)
     +'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
     +'<div class="card" style="margin-top:8px"><h3>Fill a set from a torrent you already have (optional)</h3>'
     +(sourceState.errors||[]).map(error=>'<div class="panel-note panel-warn">'+esc(error)+'</div>').join('')
@@ -10363,9 +12659,16 @@ RENDER.collections=async()=>{
          +'then come back here.</p>'))
     +'<div id="csrc-jobs" style="margin-top:10px"></div></div></details>'
     +'<div class="card" style="margin-top:16px"><h3>Sets in progress</h3>'
-    +'<p class="help">Each set requests a few titles per pass, by itself every '+esc(String(passMinutes))
-    +' minutes. <b>Run next</b> does a pass now. Requested games show up under Queue and Wanted like any other request.</p>'
-    +'<div id="cbatch"></div></div>';
+    +'<p class="help">Each set requests a few titles per pass, by itself every <span id="collection-pass-minutes">'
+    +esc(String(passMinutes))+'</span> minutes. <b>Run next</b> does a pass now. Requested games show up under Queue and Wanted like any other request.</p>'
+    +'<div id="cbatch"></div></div>'
+    +inlineConfig('collection-schedule-settings','Collection schedule',
+      fld('collection_batch_interval_minutes','Minutes between automatic set passes',passMinutes,
+        'number','required min="1" max="2147483647" step="1"'));
+  wireInlineConfig('collection-schedule-settings',saved=>{
+    $('#collection-pass-minutes').textContent=String(saved.collection_batch_interval_minutes);
+  });
+  wireArcadeRebuild(current);
   const showAllSources=$('#csrc-show-all');
   if(showAllSources)showAllSources.onclick=e=>{
     e.preventDefault();
@@ -10399,7 +12702,8 @@ RENDER.collections=async()=>{
          +'<td style="min-width:150px"><div style="background:var(--bg);'
          +'border:1px solid var(--line);border-radius:4px;height:16px;overflow:hidden">'
          +'<div style="height:100%;width:'+x.percent+'%;background:var(--accent)"></div>'
-         +'</div><span class="help" style="margin:0">'+x.percent+'% — '+esc(BATCH_STATE[x.status]||x.status)+'</span></td>'
+         +'</div><span class="help" style="margin:0">'+x.percent+'% — '+esc(BATCH_STATE[x.status]||x.status)+'</span>'
+         +(x.waiting?'<div class="help" style="margin:0;color:var(--warn,#d9a23d)">'+esc(x.waiting)+'</div>':'')+'</td>'
          +'<td>'+x.done+'</td><td>'+x.failed
          +((x.failures||[]).length
            ?'<details><summary class="help" style="margin:0;cursor:pointer">why</summary>'
@@ -10790,6 +13094,271 @@ function wireCollectionPlanRows(root,titles){
   refresh();
 }
 
+let conversionWork=null, conversionCleanup=null;
+RENDER.conversion=()=>{
+  const version=pageVersion, current=()=>activePage==='conversion'&&pageVersion===version;
+  const page=$('#page');
+  page.innerHTML=`<section class="card"><h3>Plan a conversion</h3>
+    <p class="help">Preview a folder before writing anything. A run converts selected items through Compressatorium and keeps every original. <a href="#hub">Manage Compressatorium in Plugins</a>.</p>
+    <form id="cv-form">
+      <fieldset id="cv-fields" style="border:0;padding:0;margin:0">
+        <div class="row">
+          <label>Source folder <input id="cv-dir" placeholder="/library/psx" maxlength="1024" required></label>
+          <label>Output folder (optional) <input id="cv-output" placeholder="Beside the originals" maxlength="1024"></label>
+        </div>
+        <div class="row">
+          <label>Platform <select id="cv-platform" aria-label="Platform"><option value="">Detect from folder</option></select></label>
+          <label>Player <select id="cv-player" aria-label="Player" disabled><option value="">Platform default</option></select></label>
+          <label>Target format <select id="cv-format" aria-label="Target format" disabled><option value="">Recommend for player</option></select></label>
+          <button type="submit" class="btn">Preview conversion</button>
+        </div>
+      </fieldset>
+    </form>
+    <p id="cv-message" class="help" role="status"></p>
+    <div id="cv-plan"></div>
+  </section>
+  <section class="card"><h3>Run history</h3>
+    <div class="row">
+      <label>Recorded run <select id="cv-runs" aria-label="Recorded run"><option value="">Choose a run</option></select></label>
+      <button type="button" id="cv-refresh" class="btn ghost">Refresh history</button>
+    </div>
+    <p id="cv-history-status" class="help" role="status"></p>
+    <div id="cv-detail"></div>
+  </section>`;
+  const q=s=>page.querySelector(s);
+  const platform=q('#cv-platform'), player=q('#cv-player'), format=q('#cv-format');
+  const plans=q('#cv-plan'), messages=q('#cv-message'), detail=q('#cv-detail');
+  const history=q('#cv-runs'), histStatus=q('#cv-history-status');
+  const post=(verb,body)=>j('/api/v1/conversion/'+verb,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const params=()=>({directory:q('#cv-dir').value.trim(),output_dir:q('#cv-output').value.trim(),
+    platform:platform.value,player:player.value,format:format.value});
+  const opts=(rows,label)=>'<option value="">'+esc(label)+'</option>'
+    +rows.map(([value,text])=>'<option value="'+esc(value)+'">'+esc(text)+'</option>').join('');
+  const counts=c=>Object.entries(c||{}).map(([k,v])=>fmt(v)+' '+k).join(' · ')||'No items';
+  const table=(headers,rows)=>`<div style="overflow-x:auto"><table><thead><tr>${headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  let formatRows=[], planSeq=0, formatSeq=0, historySeq=0, detailSeq=0;
+  let previewing=false, formatsLoading=false, loadingHistory=false;
+  const sync=()=>{
+    q('#cv-fields').disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||previewing||formatsLoading;
+    history.disabled=Boolean(conversionCleanup)||loadingHistory;
+    q('#cv-refresh').disabled=Boolean(conversionCleanup)||loadingHistory;
+    const go=q('#cv-run');
+    if(go)go.disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||!plans.querySelector('.cv-source:checked');
+    detail.querySelectorAll('.cv-original').forEach(c=>{c.disabled=Boolean(conversionCleanup);});
+    const clean=q('#cv-clean');
+    if(clean)clean.disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||!detail.querySelector('.cv-original:checked');
+  };
+  const clearPlan=()=>{
+    ++planSeq;
+    plans.innerHTML='';
+    messages.textContent='';
+  };
+  q('#cv-dir').oninput=clearPlan;
+  q('#cv-output').oninput=clearPlan;
+  format.onchange=clearPlan;
+  const updateTargets=()=>{
+    const picked=formatRows.find(p=>p.player===player.value)||formatRows.find(p=>p.selected);
+    format.disabled=!picked;
+    format.innerHTML=opts((picked?.formats||[]).filter(f=>f.supported).map(f=>[f.id,f.label]),
+      'Recommend for player');
+  };
+  player.onchange=()=>{clearPlan();updateTargets();};
+  platform.onchange=async()=>{
+    clearPlan();
+    const ticket=++formatSeq, slug=platform.value;
+    formatRows=[];
+    player.innerHTML=opts([],'Platform default');
+    player.disabled=true;
+    updateTargets();
+    if(!slug)return;
+    formatsLoading=true;
+    sync();
+    try{
+      const result=await j('/api/v1/conversion/formats?platform='+encodeURIComponent(slug),undefined,true);
+      if(!current()||ticket!==formatSeq)return;
+      formatRows=result.players||[];
+      player.innerHTML=opts(formatRows.map(p=>[p.player,p.label]),'Platform default');
+      player.disabled=!formatRows.length;
+      updateTargets();
+    }catch{
+      if(current()&&ticket===formatSeq)messages.textContent='Could not load players and formats. The preview can use platform defaults.';
+    }finally{
+      if(current()&&ticket===formatSeq){formatsLoading=false;sync();}
+    }
+  };
+  j('/api/v1/conversion/formats',undefined,true).then(data=>{
+    if(!current())return;
+    const labels=new Map(PLATFORMS.map(p=>[p.slug,p.name]));
+    const slugs=[...new Set([...labels.keys(),...data.platforms])];
+    const rows=slugs.map(slug=>[slug,labels.get(slug)||slug]).sort((a,b)=>a[1].localeCompare(b[1]));
+    platform.innerHTML=opts(rows,'Detect from folder');
+  }).catch(()=>{
+    if(!current())return;
+    platform.innerHTML=opts(PLATFORMS.map(p=>[p.slug,p.name]),'Detect from folder');
+  });
+
+  const readRun=async id=>{
+    const ticket=++detailSeq;
+    detail.innerHTML='';
+    if(!id)return;
+    histStatus.textContent='Reading the run…';
+    try{
+      const data=await j('/api/v1/conversion/runs?id='+encodeURIComponent(id),undefined,true);
+      if(!current()||ticket!==detailSeq)return;
+      histStatus.textContent='';
+      showRun(data);
+    }catch{
+      if(current()&&ticket===detailSeq)histStatus.textContent='Could not read this run. Refresh history and try again.';
+    }
+  };
+  const refreshHistory=async selected=>{
+    const ticket=++historySeq;
+    loadingHistory=true;
+    sync();
+    try{
+      const data=await j('/api/v1/conversion/runs',undefined,true);
+      if(!current()||ticket!==historySeq)return;
+      const rows=(data.runs||[]).filter(r=>r.run_id).map(r=>[r.run_id,
+        fmtDateTime(r.created)+' · '+r.root+' · '+counts(r.counts)]);
+      history.innerHTML=opts(rows,rows.length?'Choose a run':'No recorded runs');
+      history.value=rows.some(r=>r[0]===selected)?selected:'';
+      histStatus.textContent='';
+      if(history.value)await readRun(history.value);
+    }catch{
+      if(current()&&ticket===historySeq)histStatus.textContent='Could not refresh run history.';
+    }finally{
+      if(current()&&ticket===historySeq){loadingHistory=false;sync();}
+    }
+  };
+  history.onchange=()=>{histStatus.textContent='';readRun(history.value);};
+  q('#cv-refresh').onclick=()=>refreshHistory(history.value);
+
+  function showRun(data){
+    const rows=(data.items||[]).map((item,i)=>{
+      const eligible=item.status==='verified'&&item.cleanup?.eligible&&!item.cleanup.done;
+      const files=(item.payload||[]).map(file=>file.path);
+      const summary=item.cleanup?.done?'Originals already cleaned up':item.error||item.cleanup?.reason||'';
+      return `<tr><td>${eligible&&files.length?`<label><input type="checkbox" class="cv-original" data-index="${i}" aria-label="Select originals for ${esc(item.source)}"> Select</label>`:'—'}</td>
+        <td>${esc(item.source)}${files.length?`<details><summary>Original files (${fmt(files.length)})</summary><ul>${files.map(f=>'<li>'+esc(f)+'</li>').join('')}</ul></details>`:''}</td>
+        <td>${esc(item.status)}</td><td>${esc(item.output||'—')}</td><td>${esc(summary)}</td></tr>`;
+    }).join('');
+    const cleanupLog=(data.cleanup_log||[]).flatMap(l=>[...(l.results||[]),...(l.playlists||[])]
+      .map(r=>[l.at,r]));
+    detail.innerHTML=`<p class="help"><strong>${esc(data.run_id)}</strong> · ${esc(counts(data.counts))}</p>
+      ${data.error?'<p role="alert">'+esc(data.error)+'</p>':''}
+      ${rows?table(['Cleanup','Source','Result','Output','Notes'],rows):'<p class="help">No recorded items.</p>'}
+      ${cleanupLog.length?`<details open><summary>Cleanup log</summary><ul>${cleanupLog.map(([at,r])=>
+        `<li>${esc(fmtDateTime(at))}: ${esc(r.status)} · ${esc(r.source||r.playlist)}${r.reason?' · '+esc(r.reason):''}</li>`).join('')}</ul></details>`:''}
+      ${(data.items||[]).some(i=>i.status==='verified'&&i.cleanup?.eligible&&!i.cleanup.done&&i.payload?.length)?
+        '<p class="help">Cleanup permanently removes selected originals. ROMarr rechecks that the verified outputs and originals have not changed. Completed multi-disc sets may update their original playlists.</p><button type="button" id="cv-clean" class="btn danger" disabled>Remove selected originals…</button>':''}`;
+    detail.querySelectorAll('.cv-original').forEach(c=>c.onchange=sync);
+    const clean=q('#cv-clean');
+    if(clean)clean.onclick=()=>{
+      if(Boolean(conversionCleanup)||conversionWork||!current())return;
+      const selected=[...detail.querySelectorAll('.cv-original:checked')].map(c=>data.items[Number(c.dataset.index)]);
+      if(!selected.length)return;
+      const originals=selected.reduce((n,i)=>n+i.payload.length,0);
+      if(!confirm(`Permanently remove ${originals} original file(s) from ${selected.length} selected conversion(s)? Verified outputs stay. This cannot be undone.`))return;
+      const work={id:data.run_id};
+      work.request=post('cleanup',{run_id:work.id,only:selected.map(i=>i.source),authorize:true})
+        .finally(()=>{if(conversionCleanup===work)conversionCleanup=null;});
+      conversionCleanup=work;
+      watchCleanup(work);
+      sync();
+    };
+    sync();
+  }
+
+  function watchCleanup(work){
+    histStatus.textContent='Rechecking selected originals and verified outputs…';
+    work.request.then(async res=>{
+      if(!current())return;
+      if(!res.ok){histStatus.textContent=res.error||'Cleanup was refused.';return;}
+      const summary=Object.create(null);
+      for(const item of res.results||[])summary[item.status]=(summary[item.status]||0)+1;
+      await refreshHistory(work.id);
+      if(current())histStatus.textContent='Cleanup result: '+counts(summary)+'. See the cleanup log for each item.';
+    }).catch(()=>{
+      if(current())histStatus.textContent='Cleanup result unavailable. Check history before retrying.';
+    }).finally(()=>{if(current())sync();});
+  }
+
+  function showPlan(data,body,ticket){
+    const totals=data.totals||{}, savings=totals.estimated_saving_bytes||[0,0];
+    const items=data.items||[];
+    const ready=items.filter(i=>i.status==='ready').length;
+    const rows=items.map((item,i)=>`<tr>
+      <td>${item.status==='ready'?`<label><input type="checkbox" class="cv-source" data-index="${i}" aria-label="Select ${esc(item.source)}"> Select</label>`:'—'}</td>
+      <td>${esc(item.source)}</td><td>${esc(item.status)}</td><td>${esc(item.expected_output||item.format||'—')}</td>
+      <td>${[item.reason,item.verification,...(item.warnings||[])].filter(Boolean).map(esc).join('<br>')}</td>
+      </tr>`).join('');
+    plans.innerHTML=`<p class="help">${esc(data.platform||'Unknown platform')} · ${esc(data.player||'Default player')} · ${esc(counts(totals.by_status))}.
+      ${ready?'Estimated savings for all ready items: '+fmtBytes(savings[0])+' to '+fmtBytes(savings[1])+'. ':''}No files were written.</p>
+      ${(data.notes||[]).map(n=>'<p class="help">'+esc(n)+'</p>').join('')}
+      ${rows?table(['Convert','Source','Plan','Target','Verification / notes'],rows):'<p class="help">No files were found.</p>'}
+      ${(data.sets||[]).length?'<details><summary>Multi-disc sets</summary><ul>'+data.sets.map(s=>'<li>'+esc(s.title)+': '+esc((s.problems||[]).join('; ')||'Playlist groups the discs')+'</li>').join('')+'</ul></details>':''}
+      ${ready?'<div class="row"><button type="button" id="cv-all" class="btn ghost">Select all ready</button><button type="button" id="cv-run" class="btn" disabled>Run selected conversions</button></div>':''}`;
+    plans.querySelectorAll('.cv-source').forEach(c=>c.onchange=sync);
+    const all=q('#cv-all');
+    if(all)all.onclick=()=>{plans.querySelectorAll('.cv-source').forEach(c=>{c.checked=true;});sync();};
+    const run=q('#cv-run');
+    if(run)run.onclick=()=>{
+      if(!current()||ticket!==planSeq||conversionWork||Boolean(conversionCleanup))return;
+      const only=[...plans.querySelectorAll('.cv-source:checked')].map(c=>items[Number(c.dataset.index)].source);
+      if(!only.length)return;
+      plans.innerHTML='';
+      messages.textContent='Conversion request in progress. The server does not report per-file progress. Originals are kept.';
+      const work=post('run',{...body,only,dry_run:false}).finally(()=>{if(conversionWork===work)conversionWork=null;});
+      conversionWork=work;
+      sync();
+      watchRun(work);
+    };
+    sync();
+  }
+  function watchRun(work){
+    work.then(async data=>{
+      if(!current())return;
+      messages.textContent=data.error?(data.run_id?'Run stopped: ':'Conversion was not started: ')+data.error:
+        'Run finished: '+counts(data.counts)+'. No originals were removed by the run.';
+      await refreshHistory(data.run_id||history.value);
+    }).catch(()=>{
+      if(!current())return;
+      messages.textContent='Run result unavailable. Check run history before retrying. The server may still be working.';
+      refreshHistory(history.value);
+    }).finally(()=>{if(current())sync();});
+  }
+  q('#cv-form').onsubmit=async e=>{
+    e.preventDefault();
+    if(previewing||conversionWork||Boolean(conversionCleanup)||formatsLoading)return;
+    const body=params();
+    clearPlan();
+    const ticket=planSeq;
+    if(!body.directory){messages.textContent='Enter a source folder.';return;}
+    previewing=true;
+    messages.textContent='Reading the folder…';
+    sync();
+    try{
+      const data=await post('preview',body);
+      if(!current()||ticket!==planSeq)return;
+      if(data.error){messages.textContent=data.error;return;}
+      messages.textContent='';
+      showPlan(data,body,ticket);
+    }catch{
+      if(current()&&ticket===planSeq)messages.textContent='Could not preview the folder.';
+    }finally{
+      if(current()){previewing=false;sync();}
+    }
+  };
+  if(conversionWork){
+    messages.textContent='Conversion request in progress. The server does not report per-file progress.';
+    watchRun(conversionWork);
+  }
+  if(conversionCleanup){watchCleanup(conversionCleanup);sync();}
+  else refreshHistory('');
+};
+
+const manualBrowserUpload={files:[],receipt:null,busy:false,message:'',paint:()=>{}};
 RENDER.manualimport=async()=>{
   $('#page').innerHTML='<div class="card"><h3>Manual Import</h3>'
     +'<p class="help">Point ROMarr at a directory you already have. It works out '
@@ -10800,6 +13369,19 @@ RENDER.manualimport=async()=>{
     +'border:1px solid var(--line);border-radius:6px">'
     +'<button class="btn" id="miscan">Scan</button></div>'
     +'<div id="mires" style="margin-top:14px"></div></div>';
+
+  const uploadPanel=document.createElement('section');
+  uploadPanel.className='card';
+  uploadPanel.innerHTML='<h3>Upload from this device</h3>'
+    +'<p class="help">Drop files here or choose files. Add all tracks of a disc together. Uploads are staged only; preview and confirm before importing. Stay in this browser tab to resume if the connection drops.</p>'
+    +'<div class="row"><label>Choose ROM files <input id="mi-upload-input" type="file" multiple></label></div>'
+    +'<p class="help" id="mi-upload-files"></p><progress id="mi-upload-progress" aria-label="Uploaded bytes" hidden></progress>'
+    +'<p class="help" id="mi-upload-msg" role="status"></p><div class="row">'
+    +'<button type="button" class="btn" id="mi-upload-go" disabled>Stage selected files</button>'
+    +'<button type="button" class="btn" id="mi-upload-review" hidden>Preview uploaded files</button>'
+    +'<button type="button" class="btn ghost" id="mi-upload-discard" hidden>Discard staged files</button></div>';
+  const page=$('#page');
+  page.insertBefore(uploadPanel,page.firstChild);
 
   const opts=sel=>PLATFORMS.map(p=>'<option value="'+esc(p.slug)+'"'
       +(p.slug===sel?' selected':'')+'>'+esc(p.name)+'</option>').join('');
@@ -10841,7 +13423,7 @@ RENDER.manualimport=async()=>{
       return;
     }
     const bad=(d.refused||[])[0]||{};
-    st.innerHTML='<span style="color:var(--bad)">'+esc(bad.reason||'refused')+'</span>';
+    st.innerHTML='<span style="color:var(--bad)">'+esc(bad.reason||d.reason||'refused')+'</span>';
     btn.disabled=false;
     if(bad.needs_force){
       // Never a silent reinterpretation: forcing is a second, separate act,
@@ -10854,6 +13436,43 @@ RENDER.manualimport=async()=>{
           +'ROMarr will not claim it is verified.')) adopt(row,true);
       };
     }
+  }
+
+  async function patchImport(row){
+    const btn=row.querySelector('.mi-patch');
+    const normal=row.querySelector('.mi-go');
+    const st=row.querySelector('.mi-st');
+    const filename=row.querySelector('.mi-sidecar').value;
+    const ips=filename.toLowerCase().endsWith('.ips');
+    const digest=ips?prompt('Enter the expected SHA-256 of the original ROM from a trusted patch source. IPS does not check the original ROM by itself.',''):'';
+    if(digest===null)return;
+    if(ips&&!/^[a-f0-9]{64}$/i.test(digest.trim())){
+      st.textContent='Enter a 64-character SHA-256.'; return;
+    }
+    const body={path:row.dataset.path,platform:row.querySelector('.mi-pf').value,
+      sidecar:filename,expected_sha256:digest.trim()};
+    const send=(payload)=>j('/api/v1/manualimport/patch',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    btn.disabled=true;
+    if(normal)normal.disabled=true;
+    st.textContent='Reviewing patch…';
+    try{
+      const d=await send(body);
+      if(!row.isConnected)return;
+      if(!d.ok||!d.preview||!d.review){st.textContent=d.error||'Could not preview patch.';return;}
+      const out=d.preview;
+      if(!confirm('Import a patched copy?\n\n'+filename+' → '+out.filename+'\n'
+        +d.library+' / '+d.directory+'\n\nSource SHA-256: '+out.base_sha256
+        +'\nOutput SHA-256: '+out.output_sha256+'\n\nThe original ROM and patch will not be changed.')){
+        st.textContent='Patch not imported.'; return;
+      }
+      const saved=await send({...body,confirm:true,review:d.review});
+      if(!row.isConnected)return;
+      st.textContent=saved.ok
+        ?'Imported patched copy: '+saved.imported.filename+(saved.warning?' ('+saved.warning+')':'')
+        :saved.error||'Could not import patched copy.';
+    }catch(_){st.textContent='Patch request failed.';}
+    finally{btn.disabled=false;if(normal)normal.disabled=false;}
   }
 
   const miView=typeof pageVersion==='number'?pageVersion:null;
@@ -10893,7 +13512,12 @@ RENDER.manualimport=async()=>{
            +'<td><select class="mi-pf">'+opts(x.platform)+'</select></td>'
            +'<td class="help" style="margin:0">'+esc(x.reason)+'</td>'
            +'<td>'+(x.hollow?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="'+esc(x.hollow)+'">EMPTY FILE</span><br>':'')+verdict(x.verdict)+headerPill(x)+'</td>'
-           +'<td><button class="btn mi-go">Import</button></td>'
+           +'<td><button class="btn mi-go">Import</button>'
+           +((x.patch_sidecars||[]).length
+             ?'<div><select class="mi-sidecar" aria-label="Matching patch">'
+              +x.patch_sidecars.map(name=>'<option value="'+esc(name)+'">'+esc(name)+'</option>').join('')
+              +'</select> <button class="btn ghost mi-patch">Review patch import</button></div>'
+             :'')+'</td>'
            +'<td class="mi-st help" style="margin:0"></td></tr>').join('')
          +'</tbody></table>'
         :'<div class="empty-cat"><b>Nothing importable there</b>'
@@ -10903,12 +13527,19 @@ RENDER.manualimport=async()=>{
     if(prev)prev.onclick=()=>scanPage(path,Math.max(0,offset-miPageSize));
     if(next)next.onclick=()=>scanPage(path,d.next_offset);
     out.querySelectorAll('.mi-pf').forEach(el=>enhancePlatformSelect(el));
+    const uploaded=path===manualBrowserUpload.receipt?.directory;
     out.querySelectorAll('tbody tr').forEach(row=>{
       const btn=row.querySelector('.mi-go');
-      if(btn) btn.onclick=()=>adopt(row,false);
+      if(btn) btn.onclick=()=>{
+        if(uploaded&&!confirm('Import this staged file into your selected library?'))return;
+        adopt(row,false);
+      };
+      const patch=row.querySelector('.mi-patch');
+      if(patch)patch.onclick=()=>patchImport(row);
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{
+      if(uploaded&&!confirm('Import the verified staged files on this page?'))return;
       all.disabled=true;
       // Verified only. A bulk button that also forced bad dumps would be a
       // way to override verification without ever deciding to.
@@ -10919,6 +13550,125 @@ RENDER.manualimport=async()=>{
     };
   }
   $('#miscan').onclick=()=>scanPage($('#mipath').value,0);
+  const upload = manualBrowserUpload;
+  const byUpload = selector => uploadPanel.querySelector(selector);
+  const uploadInput = byUpload('#mi-upload-input');
+  const uploadGo = byUpload('#mi-upload-go');
+  const uploadDiscard = byUpload('#mi-upload-discard');
+  const uploadReview = byUpload('#mi-upload-review');
+  const uploadMessage = byUpload('#mi-upload-msg');
+  const uploadProgress = byUpload('#mi-upload-progress');
+  const uploadFiles = byUpload('#mi-upload-files');
+  const paintUpload = () => {
+    if(!uploadPanel.isConnected)return;
+    const staged=upload.receipt, complete=Boolean(staged?.done);
+    const total=upload.files.reduce((n,f)=>n+f.size,0);
+    const sent=staged?.files.reduce((n,f)=>n+f.offset,0)||0;
+    uploadInput.disabled=upload.busy||Boolean(staged);
+    uploadGo.hidden=complete;
+    uploadGo.disabled=upload.busy||!upload.files.length;
+    uploadGo.textContent=upload.busy?'Staging upload…':staged?'Resume upload':'Stage selected files';
+    uploadDiscard.hidden=!staged;
+    uploadDiscard.disabled=upload.busy;
+    uploadReview.hidden=!complete;
+    uploadReview.disabled=upload.busy;
+    uploadFiles.textContent=upload.files.length
+      ?upload.files.map(f=>f.name).join(', ')+' · '+fmtBytes(total):'No files selected.';
+    uploadMessage.textContent=upload.message;
+    uploadProgress.hidden=!staged;
+    uploadProgress.max=total||1;
+    uploadProgress.value=sent;
+  };
+  upload.paint=paintUpload;
+  const setFiles = list => {
+    if(upload.busy||upload.receipt)return;
+    upload.files=Array.from(list);
+    upload.message='';
+    if(!upload.files.length){paintUpload();return;}
+    const total=upload.files.reduce((n,f)=>n+f.size,0);
+    if(upload.files.length>32||total>8*1024**3||upload.files.some(f=>!f.size)){
+      upload.files=[];
+      uploadInput.value='';
+      upload.message='Choose up to 32 nonempty files, no more than 8 GiB total.';
+    }
+    paintUpload();
+  };
+  uploadInput.onchange=()=>setFiles(uploadInput.files);
+  uploadPanel.ondragover=e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();};
+  uploadPanel.ondrop=e=>{e.preventDefault();setFiles(e.dataTransfer?.files||[]);};
+  const requestUpload=async (action,options,query={})=>{
+    const args=new URLSearchParams(query);
+    const response=await fetch('/api/v1/manualimport/upload/'+action+(args.size?'?'+args:''),
+      {cache:'no-store',...options});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok||result.error){
+      const err=new Error(result.error||'Upload request failed (HTTP '+response.status+').');
+      err.status=response.status;
+      throw err;
+    }
+    return result;
+  };
+  const controlUpload=(action,body)=>requestUpload(action,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  uploadGo.onclick=async()=>{
+    if(upload.busy||!upload.files.length||upload.receipt?.done)return;
+    upload.busy=true;upload.message='Checking staging space…';upload.paint();
+    try{
+      if(upload.receipt){
+        upload.receipt=await requestUpload('status',undefined,{id:upload.receipt.id});
+      }else{
+        upload.receipt=await controlUpload('start',{files:upload.files.map(f=>({name:f.name,size:f.size}))});
+      }
+      const batch=upload.receipt;
+      for(let i=0;!batch.done&&i<upload.files.length;i++){
+        const file=upload.files[i], entry=batch.files[i];
+        if(!entry||entry.name!==file.name||entry.size!==file.size){
+          throw new Error('The selected files do not match this upload.');
+        }
+        while(entry.offset<file.size){
+          upload.message='Staging '+file.name+' ('+fmtBytes(entry.offset)+' of '+fmtBytes(file.size)+')…';
+          upload.paint();
+          const offset=entry.offset, end=Math.min(file.size,offset+batch.chunk_bytes);
+          const result=await requestUpload('chunk',{method:'PUT',headers:{'Content-Type':'application/octet-stream'},
+            body:file.slice(offset,end)},{id:batch.id,index:i,offset});
+          if(result.offset!==end)throw new Error('The upload server returned an unexpected offset.');
+          entry.offset=result.offset;
+        }
+      }
+      if(!batch.done)upload.receipt=await controlUpload('finish',{id:batch.id});
+      upload.message='Files staged, not imported. Preview them before choosing what to import.';
+    }catch(err){
+      if(err.status===404||err.status===410)upload.receipt=null;
+      upload.message=(err.message||'The upload paused.')
+        +(upload.receipt?' Select Resume upload to continue from the saved offset.':'');
+    }finally{upload.busy=false;upload.paint();}
+  };
+  uploadReview.onclick=()=>{
+    if(!upload.receipt?.done)return;
+    const path=upload.receipt.directory;
+    $('#mipath').value=path;
+    scanPage(path,0);
+  };
+  uploadDiscard.onclick=async()=>{
+    if(!upload.receipt||upload.busy)return;
+    if(!confirm('Discard this staged upload? Files already in the library are not removed.'))return;
+    const path=upload.receipt.directory;
+    upload.busy=true;upload.paint();
+    try{
+      await controlUpload('discard',{id:upload.receipt.id});
+      upload.receipt=null;upload.files=[];
+      uploadInput.value='';
+      upload.message='Staged files discarded.';
+      if(uploadPanel.isConnected&&$('#mipath').value===path){
+        $('#mipath').value='';$('#mires').textContent='';++miScanId;
+      }
+    }catch(err){
+      if(err.status===404||err.status===410){upload.receipt=null;upload.files=[];}
+      upload.message=err.message||'Could not discard staged files.';
+    }finally{upload.busy=false;upload.paint();}
+  };
+  paintUpload();
+
 };
 
 
@@ -11448,27 +14198,11 @@ RENDER.update=async()=>{
   const isPullRequestBuild=build=>hasUpdateBuildIdentity(build)&&build.type==='development'
     &&build.source_ref.startsWith('refs/pull/');
   const browseOnly=()=>d.lxc_channel_switch||channelManaged()||isPullRequestBuild(d.build);
-  const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
+  const channels=updateChannels;
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
-  const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
   const runningBuildRevision=data=>data.build?.source_revision||data.install?.commit||'';
-  const numericDate={year:'numeric',month:'numeric',day:'numeric'};
-  const localDay=new Intl.DateTimeFormat(undefined,numericDate);
-  const calendarDay=new Intl.DateTimeFormat(undefined,{...numericDate,timeZone:'UTC'});
   const localClock=new Intl.DateTimeFormat(undefined,{timeStyle:'short'});
-  const useUsDateSeparators=localDay.resolvedOptions().locale==='en-US';
-  const formatDay=(date,formatter=localDay)=>{
-    const formatted=formatter.format(date);
-    return useUsDateSeparators?formatted.replaceAll('/','-'):formatted;
-  };
   const localDateTime=date=>formatDay(date)+' · '+localClock.format(date);
-  const buildDate=(value,stamp)=>{
-    if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return {label:'—',instant:null};
-    const date=_parseUtc(value+'T00:00:00Z');
-    if(!date||date.toISOString().slice(0,10)!==value)return {label:'—',instant:null};
-    const instant=typeof stamp==='string'&&stamp.startsWith(value+'T')?_parseUtc(stamp):null;
-    return {label:instant?formatDay(instant):formatDay(date,calendarDay),instant};
-  };
   const pairedBuildDates=(installed,latest,installedRevision,latestRevision)=>{
     const initial=[esc(installed.label),esc(latest?.label||'—')];
     if(!latest||installed.label!==latest.label||latest.label==='—')return initial;
@@ -11481,7 +14215,6 @@ RENDER.update=async()=>{
       return validSha(revision)?date+' <code class="update-build-revision">'+esc(revision.slice(0,8))+'</code>':date;
     });
   };
-  const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
   const publicationDate=value=>publicationBuildDate(value).label;
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
     +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
@@ -11498,7 +14231,7 @@ RENDER.update=async()=>{
   const upgradeGuide=guideLink(installDocs+'INSTALL.md#upgrading');
   const packageDetails={
     windows:['Get the latest Windows package from',' '+releasesLink+'.'],
-    android:['Use the',' <a href="https://play.google.com/apps/internaltest/4700888732790045566" target="_blank" rel="noopener noreferrer">closed Google Play beta</a> or get the APK from '+releasesLink+'.']
+    android:['Join the',' <a href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener noreferrer">Android testers group</a>, then <a href="https://play.google.com/apps/testing/org.romarr.android" target="_blank" rel="noopener noreferrer">become a tester on Google Play</a>, or get the APK from '+releasesLink+'.']
   };
   const canInstall=install=>install?.worker_tools_available??install?.can_apply;
   const displayedTarget=data=>{
@@ -11703,9 +14436,7 @@ RENDER.update=async()=>{
     const comparable=verified||stableReleaseFound||check.last_success_channel===channel;
     const release=verified||stableReleaseFound?data.latest_version:check.last_success_version;
     const latestDateMatches=nightly&&check.last_success_channel===channel;
-    const committedDate=publicationBuildDate(known?build.source_committed_at:'');
-    const checkedInstalledDate=buildDate(check.installed_build_date,check.installed_build_at);
-    const installedDate=checkedInstalledDate.label==='—'?committedDate:checkedInstalledDate;
+    const installedDate=installedBuildDate(build,check);
     const previewCheck=previewBuild?data.preview_check:null;
     const installedPreviewDate=publicationBuildDate(previewCheck?.installed_at||build.source_committed_at);
     const newerPreview=previewCheck?.state==='available'&&validSha(previewCheck.latest_revision)
@@ -11847,7 +14578,7 @@ RENDER.update=async()=>{
     +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
     +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-update" hidden>Update Now</button>':'')+'</div>'
-    +'<button class="btn ghost" type="button" id="up-advanced-toggle" aria-expanded="false" aria-controls="up-advanced-card">Show Advanced</button>'
+    +advancedToggleMarkup('up')
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
@@ -13487,10 +16218,7 @@ RENDER.update=async()=>{
     syncReleaseControl();
     syncAdvancedActions();
   }
-  $('#up-advanced-toggle').onclick=()=>{
-    if(!currentUpdate()||typeof ROMTHEME==='undefined')return;
-    ROMTHEME.setUiMode(ROMTHEME.uiMode()==='advanced'?'simple':'advanced');
-  };
+  bindAdvancedToggle('up',currentUpdate);
   channelSelect.onchange=()=>{
     submittedChannel=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
@@ -13592,6 +16320,9 @@ RENDER.update=async()=>{
   };
   const turnPrPage=async(button,other,step)=>{
     if(!currentUpdate()||button.disabled)return;
+    const hadFocus=typeof document!=='undefined'&&document.activeElement===button;
+    const canRestoreFocus=()=>hadFocus&&(document.activeElement===button||document.activeElement===document.body);
+    const restoreFocus=()=>(button.disabled?(other.disabled?prList:other):button).focus();
     const target=prOffset+step*releasesPerPage;
     if(step>0&&prNextPage&&target+releasesPerPage>prRows.length){
       const generation=prBrowseRequest, action=beginGitHubAction();
@@ -13608,15 +16339,17 @@ RENDER.update=async()=>{
         if(prBrowseCurrent(generation)){
           prPagePending=false;
           syncPrPager();
-          if(button.disabled)(other.disabled?prList:other).focus();
+          if(canRestoreFocus())restoreFocus();
         }
       }
     }
     if(target>=prRows.length)return;
+    // Replacing the rows can move focus from a Details button to the body.
+    const restoreAfterRender=canRestoreFocus();
     clearInspection();
     view.prOffset=prOffset=target;
     renderPrPage();
-    if(button.disabled)other.focus();
+    if(restoreAfterRender&&canRestoreFocus())restoreFocus();
   };
   prNewer.onclick=()=>turnPrPage(prNewer,prOlder,-1);
   prOlder.onclick=()=>turnPrPage(prOlder,prNewer,1);
@@ -13871,13 +16604,349 @@ RENDER.logs=async()=>{
   LOG_TIMER=setInterval(pull,2000);
 };
 
+// --- Themes ----------------------------------------------------------------
+/* The gallery, the importer, the editor and sharing. Every theme on this page
+   came through the server's checker (romarr/ui_themes.py), and the head script
+   checks each value again before painting it, so the page itself only has to
+   escape what it prints. Sharing never depends on a file download, because
+   the Android app cannot save one: the theme's text can always be copied, and
+   the submission form opens with that text already filled in. */
+const THEMES_GUIDE='https://github.com/BlizzHacker/romarr/blob/main/docs/THEMES.md';
+const THEMES_SUBMIT='https://github.com/BlizzHacker/romarr/issues/new?template=theme_submission.yml';
+const THEME_ED={draft:null,meta:null,timer:null,seq:0,filter:'all',ok:false};
+const themeHex=v=>/^#[0-9a-f]{6}$/i.test(String(v||''))?String(v).toLowerCase():'#888888';
+const THEME_FIELDS=['font','style','texture'];
+// The first word of each list is the default a theme gets by leaving it out.
+function themeChoice(field){
+  const list=THEME_ED.meta?.choices?.[field]||[];
+  return list;
+}
+function themeDefault(field){return (themeChoice(field)[0]||{}).id||'';}
+function themeWord(t,field){
+  const v=t[field];
+  return themeChoice(field).some(c=>c.id===v)?v:themeDefault(field);
+}
+function themePreviewHtml(t){
+  const c=t.colors||{};
+  const vars=['bg','surface','surface-2','rail','rail-2','line','fg','fg-2','dim','accent','ok','bad','info']
+    .map(k=>'--tp-'+k+':'+themeHex(c[k])).join(';');
+  const words=THEME_FIELDS.map(f=>' data-'+f+'="'+esc(themeWord(t,f))+'"').join('');
+  return '<div class="theme-prev" style="'+vars+'"'+words+' aria-hidden="true">'
+    +'<div class="tp-rail"><i></i><i class="on"></i><i></i><i></i></div>'
+    +'<div class="tp-main"><div class="tp-card"><span class="tp-aa">Aa</span><span></span><span class="short"></span>'
+    +'<div class="tp-row"><em></em><u class="ok"></u><u class="bad"></u></div></div></div></div>';
+}
+function themeTags(t){
+  const base={dark:'Dark',light:'Light',sepia:'Warm'}[t.base]||t.base;
+  const tags=[base];
+  THEME_FIELDS.forEach(f=>{
+    const v=themeWord(t,f);
+    if(v!==themeDefault(f)){
+      const label=(themeChoice(f).find(c=>c.id===v)||{}).label||v;
+      tags.push(label);
+    }
+  });
+  return '<div class="theme-tags">'+tags.map(x=>'<span>'+esc(x)+'</span>').join('')+'</div>';
+}
+// The canonical file: the same key order the server writes, and the three
+// optional words only when they are not the default, so a colours-only theme
+// still opens in ROMarr releases older than those words.
+function themeFile(t){
+  const out={romarr_theme:1,id:t.id,name:t.name};
+  if(t.author) out.author=t.author;
+  if(t.description) out.description=t.description;
+  out.base=t.base; out.radius=t.radius||'default';
+  THEME_FIELDS.forEach(f=>{
+    const v=themeWord(t,f);
+    if(v&&v!==themeDefault(f)) out[f]=v;
+  });
+  out.colors={};
+  (THEME_ED.meta?.tokens||[]).forEach(x=>{out.colors[x.id]=themeHex((t.colors||{})[x.id]);});
+  return out;
+}
+function themeText(t){return JSON.stringify(themeFile(t),null,2)+'\n';}
+function themeDownload(t){
+  const blob=new Blob([themeText(t)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=(t.id||'theme')+'.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+// The submission form, opened with the theme already pasted in. GitHub fills
+// an issue form's field from the query parameter named after its id.
+function themeSubmitUrl(t){
+  const url=THEMES_SUBMIT+'&title='+encodeURIComponent('Theme: '+t.name)
+    +'&theme='+encodeURIComponent(themeText(t));
+  return url.length<=7500?url:THEMES_SUBMIT;
+}
+// Clipboard first; on plain-http installs and in webviews without it, select
+// the text and fall back to the older copy command; failing both, the text is
+// selected and the person is told to copy it.
+async function themeCopy(text,box){
+  try{
+    if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);toast('Copied');return true;}
+  }catch(e){}
+  if(box){box.focus();box.select();}
+  try{if(document.execCommand&&document.execCommand('copy')){toast('Copied');return true;}}catch(e){}
+  toast('Select the text and copy it');
+  return false;
+}
+async function themePost(body){
+  const r=await fetch('/api/v1/themes',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await r.json().catch(()=>({}));
+  return {ok:r.ok,data};
+}
+function themeReadability(data){
+  return (Array.isArray(data.problems)?data.problems:[]).some(p=>/ to stay readable/.test(String(p)));
+}
+function themeProblems(data){
+  const list=Array.isArray(data.problems)&&data.problems.length?data.problems:[data.error||'That theme did not validate'];
+  return '<ul class="theme-problems">'+list.map(p=>'<li>'+esc(p)+'</li>').join('')+'</ul>';
+}
+function themeApply(t){
+  if(t.plain) ROMTHEME.set(t.base,t.colors.accent);
+  else if(!ROMTHEME.setPack(t)){ toast('That theme could not be applied'); return; }
+  toast('Theme: '+t.name);
+  RENDER.themes();
+}
+function themeSlug(name){
+  const s=String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+  return s.length>=2?s:'my-theme';
+}
+function themeShare(t){
+  const box=$('#t-share'); if(!box) return;
+  box.hidden=false;
+  box.innerHTML='<h3>Share '+esc(t.name)+'</h3>'
+    +'<ol class="theme-steps"><li>Press <b>Submit to the gallery</b>. A form on GitHub opens with this theme already filled in.</li>'
+    +'<li>Add a screenshot if you like, tick the two boxes and send it. A check replies on the form within a minute or two.</li>'
+    +'<li>Or copy the text below and send it to a friend: they paste it under <b>Import a theme</b>.</li></ol>'
+    +'<textarea id="t-share-text" rows="8" readonly aria-label="Theme text">'+esc(themeText(t))+'</textarea>'
+    +'<div class="row" style="margin-top:8px">'
+    +'<a class="btn" id="t-share-submit" href="'+esc(themeSubmitUrl(t))+'" target="_blank" rel="noopener noreferrer">Submit to the gallery</a>'
+    +'<button class="btn ghost" id="t-share-copy">Copy</button>'
+    +'<button class="btn ghost" id="t-share-down">Download</button>'
+    +'<button class="btn ghost" id="t-share-close">Close</button></div>';
+  $('#t-share-copy').onclick=()=>themeCopy(themeText(t),$('#t-share-text'));
+  $('#t-share-down').onclick=()=>themeDownload(t);
+  $('#t-share-close').onclick=()=>{box.hidden=true;box.innerHTML='';};
+  box.scrollIntoView({behavior:'smooth'});
+}
+function themeMatches(t,filter){
+  if(filter==='dark') return t.base==='dark';
+  if(filter==='light') return t.base!=='dark';
+  if(filter==='yours') return t.source==='custom';
+  return true;
+}
+RENDER.themes=async()=>{
+  const version=pageVersion;
+  if(typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
+  const d=await j('/api/v1/themes').catch(()=>null);
+  if(activePage!=='themes'||pageVersion!==version) return;
+  if(!d||!Array.isArray(d.builtin)){
+    $('#page').innerHTML='<div class="card"><h3>Themes</h3><p class="help">Could not load the themes. Try again in a moment.</p></div>';
+    return;
+  }
+  THEME_ED.meta=d;
+  const active=ROMTHEME.pack();
+  const activeId=active?active.id:ROMTHEME.mode();
+  const all=[...d.builtin,...d.custom];
+  if(THEME_ED.filter==='yours'&&!d.custom.length) THEME_ED.filter='all';
+  const filter=THEME_ED.filter;
+  const card=(t,i)=>{
+    if(!themeMatches(t,filter)) return '';
+    const on=t.id===activeId&&(!!active===!t.plain);
+    return '<div class="pcard theme-card'+(on?' on':'')+'">'
+      +themePreviewHtml(t)
+      +'<h4>'+esc(t.name)+(on?' <span class="pill imported">Active</span>':'')
+      +(t.source==='custom'?' <span class="pill">Yours</span>':'')+'</h4>'
+      +(t.author?'<div class="by">by '+esc(t.author)+'</div>':'')
+      +(t.description?'<div class="desc">'+esc(t.description)+'</div>':'')
+      +themeTags(t)
+      +'<div class="meta">'
+      +'<button class="mini accent" data-tapply="'+i+'"'+(on?' disabled':'')+'>'+(on?'Applied':'Apply')+'</button>'
+      +'<button class="mini" data-tedit="'+i+'">'+(t.source==='custom'?'Edit':'Edit a copy')+'</button>'
+      +'<button class="mini" data-tshare="'+i+'">Share</button>'
+      +(t.source==='custom'?'<button class="mini" data-tdel="'+i+'">Delete</button>':'')
+      +'</div></div>';
+  };
+  const chip=(id,label)=>'<button class="mini" data-tfilter="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>';
+  $('#page').innerHTML='<div class="card"><h3>Themes</h3>'
+    +'<p class="help">Pick how ROMarr looks in this browser. A theme changes colours, and can add a font, '
+    +'a look (bevelled, glass or neon) and a background texture, so it can never break a page or run code. '
+    +'Dark, Light and Warm in the sidebar are themes too, and an accent you pick there sits on top of any theme.</p>'
+    +'<div class="row" style="margin:0 0 12px"><button class="btn" id="t-new">New theme</button>'
+    +'<button class="btn ghost" id="t-import-open">Import a theme</button></div>'
+    +'<div class="theme-filter" role="group" aria-label="Show">'+chip('all','All')+chip('dark','Dark')+chip('light','Light')
+    +(d.custom.length?chip('yours','Yours'):'')+'</div>'
+    +'<div class="pgrid theme-grid">'+all.map(card).join('')+'</div></div>'
+    +'<div class="card" id="t-import" hidden><h3>Import a theme</h3>'
+    +'<p class="help">Choose a theme file someone shared, or paste its text. ROMarr checks it before '
+    +'saving: colours and a few fixed words only, and text that stays readable.</p>'
+    +'<div class="row"><input type="file" id="t-file" accept=".json,application/json,text/plain" aria-label="Theme file"></div>'
+    +'<textarea id="t-paste" rows="6" placeholder="{ &quot;romarr_theme&quot;: 1, … }" aria-label="Theme text" style="width:100%;margin-top:8px;font-family:monospace"></textarea>'
+    +'<div id="t-import-msg"></div>'
+    +'<div class="row" style="margin-top:8px"><button class="btn" id="t-import-save">Add to my themes</button>'
+    +'<button class="btn ghost" id="t-import-fix" hidden>Fix readability and add</button></div></div>'
+    +'<div class="card" id="t-editor" hidden></div>'
+    +'<div class="card theme-share" id="t-share" hidden></div>'
+    +'<div class="card"><h3>Share a theme</h3>'
+    +'<p class="help">Made something good? Press <b>Share</b> on it, then <b>Submit to the gallery</b>: the form opens '
+    +'with your theme already filled in, and a check replies to say whether it is ready. You can also paste a theme file into the '
+    +'<a href="'+THEMES_SUBMIT+'" target="_blank" rel="noopener noreferrer">empty submission form</a>, or add the file to '
+    +'<code>romarr/themes</code> in a pull request. The '
+    +'<a href="'+THEMES_GUIDE+'" target="_blank" rel="noopener noreferrer">theme guide</a> '
+    +'explains every field. Accepted themes ship to every ROMarr install.</p></div>';
+  const page=$('#page');
+  page.querySelectorAll('[data-tfilter]').forEach(b=>b.onclick=()=>{THEME_ED.filter=b.dataset.tfilter;RENDER.themes();});
+  page.querySelectorAll('[data-tapply]').forEach(b=>b.onclick=()=>themeApply(all[+b.dataset.tapply]));
+  page.querySelectorAll('[data-tshare]').forEach(b=>b.onclick=()=>themeShare(all[+b.dataset.tshare]));
+  page.querySelectorAll('[data-tedit]').forEach(b=>b.onclick=()=>{
+    const t=all[+b.dataset.tedit];
+    if(t.source==='custom') themeEditor(JSON.parse(JSON.stringify(t)),true);
+    else themeEditor(Object.assign(JSON.parse(JSON.stringify(t)),{
+      id:themeSlug('my-'+t.id),name:('My '+t.name).slice(0,40),author:'',description:''}),false);
+  });
+  page.querySelectorAll('[data-tdel]').forEach(b=>b.onclick=async()=>{
+    const t=all[+b.dataset.tdel];
+    if(!confirm('Delete the theme "'+t.name+'"?')) return;
+    const r=await themePost({id:t.id,delete:true});
+    if(!r.ok){toast(r.data.error||'Could not delete the theme');return;}
+    if(active&&active.id===t.id) ROMTHEME.setPack(null);
+    toast('Deleted '+t.name);
+    RENDER.themes();
+  });
+  $('#t-new').onclick=()=>{
+    const base=active||all.find(t=>t.id===ROMTHEME.mode())||d.builtin[0];
+    const draft={id:'my-theme',name:'My theme',author:'',description:'',
+      base:base.base,radius:base.radius||'default',
+      colors:Object.assign({},base.colors,{accent:ROMTHEME.accent()})};
+    THEME_FIELDS.forEach(f=>{draft[f]=themeWord(base,f);});
+    themeEditor(draft,false);
+  };
+  $('#t-import-open').onclick=()=>{const box=$('#t-import');box.hidden=false;box.scrollIntoView({behavior:'smooth'});};
+  $('#t-file').onchange=async()=>{
+    const f=$('#t-file').files[0]; if(!f) return;
+    if(f.size>8192){$('#t-import-msg').innerHTML=themeProblems({error:'A theme file is at most 8 KB'});return;}
+    $('#t-paste').value=await f.text();
+  };
+  const importTheme=async fix=>{
+    let theme;
+    try{theme=JSON.parse($('#t-paste').value);}catch(e){
+      $('#t-import-msg').innerHTML=themeProblems({error:'That is not valid theme text (JSON). Paste the whole theme, from { to }.'});return;}
+    if(fix){
+      const f=await themePost({theme,fix:true});
+      if(!f.ok){$('#t-import-msg').innerHTML=themeProblems(f.data);return;}
+      theme=f.data.theme;
+    }
+    const r=await themePost({theme});
+    if(!r.ok){
+      $('#t-import-msg').innerHTML=themeProblems(r.data);
+      $('#t-import-fix').hidden=!themeReadability(r.data);
+      return;
+    }
+    toast('Added '+r.data.saved.name);
+    RENDER.themes();
+  };
+  $('#t-import-save').onclick=()=>importTheme(false);
+  $('#t-import-fix').onclick=()=>importTheme(true);
+};
+function themeEditor(draft,existing){
+  const meta=THEME_ED.meta; if(!meta) return;
+  THEME_ED.draft=draft; THEME_ED.ok=false;
+  const box=$('#t-editor'); if(!box) return;
+  box.hidden=false;
+  const opt=(list,sel,label)=>list.map(v=>'<option value="'+esc(v)+'"'+(v===sel?' selected':'')+'>'+esc(label?label(v):v)+'</option>').join('');
+  const words=f=>themeChoice(f).map(c=>'<option value="'+esc(c.id)+'"'+(c.id===themeWord(draft,f)?' selected':'')+'>'+esc(c.label)+'</option>').join('');
+  const baseLabel=v=>({dark:'Dark',light:'Light',sepia:'Warm'}[v]||v);
+  box.innerHTML='<h3>'+(existing?'Edit theme':'New theme')+'</h3>'
+    +'<p class="help">The whole page previews your changes as you make them. Nothing is kept until you save. '
+    +'If some text gets hard to read, ROMarr says which colour and offers to fix it.</p>'
+    +'<div class="theme-ed-meta">'
+    +'<label>Name<input id="te-name" maxlength="40" value="'+esc(draft.name)+'"></label>'
+    +'<label>ID<input id="te-id" maxlength="40" value="'+esc(draft.id)+'"'+(existing?' readonly':'')+'></label>'
+    +'<label>Author<input id="te-author" maxlength="40" value="'+esc(draft.author||'')+'"></label>'
+    +'<label>Base<select id="te-base">'+opt(meta.bases,draft.base,baseLabel)+'</select></label>'
+    +'<label>Corners<select id="te-radius">'+opt(meta.radii,draft.radius||'default',v=>v[0].toUpperCase()+v.slice(1))+'</select></label>'
+    +'<label>Font<select id="te-font" data-word="font">'+words('font')+'</select></label>'
+    +'<label>Look<select id="te-style" data-word="style">'+words('style')+'</select></label>'
+    +'<label>Texture<select id="te-texture" data-word="texture">'+words('texture')+'</select></label>'
+    +'<label class="wide">Description<input id="te-desc" maxlength="160" value="'+esc(draft.description||'')+'"></label>'
+    +'</div><div class="theme-ed-colours">'
+    +meta.tokens.map(t=>'<label class="theme-ed-col"><input type="color" data-tok="'+esc(t.id)+'" value="'+themeHex(draft.colors[t.id])+'">'
+      +'<span>'+esc(t.label)+'<small>'+esc(t.id)+'</small></span></label>').join('')
+    +'</div><div id="te-msg"></div>'
+    +'<div class="row" style="margin-top:10px"><button class="btn" id="te-save">Save theme</button>'
+    +'<button class="btn ghost" id="te-fix" hidden>Fix readability</button>'
+    +'<button class="btn ghost" id="te-share" disabled title="Share is ready once the theme passes the check">Share</button>'
+    +'<button class="btn ghost" id="te-cancel">Cancel</button></div>';
+  const read=()=>{
+    const out={romarr_theme:1,id:$('#te-id').value.trim(),name:$('#te-name').value.trim(),
+      author:$('#te-author').value.trim(),description:$('#te-desc').value.trim(),
+      base:$('#te-base').value,radius:$('#te-radius').value,colors:{}};
+    box.querySelectorAll('[data-word]').forEach(s=>{
+      if(s.value!==themeDefault(s.dataset.word)) out[s.dataset.word]=s.value;});
+    box.querySelectorAll('[data-tok]').forEach(i=>{out.colors[i.dataset.tok]=i.value.toLowerCase();});
+    if(!out.author) delete out.author;
+    if(!out.description) delete out.description;
+    return out;
+  };
+  const check=()=>{
+    const t=read(); THEME_ED.draft=t; THEME_ED.ok=false;
+    $('#te-share').disabled=true;
+    ROMTHEME.preview(t);
+    clearTimeout(THEME_ED.timer);
+    const seq=++THEME_ED.seq;
+    THEME_ED.timer=setTimeout(async()=>{
+      const r=await themePost({theme:t,check:true}).catch(()=>null);
+      if(!r||seq!==THEME_ED.seq||activePage!=='themes') return;
+      const msg=$('#te-msg'); if(!msg) return;
+      THEME_ED.ok=r.ok;
+      msg.innerHTML=r.ok?'<p class="okt">Readable everywhere it needs to be.</p>':themeProblems(r.data);
+      const fix=$('#te-fix'); if(fix) fix.hidden=r.ok||!themeReadability(r.data);
+      const share=$('#te-share'); if(share) share.disabled=!r.ok;
+    },350);
+  };
+  if(!existing) $('#te-name').oninput=()=>{$('#te-id').value=themeSlug($('#te-name').value);check();};
+  box.querySelectorAll('input,select').forEach(el=>{
+    if(el.id==='te-name'&&!existing) return;
+    el.addEventListener(el.type==='color'?'input':'change',check);
+  });
+  $('#te-cancel').onclick=()=>{ROMTHEME.endPreview();box.hidden=true;box.innerHTML='';};
+  $('#te-share').onclick=()=>{if(THEME_ED.ok) themeShare(read());};
+  $('#te-fix').onclick=async()=>{
+    const r=await themePost({theme:read(),fix:true});
+    if(!r.ok){$('#te-msg').innerHTML=themeProblems(r.data);return;}
+    const fixed=r.data.theme.colors||{};
+    box.querySelectorAll('[data-tok]').forEach(i=>{if(fixed[i.dataset.tok]) i.value=fixed[i.dataset.tok];});
+    const names=(r.data.changed||[]).map(k=>(meta.tokens.find(x=>x.id===k)||{}).label||k);
+    toast(names.length?'Adjusted '+names.join(', '):'Nothing needed fixing');
+    check();
+  };
+  $('#te-save').onclick=async()=>{
+    const t=read();
+    const r=await themePost({theme:t});
+    if(!r.ok){$('#te-msg').innerHTML=themeProblems(r.data);return;}
+    ROMTHEME.setPack(r.data.saved);
+    toast('Saved and applied '+r.data.saved.name);
+    RENDER.themes();
+  };
+  check();
+  box.scrollIntoView({behavior:'smooth'});
+}
+
 /* ---------------- theme control ---------------- */
 /* The mode and the accent are already applied by the head script -- all that
    is left here is wiring the buttons and keeping them showing the truth. */
 function paintTheme(){
   const mode=ROMTHEME.mode(), accent=ROMTHEME.accent().toLowerCase();
+  // With a theme on, the mode buttons show nothing pressed and the rail names
+  // the theme instead: pressing a mode is how you leave it.
+  const pack=typeof ROMTHEME.pack==='function'?ROMTHEME.pack():null;
+  const named=$('#theme-pack-name');
+  if(named){named.textContent=pack?pack.name:'';named.hidden=!pack;}
   document.querySelectorAll('[data-theme-set]').forEach(b=>{
-    const active=b.dataset.themeSet===mode;
+    const active=!pack&&b.dataset.themeSet===mode;
     b.classList.toggle('on',active);
     b.setAttribute('aria-pressed',String(active));
   });
@@ -13947,6 +17016,7 @@ async function refreshCounts(){
     j('/api/v1/setup/status').catch(()=>({}))]);
   PLATFORMS.sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
   await loadI18n();
+  presentSetupProfile(setupState);
   go(location.hash.slice(1)||(setupState.suggested?'setup':'library'));
   refreshCounts(); setInterval(refreshCounts,15000);
 })();
@@ -14218,16 +17288,20 @@ JS += r"""
       btn.title=adv?'Showing all advanced sections expanded — click for Simple view'
                    :'Clean Simple view (advanced sections folded) — click for Advanced view';
     }
-    const updateAdvanced=document.getElementById('up-advanced-card');
-    const updateToggle=document.getElementById('up-advanced-toggle');
-    if(updateAdvanced&&updateToggle){
+    for(const prefix of ['up','status']){
+      const panel=document.getElementById(prefix+'-advanced-card');
+      const toggle=document.getElementById(prefix+'-advanced-toggle');
+      if(!panel||!toggle)continue;
       const label=adv?'Hide Advanced':'Show Advanced';
-      if(updateToggle.textContent!==label)updateToggle.textContent=label;
-      updateToggle.setAttribute('aria-expanded',String(adv));
-      if(updateAdvanced.hidden===adv){
-        if(!adv&&updateAdvanced.contains(document.activeElement))updateToggle.focus();
-        updateAdvanced.hidden=!adv;
-        if(adv)updateAdvanced.dispatchEvent(new Event('updateadvancedshown'));
+      if(toggle.textContent!==t(label)||(toggle.firstChild?.__i18nEn??toggle.textContent)!==label){
+        toggle.textContent=label;
+        i18nEl(toggle);
+      }
+      toggle.setAttribute('aria-expanded',String(adv));
+      if(panel.hidden===adv){
+        if(!adv&&panel.contains(document.activeElement))toggle.focus();
+        panel.hidden=!adv;
+        if(adv&&prefix==='up')panel.dispatchEvent(new Event('updateadvancedshown'));
       }
     }
     document.querySelectorAll('#page details.adv').forEach(d=>{
@@ -14248,6 +17322,7 @@ JS += r"""
       {label:'Add New Game',hint:'Request a game automatically',run:()=>go('add')},
       {label:'My Library (Games)',hint:'Browse your collection',run:()=>go('library')},
       {label:'Setup Guide & Live Proof',hint:'Verify library, downloads & sources',run:()=>go('setup')},
+      {label:'Everything ROMarr Can Do',hint:'Search every feature and plugin, then turn one on',run:()=>go('capabilities')},
       {label:'ROM Hub Plugins',hint:'Install zero-key sources (Repacks, Archive.org, Myrient…)',run:()=>go('hub')},
       {label:'Library & Devices',hint:'Play in RomM or sync handhelds',run:()=>go('portal')},
       {label:'Show / Open AI Chat',hint:'Restore or open the floating AI Assistant',run:()=>{
@@ -14652,6 +17727,12 @@ RELEASE_ANNOUNCEMENT_JS = """
 """
 
 
+# The Send to devices page lives beside the targets it drives (romarr/targets).
+from .targets.ui_page import JS as _SEND_TO_JS  # noqa: E402
+
+JS += _SEND_TO_JS
+
+
 def page() -> str:
     """Render the shared web, desktop and mobile interface."""
     # Installers mark their own backend so packaged guidance is explicit.
@@ -14727,6 +17808,126 @@ CSS += """
 #release-announcement li,#release-announcement p{margin:8px 0}
 #release-announcement ul{padding-left:20px}
 #release-announcement .row{gap:8px;margin-top:16px;flex-wrap:wrap}
+"""
+
+# What a theme's font, look and texture words mean (romarr/ui_themes.py lists
+# them). Declared last so a theme's look wins any tie with the component rules
+# above. Everything is drawn from the theme's own colour tokens and the
+# platform's own fonts: nothing is downloaded, so a theme looks the same in a
+# browser, the desktop and phone apps, and with no internet at all. Each effect
+# steps aside for the operator's system settings -- reduced transparency gets
+# solid panels, more contrast drops the textures, and touch screens get a
+# background that scrolls instead of a fixed one, which phones repaint badly.
+CSS += """
+:root[data-theme-font="rounded"] body{font-family:ui-rounded,"SF Pro Rounded",
+  "Nunito","Varela Round","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+:root[data-theme-font="serif"] body{font-family:ui-serif,"Iowan Old Style",
+  "Palatino Linotype",Palatino,"Book Antiqua",Georgia,"Noto Serif",serif}
+:root[data-theme-font="mono"] body{font-family:ui-monospace,"Cascadia Mono",
+  "SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Roboto Mono",monospace;
+  letter-spacing:-.01em}
+:root[data-theme-font="mono"] #brand{letter-spacing:-.04em}
+
+/* Bevelled: the raised and sunken edges of a classic desktop, made from white
+   and black mixed into whatever the surface is, so it works on any colours. */
+:root[data-theme-style="bevel"]{
+  --bevel-hi:color-mix(in srgb,#fff 55%,transparent);
+  --bevel-lo:color-mix(in srgb,#000 45%,transparent);
+  --bevel-up:inset 1px 1px 0 var(--bevel-hi),inset -1px -1px 0 var(--bevel-lo);
+  --bevel-down:inset 1px 1px 0 var(--bevel-lo),inset -1px -1px 0 var(--bevel-hi)}
+:root[data-theme-style="bevel"] :is(.card,.pcard,.btn,.btn.ghost,.mini,.thm,
+  .nav.on,#rail){box-shadow:var(--bevel-up)}
+:root[data-theme-style="bevel"] :is(.btn,.btn.ghost,.mini,.thm):active,
+:root[data-theme-style="bevel"] .thm[aria-pressed="true"],
+:root[data-theme-style="bevel"] :is(input:not([type=color]):not([type=range]):not([type=checkbox]):not([type=radio]),
+  select,textarea){box-shadow:var(--bevel-down)}
+:root[data-theme-style="bevel"] .btn:active{transform:none}
+:root[data-theme-style="bevel"] .pcard:hover{transform:none;box-shadow:var(--bevel-up)}
+
+/* Frosted glass: panels let a little of the background through, blurred.
+   Without backdrop-filter, or with reduced transparency, they stay solid. */
+@supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){
+    background:color-mix(in srgb,var(--surface) 80%,transparent);
+    -webkit-backdrop-filter:blur(16px) saturate(140%);
+    backdrop-filter:blur(16px) saturate(140%)}
+  :root[data-theme-style="glass"] #rail{
+    background:color-mix(in srgb,var(--rail) 78%,transparent)}
+  :root[data-theme-style="glass"] .card{border-color:color-mix(in srgb,var(--fg) 12%,transparent)}
+}
+:root[data-theme-style="glass"] .card{box-shadow:var(--shadow-2),inset 0 1px 0 color-mix(in srgb,#fff 8%,transparent)}
+
+/* Neon: the accent glows on the things you press and the page you are on. */
+:root[data-theme-style="neon"] .btn:where(:not(.ghost):not(.danger)){
+  box-shadow:0 0 0 1px var(--accent),0 0 16px -2px color-mix(in srgb,var(--accent) 70%,transparent)}
+:root[data-theme-style="neon"] .nav.on{box-shadow:inset 0 0 0 1px var(--accent-line),
+  0 0 14px -4px color-mix(in srgb,var(--accent) 60%,transparent)}
+:root[data-theme-style="neon"] :is(.card,.pcard){
+  border-color:color-mix(in srgb,var(--accent) 30%,var(--line));
+  box-shadow:0 0 22px -10px color-mix(in srgb,var(--accent) 55%,transparent)}
+:root[data-theme-style="neon"] #brand span{
+  text-shadow:0 0 10px color-mix(in srgb,var(--accent) 65%,transparent)}
+
+/* Textures are painted on the page background itself, under everything, so
+   they show between cards and never behind text. */
+:root[data-theme-texture="glow"] body{background-image:
+  radial-gradient(1100px 640px at 12% -8%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 62%),
+  radial-gradient(900px 620px at 108% 108%,color-mix(in srgb,var(--info) 18%,transparent),transparent 60%);
+  background-attachment:fixed}
+:root[data-theme-texture="grid"] body{background-image:
+  linear-gradient(color-mix(in srgb,var(--accent) 9%,transparent) 1px,transparent 1px),
+  linear-gradient(90deg,color-mix(in srgb,var(--accent) 9%,transparent) 1px,transparent 1px),
+  linear-gradient(to top,color-mix(in srgb,var(--accent) 14%,transparent),transparent 45%);
+  background-size:32px 32px,32px 32px,100% 100%;background-attachment:fixed}
+:root[data-theme-texture="dots"] body{background-image:
+  radial-gradient(color-mix(in srgb,var(--dim) 35%,transparent) 1px,transparent 1.6px);
+  background-size:18px 18px;background-attachment:fixed}
+:root[data-theme-texture="scanlines"] body{background-image:
+  repeating-linear-gradient(0deg,rgba(0,0,0,.2) 0 1px,transparent 1px 3px);
+  background-attachment:fixed}
+@media (pointer:coarse){
+  :root:not([data-theme-texture="none"]) body{background-attachment:scroll}
+}
+@media (prefers-contrast:more){
+  :root:not([data-theme-texture="none"]) body{background-image:none}
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none}
+  :root[data-theme-style="glass"] #rail{background:var(--rail)}
+}
+@media (prefers-reduced-transparency:reduce){
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none}
+  :root[data-theme-style="glass"] #rail{background:var(--rail)}
+}
+
+/* The gallery's little previews show the same look and font. */
+.theme-prev[data-font="rounded"]{font-family:ui-rounded,"SF Pro Rounded","Nunito","Segoe UI",sans-serif}
+.theme-prev[data-font="serif"]{font-family:ui-serif,"Iowan Old Style","Palatino Linotype",Georgia,serif}
+.theme-prev[data-font="mono"]{font-family:ui-monospace,Menlo,Consolas,monospace}
+.tp-card span.tp-aa{background:none;height:auto;width:auto;opacity:1;border-radius:0;
+  color:var(--tp-fg);font-size:13px;font-weight:700;line-height:1}
+.theme-prev[data-style="bevel"] .tp-card,.theme-prev[data-style="bevel"] .tp-rail{
+  box-shadow:inset 1px 1px 0 rgba(255,255,255,.5),inset -1px -1px 0 rgba(0,0,0,.45)}
+.theme-prev[data-style="glass"] .tp-card{background:color-mix(in srgb,var(--tp-surface) 78%,transparent)}
+.theme-prev[data-style="neon"] .tp-row em{box-shadow:0 0 8px var(--tp-accent)}
+.theme-prev[data-texture="glow"] .tp-main{background:
+  radial-gradient(circle at 15% 0%,color-mix(in srgb,var(--tp-accent) 30%,transparent),transparent 70%),
+  radial-gradient(circle at 100% 100%,color-mix(in srgb,var(--tp-info) 26%,transparent),transparent 65%)}
+.theme-prev[data-texture="grid"] .tp-main{background:
+  linear-gradient(color-mix(in srgb,var(--tp-accent) 14%,transparent) 1px,transparent 1px) 0 0/12px 12px,
+  linear-gradient(90deg,color-mix(in srgb,var(--tp-accent) 14%,transparent) 1px,transparent 1px) 0 0/12px 12px}
+.theme-prev[data-texture="dots"] .tp-main{background:
+  radial-gradient(color-mix(in srgb,var(--tp-dim) 50%,transparent) 1px,transparent 1.5px) 0 0/9px 9px}
+.theme-prev[data-texture="scanlines"] .tp-main{background:
+  repeating-linear-gradient(0deg,rgba(0,0,0,.25) 0 1px,transparent 1px 3px)}
+.theme-tags{display:flex;gap:5px;flex-wrap:wrap}
+.theme-tags span{font-size:10.5px;color:var(--dim);border:1px solid var(--line-soft);
+  border-radius:var(--r-pill);padding:1px 7px}
+.theme-filter{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.theme-filter button[aria-pressed="true"]{border-color:var(--accent-line);color:var(--accent-text);
+  background:var(--accent-soft)}
+.theme-share textarea{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.theme-steps{margin:6px 0 10px 18px;line-height:1.7;color:var(--fg-2);font-size:13px}
 """
 
 LOGIN_CSS = """

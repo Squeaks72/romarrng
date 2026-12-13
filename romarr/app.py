@@ -35,12 +35,13 @@ import base64
 import binascii
 import gzip
 import hashlib
+import hmac
 import inspect
 import dataclasses
 import json
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
 from typing import NamedTuple
@@ -48,17 +49,19 @@ import os
 import platform as host_platform
 import socket
 import ssl
+import stat
 import pathlib
 import re
 import threading
 import subprocess
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urljoin, unquote, unquote_plus, urlparse, urlsplit, urlunsplit
 
 import time
 import unicodedata
@@ -66,15 +69,21 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from . import arcade_rebuild
+from .catalog_metadata import LaunchBoxCatalog
+from . import rom_patches
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, gamevault, i18n, lancache, release_classifier, update_retention
+from .play_time import PlayTime
+from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
+from . import retro_metadata, retroachievements, scrape_media
+from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
-    FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
-    initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
+    FolderScanError, Game, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
+    initial_library_kind, jellyfin_auth_headers, library_credential_origin, library_environment_profile, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
@@ -84,26 +93,31 @@ from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
+from . import repack_unpack
+from . import builtin_plugins  # add-on connections switch on here
 from .emulators import EmulatorHub
 from .libretro import CoreHub
 from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
-from . import conversion_api
+from . import conversion_api, lan_discovery, manual_upload
+from . import linked_search
+from . import release_push  # Paste a link (#593)
 from .decompress import run_batch as run_decompress_batch
-from . import switch_compress
+from . import switch_compress, switch_nsz, switch_pack
 from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
     Transmission, Blackhole, CLIENT_TYPES, DebridClient, HubDownloader, NZBGet, NzbgetConfig, SABnzbd, SabConfig, SiteDownloader, build_client,
-    TorBox, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
+    TorBox, accepts_unverified_torrent, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
 from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
 from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
 from .selective_import import selected_import_path
 from .collections import is_translation
+from . import account_roles
 from .auth import DISABLED as AUTH_DISABLED
 from .auth import MIN_PASSWORD, SESSION_COOKIE, Auth, new_api_key, parse_cookies
 from .capture import MAX_BODY_BYTES as CAPTURE_MAX_BODY
@@ -114,14 +128,16 @@ from .capture import status as capture_status
 from .catalogue import (Submission, check_source, facets as hub_facets,
                         search as hub_search, submission_link)
 from .frontends import FORMATS as FRONTEND_FORMATS
+from . import portable_exports
 from .free_game_collector import FreeGameCollector
 from .metadata import PROVIDERS as METADATA_PROVIDERS, SECRET_FIELDS as METADATA_SECRET_FIELDS
-from .notify import (NOTIFIERS, ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
+from .notify import all_types as notify_all_types, spec_for as notify_spec_for
+from .notify import (ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
                      failed, grabbed, import_digest, imported,
                      FIELD_HELP, FIELD_LABELS, send_test,
                      update_available)
-from .profiles import Blocklist, ReleaseProfile, release_id
-from .upgrade import MANUAL_EXTENSIONS, is_upgrade, merge_tags, scan as scan_directory
+from .profiles import Blocklist, ReleaseProfile, release_id, scoped_path
+from .upgrade import MANUAL_EXTENSIONS, is_upgrade, normalise_tag, scan as scan_directory
 from .metadata import (Metadata, calendar as metadata_calendar,
                        igdb_catalog_config, igdb_catalog_platforms, igdb_catalog_search)
 from .metadata import discover as metadata_discover
@@ -168,6 +184,9 @@ LIST_ACCOUNT_FIELDS = ("type", "provider", "source", "content", "profile", "url"
 LIST_SYNC_FIELDS = ("owned_snapshot", "unmatched", "last_sync", "_epic_saved")
 
 log = logging.getLogger(__name__)
+
+#: How long a refused upload's body is waited on before the connection is dropped.
+REFUSAL_DRAIN_SECONDS = 5.0
 
 
 class PendingParts(NamedTuple):
@@ -216,7 +235,8 @@ MASKED_ITEM_FIELDS = {
     "connections": ("url", "urls", "token", "password", "key", "secret"),
     "import_lists": LIST_SECRETS,
 }
-SERVER_OWNED_SETTINGS = ("chat_agent", "cloud_storage", "owned_devices", "giveaway_history")
+SERVER_OWNED_SETTINGS = ("chat_agent", "cloud_storage", "handheld_sync", "owned_devices",
+                         "giveaway_history")
 _SECRET_KEY_WORDS = ("secret", "password", "token", "passkey", "api_key", "apikey")
 
 
@@ -505,6 +525,19 @@ class ProxyResponse(tuple):
 
 
 
+def _identity_row(info) -> dict:
+    """A provider's GameInfo as the identity stored beside a game (#247, #542)."""
+    return {
+        "title": info.title, "summary": info.summary,
+        "released": info.released, "rating": info.rating,
+        "genres": list(info.genres), "cover_url": info.cover_url,
+        "developer": info.developer, "screenshot_url": info.screenshot_url,
+        "marquee_url": info.marquee_url,
+        "source": info.source, "source_url": info.source_url, "matched_by": info.matched_by,
+        "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
 def _verification_note(verdict) -> str:
     """" — unverified: ..." for an import the DAT did not confirm, else "".
 
@@ -517,6 +550,41 @@ def _verification_note(verdict) -> str:
     if status == "bad-dump":
         return " — bad dump per the loaded DAT"
     return " — unverified: not in any loaded DAT"
+
+
+_PORTAL_JAR_MAX_AGE = 8 * 60 * 60
+
+
+@dataclass(frozen=True, repr=False, eq=False)
+class _PortalProfileScope:
+    """Private credential references for equivalence only, not hashes or cache keys."""
+
+    identity: tuple[str, str, str]
+    secret: tuple[str, str, str]
+
+    @classmethod
+    def from_profile(cls, profile: dict) -> _PortalProfileScope:
+        """Capture one already selected profile without persisting a second credential."""
+        return cls(
+            (profile["profile_id"], profile["profile_target"], profile["type"]),
+            (profile["username"], profile["password"], profile["api_key"]),
+        )
+
+    def matches(self, other: _PortalProfileScope) -> bool:
+        """Compare original authenticator values without deriving a digest."""
+        return self.identity == other.identity and all([
+            hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
+            for left, right in zip(self.secret, other.secret, strict=True)
+        ])
+
+
+@dataclass(frozen=True, repr=False, eq=False)
+class _PortalCookieJar:
+    """Opaque generation: an admitted request never publishes its jar back into the cache."""
+
+    profile: _PortalProfileScope
+    session: requests.Session
+    expires_at: float
 
 
 class ROMarr:
@@ -990,6 +1058,7 @@ class ROMarr:
         # Kept so reload_libraries can seed from the environment on first run
         # without the caller having to hand it back in.
         self._env = e
+        self._patch_review_key = os.urandom(32)
         self.discord_bot = DiscordBot(self, e)
         self.prowlarr = Prowlarr(ProwlarrConfig(
             base_url=e.get("PROWLARR_URL", ""),
@@ -1043,6 +1112,7 @@ class ROMarr:
         # xREL.to scene release dates for Discover, fetched on demand and cached.
         self.scene_feed = SceneFeed()
         self.time_to_beat_cache = TimeToBeat()
+        self.trending_mods_cache = nexus_mods.TrendingMods(VERSION)
         self.lancache_prefill = lancache.PrefillRunner()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
@@ -1105,6 +1175,9 @@ class ROMarr:
         self._switch_cache = None
         # Coordinates provider writes, reloads and revision-bearing reads.
         self._metadata_lock = threading.RLock()
+        # Each origin entry additionally binds the live cookie jar to profile
+        # identity and authenticator state, never just the remote hostname.
+        self._portal_sessions: dict[str, _PortalCookieJar] = {}
         self._collection_source_lock = threading.RLock()
         self._mdm_lock = threading.Lock()
         self._list_sync_lock = threading.Lock()
@@ -1112,12 +1185,20 @@ class ROMarr:
         # waiting out its interval. Created before reload_libraries, which sets
         # it.
         self._refresh_now = threading.Event()
+        #: Set by close(); ends the background count loop.
+        self._closed = threading.Event()
         self._started = time.monotonic()
 
         # History, Wanted and settings survive a restart. Without this a restart
         # lost everything you had asked for, which is the difference between a
         # tool and a demo.
-        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
+        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"), env=e)
+        try:
+            self.configure_shared_cache()
+        except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
+            log.warning("Shared cache: Redis settings could not be applied; using memory")
+        self._ra_key = str(e.get(retroachievements.KEY_ENV) or "").strip()
+        self._ra_catalogue = retroachievements.Catalogue()
         self.free_game_collector = FreeGameCollector(
             region=e.get("ROMARR_GIVEAWAY_COUNTRY", "US"), store=self.store)
         self._remember_collection_owners()
@@ -1256,6 +1337,11 @@ class ROMarr:
                 # week older than the running process.
                 self.store.save()
         mode = e.get("ROMARR_AUTH", "").strip().lower()
+        self.forward_roles = account_roles.load_roles(e.get("ROMARR_FORWARD_ROLES"), mode)
+        self.oidc_roles = account_roles.load_oidc_roles(e.get("ROMARR_OIDC_ROLE_GROUPS"), mode)
+        self.account_inbox = (account_roles.Inbox(self.store.path.with_name(
+                                  self.store.path.name + ".account-requests.sqlite3"))
+                              if self.forward_roles is not None or self.oidc_roles is not None else None)
         self.auth = Auth(
             api_key=api_key,
             password_hash=self.store.settings.get("_password_hash", ""),
@@ -1316,7 +1402,11 @@ class ROMarr:
             self._dats_ready.clear()
         else:
             self.reload_dats(dat_dir)
+        self.launchbox_catalog = LaunchBoxCatalog(self.store.path.parent / "metadata-cache" / "launchbox.sqlite3")
         self.reload_metadata()
+        from .custom_script import from_env as custom_script_from_env
+        self.custom_script, self.custom_script_message = custom_script_from_env(
+            e, self.store.path, auth_enabled=self.auth.enabled)
         self.reload_policy()
         self.sso = None
         if mode == "forward":
@@ -1457,7 +1547,18 @@ class ROMarr:
         self._active_switch_compression: set[str] = set()
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
+        self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
         self.scheduler = Scheduler()
+        self.manual_uploads = manual_upload.ManualUploads(self.store.path.parent)
+        self.scheduler.add("ManualUploadCleanup", "Remove expired browser uploads",
+                           lambda: 3600, self.manual_uploads.prune)
+        self.scheduler.add(
+            "LaunchBoxMetadata", "Refresh LaunchBox Games Database",
+            lambda: 3600 if self._launchbox_enabled() else 0,
+            lambda: self.launchbox_catalog.schedule() if self._launchbox_enabled()
+            else "LaunchBox metadata is disabled")
+        self.scheduler.add("PlayTimeLeases", "Close detached browser play sessions",
+                           lambda: 15 if self.play_time.browser_active() else 0, self.play_time.expire)
         self.scheduler.add("SoundtrackTorrents", "Add finished soundtrack torrents to RomM",
                            lambda: 30 if self._soundtracks_watching() else 0,
                            self.soundtrack_watch_tick)
@@ -1533,6 +1634,12 @@ class ROMarr:
             "HashIndex", "Read ROM hashes from the library for netplay",
             lambda: 86400 if self.store.settings.get("hash_index", True) else 0,
             lambda: self.start_hash_seed(quiet=True).get("detail", ""))
+        # Saves follow you between devices: every 15 minutes, only once save
+        # sync is switched on for this device.
+        self.scheduler.add(
+            "SaveSync", "Sync game saves with linked devices and RomM",
+            lambda: 900 if self.store.settings.get("save_sync_enabled") else 0,
+            self._save_sync_summary)
         self.scheduler.add(
             "LanCachePrefill", "Prefill configured LanCache providers",
             _hours(lancache.SCHEDULE_KEY),
@@ -1564,7 +1671,9 @@ class ROMarr:
         client becomes the reason nothing else can read either.
         """
         delay = 15
-        while True:
+        # getattr: tests build bare services with __new__ and drive this loop.
+        closed = getattr(self, "_closed", None)
+        while closed is None or not closed.is_set():
             if not self.game_libraries:
                 # Nothing configured. The shelf stays unknown rather than
                 # becoming an empty list, because "no library is set up" and
@@ -1836,6 +1945,26 @@ class ROMarr:
         self._refresh_now.wait(seconds)
         self._refresh_now.clear()
 
+    def close(self) -> None:
+        """Stop this service's background threads.
+
+        The server runs one service for its whole life and never needs this,
+        but anything that builds services and drops them -- the test suite
+        builds thousands -- otherwise leaves two idle threads behind for each.
+        Linux tolerates that; macOS caps a process at a few thousand threads,
+        and past the cap every new service fails with "can't start new
+        thread". Safe to call more than once.
+        """
+        closed = getattr(self, "_closed", None)
+        if closed is not None:
+            closed.set()
+        refresh = getattr(self, "_refresh_now", None)
+        if refresh is not None:
+            refresh.set()
+        scheduler = getattr(self, "scheduler", None)
+        if scheduler is not None:
+            scheduler.stop()
+
     def _library_scan_status(self) -> tuple[dict, str]:
         """Expose scan progress without paths, credentials, or filesystem reads."""
         state = dict(getattr(self, "_library_scan", {}))
@@ -1866,7 +1995,7 @@ class ROMarr:
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
-                     sort: str = "", source: str = "", *, platform_slug: str = "") -> dict:
+                     sort: str = "", source: str = "", *, platform_slug: str = "", tag: str = "") -> dict:
         """One page of the library, organised the way RomM organises it.
 
         Platform chips, alphabetical within a platform, server-side search
@@ -1890,6 +2019,7 @@ class ROMarr:
                     "message": scan_message or f"Reading the library from {where}…"}
 
         rows = games
+        tags = self.store.item_tags()
         wanted = str(platform or "").strip().lower()
         if wanted:
             rows = [g for g in rows if str(g.platform).lower() == wanted]
@@ -1917,6 +2047,10 @@ class ROMarr:
             low = source.lower()
             rows = [g for g in rows if (g.provenance or "local").lower() == low]
 
+        if tag:
+            wanted_tag = normalise_tag(tag)
+            rows = [g for g in rows if wanted_tag in tags.get(self.game_tag_id(g), ())]
+
         # Sorting is over the filtered set, not the page, or "top rated"
         # would mean "the best of the 120 rows you happened to be looking
         # at" -- which is the kind of quiet lie this project exists to avoid.
@@ -1941,6 +2075,8 @@ class ROMarr:
         items = []
         for g in page:
             row = asdict(g)
+            tag_id = self.game_tag_id(g)
+            row.update(tag_id=tag_id, tags=tags.get(tag_id, []))
             slug = self._slug_of(g).casefold()
             # Only on a row that has one, so a row is still exactly its Game.
             also_on = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
@@ -1958,6 +2094,7 @@ class ROMarr:
                 "offset": offset,
                 "platforms": getattr(self, "_library_platforms", []),
                 "facets": getattr(self, "_library_facets", {}),
+                "tag_options": sorted({value for values in tags.values() for value in values}),
                 "libraries": names,
                 "library": self.game_library.name,
                 "age_seconds": int(time.monotonic() - at) if at else None,
@@ -2019,11 +2156,11 @@ class ROMarr:
             return
         self.store.settings["_seeded_libraries"] = True
 
-        url = e.get("LIBRARY_URL") or e.get("ROMM_URL", "")
         kind = self.initial_library_kind
-        is_lite_folder = self.lite_profile and kind == "folder"
-        if is_lite_folder:
-            url = ""
+        profile = library_environment_profile(kind, e)
+        if self.lite_profile and kind == "folder":
+            profile = dict.fromkeys(profile, "")
+        url = profile["url"]
         # A folder library has no server, so requiring a URL would silently
         # leave the one kind that needs no configuration with nothing
         # configured. Its path is the whole of it.
@@ -2038,10 +2175,7 @@ class ROMarr:
             "type": kind,
             "name": LIBRARY_TYPES.get(kind, {}).get("label", kind.title()),
             "enable": True,
-            "url": url,
-            "username": "" if is_lite_folder else e.get("LIBRARY_USERNAME") or e.get("ROMM_USERNAME", ""),
-            "password": "" if is_lite_folder else e.get("LIBRARY_PASSWORD") or e.get("ROMM_PASSWORD", ""),
-            "api_key": "" if is_lite_folder else e.get("LIBRARY_API_KEY") or e.get("ROMM_API_TOKEN", ""),
+            **profile,
             "path": str(self.library),
             "is_default": True,
             "platforms": [],
@@ -2072,6 +2206,7 @@ class ROMarr:
             if backend is not None:
                 built.append((cfg, backend))
         self.game_libraries = built
+        self._prune_portal_sessions()
 
         # Keep the single-library attributes pointed at the default, so the
         # status page, the health check and anything else reading them keep
@@ -2142,6 +2277,201 @@ class ROMarr:
                 if result.get("available") or result.get("reason"):
                     return result
         return {"available": False}
+
+    def _patch_base(self, game):
+        from .libraries import FolderLibrary
+
+        entry = self._library_source(game.source, game.library_id)
+        if not self._is_local(game) or entry is None or not isinstance(entry[1], FolderLibrary):
+            raise rom_patches.PatchError("Pick a local game in a configured folder library.")
+        return rom_patches.base_path(game.local_path or str(game.id), entry[1]._root)
+
+    def patch_variants(self, game) -> list[dict]:
+        if game is None:
+            return []
+        return [{**info, "at": event["at"]} for event in self.store.history(2000, "patched")
+                if (info := event.get("patch") or {})
+                and info.get("base_id") == str(game.id)
+                and (info.get("library_id") == game.library_id if game.library_id else
+                     info.get("source") == game.source)]
+
+    def patch_game(self, body: dict) -> dict:
+        if not isinstance(body, dict):
+            raise rom_patches.PatchError("Choose a game and patch file.")
+        game_id, library_id, source, name, sha = (
+            body.get(key, "") for key in ("id", "library_id", "source", "filename", "base_sha256"))
+        if not all(isinstance(val, str) and len(val) <= 4096
+                   for val in (game_id, library_id, source, name, sha)) or not game_id:
+            raise rom_patches.PatchError("Choose a valid game and patch file.")
+        patch_name = rom_patches.patch_name(name)
+        games = self._library_cache[0] or ()
+        matches = [g for g in games if str(g.id) == game_id
+                   and (g.library_id == library_id if library_id else g.source == source)]
+        if len(matches) != 1:
+            raise rom_patches.PatchError("The base game does not identify one library entry.")
+        game = matches[0]
+        base_path = self._patch_base(game)
+        if body.get("beside") is not True and not isinstance(body.get("data"), str):
+            raise rom_patches.PatchError("Upload a patch or name a patch beside the ROM.")
+        if not rom_patches.SLOT.acquire(blocking=False):
+            raise BlockingIOError("Another patch is already being applied.")
+        try:
+            with rom_patches.patch_directory(base_path) as folder_fd:
+                if body.get("beside") is True:
+                    if "data" in body:
+                        raise rom_patches.PatchError("Choose an upload or a patch beside the ROM, not both.")
+                    patch = rom_patches.read_file(base_path.with_name(patch_name.name), rom_patches.MAX_PATCH, folder_fd)
+                else:
+                    data = body["data"]
+                    if len(data) > ((rom_patches.MAX_PATCH + 2) // 3) * 4:
+                        raise rom_patches.PatchError("Patch upload exceeds 16 MiB.")
+                    try:
+                        patch = base64.b64decode(data, validate=True)
+                    except (ValueError, binascii.Error) as exc:
+                        raise rom_patches.PatchError("Invalid patch upload.") from exc
+                base = rom_patches.read_file(base_path, rom_patches.MAX_ROM, folder_fd)
+                result = rom_patches.apply(base, patch, patch_name.suffix.lower(), sha.strip())
+                if self._patch_base(game) != base_path:
+                    raise rom_patches.PatchError("Base ROM location changed before output could be written.")
+                output = rom_patches.write_variant(base_path, patch_name, result, folder_fd)
+            info = {"base_id": game_id, "library_id": game.library_id, "source": game.source,
+                    "filename": output.name, "patch_filename": patch_name.name,
+                    "base_sha256": hashlib.sha256(base).hexdigest(),
+                    "patch_sha256": hashlib.sha256(patch).hexdigest(),
+                    "output_sha256": hashlib.sha256(result).hexdigest()}
+            warning = ""
+            try:
+                self.store.record(Event("patched", game.name, self._slug_of(game),
+                    release=output.name, size=len(result), library=game.library_id,
+                    detail=(f"Base SHA-256: {info['base_sha256']}; "
+                            f"Patch SHA-256: {info['patch_sha256']}; "
+                            f"Output SHA-256: {info['output_sha256']}"),
+                    patch=info), durable=True)
+            except OSError:
+                warning = "The new ROM was written, but History could not be saved."
+            return {"ok": True, "variant": info, "warning": warning}
+        finally:
+            rom_patches.SLOT.release()
+
+    def _manual_patch_roots(self) -> list[str]:
+        from .path_guard import env_roots, usable_root
+        return [path for path in env_roots(self._env, "ROMARR_MANUAL_PATCH_ROOTS")
+                if Path(path).is_absolute() and usable_root(path)]
+
+    def _manual_patch_source(self, path: str, roots: list[str]) -> Path:
+        from .path_guard import confined
+        try:
+            real = Path(confined(path, roots))
+        except ValueError as exc:
+            raise rom_patches.PatchError("The ROM is outside configured patch import folders.") from exc
+        # Require a direct absolute path, rather than silently following a
+        # substituted symlink or path from an attacker-controlled scan row.
+        if Path(path) != real:
+            raise rom_patches.PatchError("Choose the ROM's direct absolute path, not a symlink.")
+        return rom_patches.base_path(path, next(root for root in roots
+                                               if real.is_relative_to(Path(root).resolve())))
+
+    def manual_patch(self, body: dict) -> dict:
+        from . import lxc_update
+        from .libraries import FolderLibrary
+
+        roots = self._manual_patch_roots()
+        if not roots:
+            raise rom_patches.PatchError("Manual patch imports are disabled.")
+        if not isinstance(body, dict) or set(body) - {
+                "path", "platform", "sidecar", "expected_sha256", "confirm", "review"}:
+            raise rom_patches.PatchError("Invalid patch review request.")
+        path, slug, sidecar, expected, review = (body.get(key, "") for key in
+                          ("path", "platform", "sidecar", "expected_sha256", "review"))
+        if not all(isinstance(val, str) and len(val) <= 4096 for val in
+                   (path, slug, sidecar, expected, review)) or type(body.get("confirm", False)) is not bool:
+            raise rom_patches.PatchError("Invalid patch review request.")
+        confirmed = body.get("confirm", False)
+        if confirmed and not review:
+            raise rom_patches.PatchError("Review the patch before confirming import.")
+        if not rom_patches.SLOT.acquire(blocking=False):
+            raise BlockingIOError("Another patch is already being applied.")
+        try:
+            source = self._manual_patch_source(path, roots)
+            name = rom_patches.patch_name(sidecar)
+            if name.stem != source.stem:
+                raise rom_patches.PatchError("The patch sidecar must have the same filename stem as the ROM.")
+            platform = resolve(slug)
+            if platform is None or source.suffix.lower() not in platform.extensions:
+                raise rom_patches.PatchError("Choose a platform that supports this raw ROM type.")
+            target = self.library_for(platform.slug)
+            if target is None or not isinstance(target[1], FolderLibrary):
+                raise rom_patches.PatchError("Choose a platform routed to a local folder library.")
+            target_cfg, target_lib = target
+            root = self.library_root(target_cfg).resolve(strict=True)
+            target_folders = self.platform_folders(target_cfg)
+            directory = platform_dir(root, platform, layout=self.library_layout(target_cfg),
+                                     translation=True, platform_folders=target_folders)
+            if not directory.is_relative_to(root):
+                raise rom_patches.PatchError("Invalid patched import destination.")
+            label = "Patched " + name.suffix[1:].upper()
+            output_base = directory / source.name
+            destination = rom_patches.variant_path(output_base, name, label=label)
+            base, patch = rom_patches.read_import_pair(source, name)
+            result = rom_patches.apply(base, patch, name.suffix.lower(), expected.strip())
+            if not result or result == base or len(result) > platform.max_size:
+                raise rom_patches.PatchError("Patched output is unchanged, empty, or too large for this platform.")
+            info = {
+                "filename": destination.name, "patch_filename": name.name,
+                "base_sha256": hashlib.sha256(base).hexdigest(),
+                "patch_sha256": hashlib.sha256(patch).hexdigest(),
+                "output_sha256": hashlib.sha256(result).hexdigest(),
+            }
+            target_identity = rom_patches.import_destination_identity(root)
+            plan = [str(source), str(destination), platform.slug, *info.values()]
+            if target_identity is not None:
+                plan.append(target_identity)
+            def sign(expiry):
+                message = json.dumps([expiry, plan], ensure_ascii=True).encode()
+                return hmac.new(self._patch_review_key, message, hashlib.sha256).hexdigest()
+
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError("A variant with this name already exists.")
+            if not confirmed:
+                expiry = str(int(time.time()) + 600)
+                return {"ok": True, "preview": info, "library": target_cfg.get("name", ""),
+                        "directory": directory.relative_to(root).as_posix(),
+                        "review": expiry + "." + sign(expiry)}
+            expiry, _, signature = review.partition(".")
+            if (not re.fullmatch(r"[0-9]{1,12}", expiry) or int(expiry) <= time.time()
+                    or not re.fullmatch(r"[0-9a-f]{64}", signature)
+                    or not hmac.compare_digest(signature, sign(expiry))):
+                raise rom_patches.PatchError("Patch, source, or destination changed, or review expired. Preview again.")
+            with lxc_update.manual_import_slot(self.store.path) as admitted:
+                if not admitted:
+                    raise BlockingIOError("An LXC update is stopping ROMarr.")
+                # Use the normal manual-import scanner gate on private bytes,
+                # never let a scanner change what the user confirmed.
+                with tempfile.TemporaryDirectory(prefix=".patch-review-", dir=self.store.path.parent) as scratch:
+                    staged = Path(scratch) / destination.name
+                    staged.write_bytes(result)
+                    refusal = self._virus_check(staged, staged.name, platform, None)
+                    if refusal is not None:
+                        raise rom_patches.PatchError(str(refusal["reason"]))
+                rom_patches.write_import_variant(
+                    root, output_base, name, result, label, expected_target=target_identity)
+                warning = ""
+                try:
+                    self.store.record(Event(
+                        "imported", destination.stem, platform.slug, release=destination.name,
+                        size=len(result), library=target_cfg.get("name", ""),
+                        detail=f"manual patched import ({name.name}); output SHA-256: {info['output_sha256']}",
+                        patch=info), durable=True)
+                    self._index_hash(None, platform.slug, destination.stem, destination,
+                                     sha1=hashlib.sha1(result, usedforsecurity=False).hexdigest())
+                except OSError:
+                    warning = "Patched ROM was saved, but its history or index could not be updated."
+                if self.store.settings.get("rescan_after_import", True):
+                    self._rescan_library(target_lib, target_cfg, platform.slug,
+                                         platform_folders=target_folders)
+            return {"ok": True, "imported": info, "warning": warning}
+        finally:
+            rom_patches.SLOT.release()
 
     def _host_roots(self) -> list[str]:
         """Library, download, download-client and data folders the operator configured."""
@@ -2271,7 +2601,16 @@ class ROMarr:
         hiding the row hides the answer.
         """
         out = []
-        for cfg, backend in self.game_libraries:
+        # The library that takes every platform no rule names: the one marked
+        # default, else the first enabled one (`route_library`). Reported so
+        # the page can say where unmatched platforms really go, instead of
+        # reading "is_default" alone and calling the fallback library unused.
+        # One snapshot for both, so a reload between them cannot leave the
+        # page with rows whose fallback library is no longer among them.
+        libraries = list(self.game_libraries)
+        fallback = route_library([c for c, _ in libraries], "")
+        fallback_id = fallback.get("id") if fallback else None
+        for cfg, backend in libraries:
             root = self.library_root(cfg)
             name = cfg.get("name") or getattr(backend, "name", "")
             detail = self._library_reasons.get(str(cfg.get("id") or name), "")
@@ -2284,6 +2623,7 @@ class ROMarr:
                 "path_exists": root.exists(),
                 "path_hint": self.path_hint(root),
                 "is_default": bool(cfg.get("is_default")),
+                "catches_rest": fallback is not None and cfg.get("id") == fallback_id,
                 "platforms": cfg.get("platforms") or [],
                 # Answering and usable are different questions, and conflating
                 # them is how a library with rejected credentials showed as OK
@@ -2479,6 +2819,10 @@ class ROMarr:
         if installed_channel:
             out["update_channel"] = installed_channel
         out["update_channel_managed"] = bool(installed_channel)
+        from .oidc import signature_verification_enabled
+        out["account_roles_enabled"] = self.account_inbox is not None
+        out["oidc_signature_verification_requested"] = signature_verification_enabled(
+            out, self._env)
         # An MDM client's form shows the plugin's settings once they are the
         # ones in force, so what is edited is what runs.
         from . import mdm_plugin
@@ -2513,8 +2857,9 @@ class ROMarr:
         # is a naming convention, not a boundary, and `_romm_url` proves the
         # convention is not a reliable one to filter on.
         out["github_token_set"] = bool(str(out.get("_github_token") or "").strip())
+        out["nexus_mods_api_key_set"] = bool(str(out.get(nexus_mods.SETTING_KEY) or "").strip())
         for secret in ("_api_key", "_password_hash", "_peers",
-                       "_oidc_client_secret", "_github_token"):
+                       "_oidc_client_secret", "_github_token", nexus_mods.SETTING_KEY):
             out.pop(secret, None)
         # Everything else that carries a credential, by the same masking the
         # dedicated endpoints already use. The dedicated endpoints masked these;
@@ -2524,6 +2869,12 @@ class ROMarr:
             if isinstance(out.get(key), list):
                 out[key] = [mask_item(item, fields) for item in out[key]]
         out.pop("owned_devices", None)
+        # Handheld Sync keeps its RomM token in its own secret store; only its
+        # two plain settings are ever shown here, whatever an old file holds.
+        handheld = out.get("handheld_sync")
+        if isinstance(handheld, dict):
+            out["handheld_sync"] = {k: handheld[k] for k in ("projections_root", "romm_url")
+                                    if k in handheld}
         out.pop("giveaway_history", None)
         for item in out.get("import_lists", []):
             if isinstance(item, dict):
@@ -2532,6 +2883,9 @@ class ROMarr:
             if (isinstance(value, str) and value
                     and any(t in key.lower() for t in _SECRET_KEY_WORDS)):
                 out[key] = SECRET_MASK
+        if "@" in str(out.get("redis_url") or ""):
+            # A Redis address can carry its password (redis://:pw@host).
+            out["redis_url"] = SECRET_MASK
         if isinstance(out.get("chat_agent"), dict):
             # The chat agent's provider key is nested, so the rule above misses it.
             chat = dict(out["chat_agent"])
@@ -2576,10 +2930,11 @@ class ROMarr:
             patch[key] = fixed
         for key in list(patch):
             if (isinstance(patch[key], str) and patch[key] == SECRET_MASK
-                    and any(t in key.lower() for t in _SECRET_KEY_WORDS)):
+                    and (key == "redis_url" or any(t in key.lower() for t in _SECRET_KEY_WORDS))):
                 patch[key] = self.store.settings.get(key, "")
         # Settings owned by their own endpoints (/api/v1/chat/config,
-        # /api/v1/cloud/*): a settings save echoes them, and must not rewrite them.
+        # /api/v1/cloud/*, /api/v1/handheld/settings): a settings save echoes
+        # them, and must not rewrite them.
         for key in SERVER_OWNED_SETTINGS:
             # Dropped rather than echoed back: writing a snapshot taken here
             # could undo a change a dedicated endpoint saved a moment ago.
@@ -2595,6 +2950,65 @@ class ROMarr:
                 store = BacklogStore(Path(self.store.path).parent / "backlog.db")
                 self._backlog_store = store
             return store
+
+    def _play_time_enabled(self) -> bool:
+        return self.store.settings.get("auto_play_time") is True
+
+    def _native_play_game(self, platform: str, filename: str):
+        """Identify only an exact cached local file, never title heuristics."""
+        if not self._play_time_enabled() or not filename:
+            return None
+        try:
+            path = os.path.normcase(str(Path(filename).resolve()))
+        except (ValueError, OSError, RuntimeError):
+            return None
+        system = resolve(platform)
+        if system is None:
+            return None
+        matches = {(row.name, system.slug) for row in (self._library_cache[0] or ())
+                   if row.local_path and self._is_local(row)
+                   and self._slug_of(row).casefold() == system.slug
+                   and os.path.normcase(os.path.normpath(row.local_path)) == path}
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    @staticmethod
+    def _play_origin(url: str) -> str:
+        if not isinstance(url, str) or len(url) > 2048:
+            return ""
+        try:
+            parts = urlsplit(url)
+            if parts.scheme in ("http", "https") and parts.hostname and not parts.username:
+                return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+        except ValueError:
+            pass
+        return ""
+
+    def _browser_play_game(self, target: str, rom_id: str):
+        """Resolve a ROM ID against the trusted RomM source that served it."""
+        wanted = self._play_origin(target)
+        if not wanted or not isinstance(rom_id, str) or not re.fullmatch(r"[0-9]{1,18}", rom_id):
+            return None
+        matching = set()
+        for cfg, backend in self.game_libraries:
+            if not isinstance(backend, Romm):
+                continue
+            urls = [cfg.get("url"), cfg.get("public_url"),
+                    getattr(getattr(backend, "_config", None), "base_url", "")]
+            if len(self.game_libraries) == 1:
+                urls.append(self._env.get("ROMM_PUBLIC_URL"))
+            if wanted in {self._play_origin(url) for url in urls}:
+                matching.add(str(cfg.get("id") or cfg.get("name") or backend.name))
+        if len(matching) != 1:
+            return None
+        scope = next(iter(matching))
+        found = {(row.name, self._slug_of(row)) for row in (self._library_cache[0] or ())
+                 if str(row.id) == rom_id and (row.library_id or row.source) == scope
+                 and row.name and self._slug_of(row)}
+        if not found and len(self.game_libraries) == 1:
+            found = {(row.name, self._slug_of(row)) for row in (self._library_cache[0] or ())
+                     if str(row.id) == rom_id and not (row.library_id or row.source)
+                     and row.name and self._slug_of(row)}
+        return next(iter(found)) if len(found) == 1 else None
 
     def play_journal(self):
         """The per-game play journal and screenshot gallery, opened lazily."""
@@ -2627,6 +3041,25 @@ class ROMarr:
         except Exception:                          # noqa: BLE001 - exiting anyway
             pass
 
+    def effective_install_profile(self) -> dict:
+        """Report operator override, persisted owner choice, or unchanged legacy defaults."""
+        explicit = str(getattr(self, "_env", {}).get("ROMARR_INSTALL_PROFILE") or "").strip().lower()
+        stored = self.store.settings.get("_installation_profile") or {}
+        if explicit in {"lite", "full"}:
+            profile, source = explicit, "environment"
+        elif stored.get("profile") in {"lite", "full"}:
+            profile, source = stored["profile"], "saved"
+        else:
+            profile, source = "legacy", "legacy"
+        automatic = stored.get("automatic_downloads")
+        if type(automatic) is not bool:
+            automatic = profile == "legacy"
+        return {"profile": profile, "profile_source": source, "automatic_downloads": automatic,
+                "recommended_library_kind": "folder" if profile == "lite" else "romm"}
+
+    def _automatic_downloads_allowed(self) -> bool:
+        return self.effective_install_profile()["automatic_downloads"]
+
     def setup_status(self) -> dict:
         """A quick setup checklist, without probing services or returning secrets."""
         def rows(key):
@@ -2642,8 +3075,10 @@ class ROMarr:
         guide = self.store.settings.get("_setup_guide") or {}
         established = bool(libraries or clients or indexers
                            or self.store.events or self.store.wanted)
+        profile = self.effective_install_profile()
         return {
-            "suggested": (not established or self.lite_profile)
+            **profile,
+            "suggested": (not established or profile["profile"] == "lite")
                          and not bool(guide.get("dismissed")),
             "dismissed": bool(guide.get("dismissed")),
             "mode": guide.get("mode", "organize"),
@@ -2659,14 +3094,48 @@ class ROMarr:
             "hub_available": hub.available(),
         }
 
-    def finish_setup_guide(self, mode: str = "organize") -> dict:
-        """Remember Skip or Finish; the guide remains available in Settings."""
-        self.store.settings["_setup_guide"] = {
-            "dismissed": True,
-            "mode": mode if mode in {"organize", "download"} else "organize",
-        }
-        self.store.save()
-        return {"ok": True}
+    def finish_setup_guide(self, mode: str = "organize", *, profile=None,
+                           automatic_downloads=None) -> dict:
+        """Persist an owner choice without creating or changing any connections."""
+        if profile is not None and (not isinstance(profile, str) or profile not in {"lite", "full"}):
+            raise ValueError("Choose the Lite or Full installation profile.")
+        if automatic_downloads is not None and type(automatic_downloads) is not bool:
+            raise ValueError("Automatic downloads must be true or false.")
+        with self.store._lock:
+            settings = self.store.settings
+            current = self.effective_install_profile()
+            if (profile is not None and current["profile_source"] == "environment"
+                    and profile != current["profile"]):
+                raise PermissionError("The installation profile is managed by ROMARR_INSTALL_PROFILE.")
+            if automatic_downloads is not None and profile is None and current["profile"] == "legacy":
+                raise ValueError("Choose an installation profile before changing automatic downloads.")
+            previous_guide = settings.get("_setup_guide")
+            previous_profile = settings.get("_installation_profile")
+            settings["_setup_guide"] = {
+                "dismissed": True,
+                "mode": mode if mode in {"organize", "download"} else "organize",
+            }
+            if profile is not None or automatic_downloads is not None:
+                candidate = dict(previous_profile or {})
+                if profile is not None and current["profile_source"] != "environment":
+                    candidate["profile"] = profile
+                if automatic_downloads is not None:
+                    candidate["automatic_downloads"] = automatic_downloads
+                elif "automatic_downloads" not in candidate and current["profile_source"] == "legacy":
+                    candidate["automatic_downloads"] = False
+                if candidate:
+                    settings["_installation_profile"] = candidate
+            try:
+                self.store.save(raise_on_error=True)
+            except OSError:
+                for key, previous in (("_setup_guide", previous_guide),
+                                      ("_installation_profile", previous_profile)):
+                    if previous is None:
+                        settings.pop(key, None)
+                    else:
+                        settings[key] = previous
+                raise
+            return {"ok": True, **self.effective_install_profile()}
 
     def claim_setup(self, password: str) -> str | None:
         """Hash outside the claim lock, then atomically persist and claim ownership."""
@@ -3098,6 +3567,7 @@ class ROMarr:
         return pick_client("torrent", [
             client for client in self.clients
             if isinstance(client, QBittorrent) or getattr(client, "supports_selective", False)
+            or getattr(client, "selects_collection_files", False)
         ])
 
     def _minerva_search_ready(self, searchable: list[str]) -> bool:
@@ -3429,6 +3899,9 @@ class ROMarr:
     def _automatic_request(self, game: str, platform_name: str,
                            external_request_id: str = "") -> dict:
         """Request a replacement from a background sweep at most once."""
+        if not self._automatic_downloads_allowed():
+            return {"ok": False, "skipped": True, "automation_disabled": True,
+                    "error": "Automatic downloads are off."}
         platform = resolve(platform_name)
         if platform is None:
             return self.request(game, platform_name, external_request_id)
@@ -3447,6 +3920,9 @@ class ROMarr:
 
     def _automatic_grab(self, pick, game: str, platform_slug: str) -> dict:
         """Hand an RSS-selected release off only if no download is in flight."""
+        if not self._automatic_downloads_allowed():
+            return {"ok": False, "skipped": True, "automation_disabled": True,
+                    "error": "Automatic downloads are off."}
         key = self._reserve_automatic_grab(game, platform_slug)
         if key is None:
             return {"ok": False, "skipped": True,
@@ -3518,6 +3994,16 @@ class ROMarr:
         except ValueError as err:
             return {"ok": False, "error": str(err)}
         client = pick_client(pick.protocol, self.clients)
+        unknown_torrent = getattr(pick, "torrent_privacy_unknown", False)
+        if unknown_torrent and client is not None:
+            client = pick_client("torrent", [c for c in self.clients
+                                             if accepts_unverified_torrent(c)])
+            if client is None:
+                # A privacy refusal is not a failed download and must not
+                # create a Wanted entry that gets retried automatically.
+                return {"ok": False, "error": "Torrent privacy is unknown. Configure an "
+                        "operator-managed torrent client or explicitly permit "
+                        "private uploads in TorBox."}
         if (getattr(pick, "private", False) and isinstance(client, TorBox)
                 and not client.allows_private_torrents):
             # Prefer a configured client that permits private trackers. If there
@@ -3526,11 +4012,12 @@ class ROMarr:
                 c for c in self.clients
                 if not isinstance(c, TorBox) or c.allows_private_torrents
             ]) or client
-        if pick.protocol == "torrent" and getattr(pick, "file_selection_required", False):
+        if (pick.protocol == "torrent" and not unknown_torrent
+                and getattr(pick, "file_selection_required", False)):
             selective = self._selective_torrent_client()
             if selective is not None:
                 client = selective
-        if client is None and getattr(pick, "mirrors", ()):
+        if client is None and not unknown_torrent and getattr(pick, "mirrors", ()):
             # A Hydra row offers its other links too: with no client for the
             # magnet, a mirror the file-host route can fetch still gets it.
             route = pick_client("hoster", self.clients)
@@ -3566,6 +4053,9 @@ class ROMarr:
 
     def _submit_grab(self, client, pick, game, platform_slug, manual, external_request_id, asked=None):
         """Submit to the selected client and persist the queue ownership."""
+        if (getattr(pick, "torrent_privacy_unknown", False)
+                and not accepts_unverified_torrent(client)):
+            return {"ok": False, "error": "Torrent privacy is unknown for this download client."}
         # The title travels with the release for the clients that can carry
         # it: the import sweep matches a finished download to its queue row by
         # that title, and a file named by the site it came from would never
@@ -3581,7 +4071,8 @@ class ROMarr:
         selected_file = str(getattr(pick, "torrent_file_path", "") or "")
         local_fetch = getattr(self.prowlarr, "is_prowlarr_download_url", None)
         supports_selective = isinstance(client, QBittorrent) or bool(
-            getattr(client, "supports_selective", False))
+            getattr(client, "supports_selective", False)
+            or getattr(client, "selects_collection_files", False))
         supports_torrent_file = isinstance(client, QBittorrent) or bool(
             getattr(client, "supports_torrent_file", False))
         if (isinstance(client, TorBox) and getattr(pick, "private", False)
@@ -3597,7 +4088,9 @@ class ROMarr:
             ok, download_id = False, ""
             release_fault = False
             failure_detail = (
-                "this collection source requires qBittorrent or Standalone MDM CLI for exact file selection")
+                f"{getattr(client, 'name', 'this download client')} cannot pick one file out of "
+                "a collection torrent; use qBittorrent, TorBox, Real-Debrid or Standalone MDM CLI "
+                "for this source")
         elif required_file:
             ok = client.add_magnet_selective(
                 pick.download_url, selected_file, owned_selections=self._retained_owners())
@@ -3714,6 +4207,26 @@ class ROMarr:
             result["error"] = failure_detail
         return result
 
+    def push_release(self, body) -> tuple[int, dict]:
+        """Grab one pasted link or magnet (`POST /api/v1/release/push`, #593).
+
+        The link becomes a release from the "pasted link" indexer and goes
+        through `grab`, like a Grab press in Interactive Search: queue,
+        History, retries and import all apply. Everything a request can get
+        wrong is refused before any download client is called.
+        """
+        try:
+            push = release_push.parse(body)
+        except release_push.PushError as err:
+            return 400, {"ok": False, "error": str(err)}
+        platform = resolve(push.platform)
+        if platform is None:
+            return 400, {"ok": False, "error": f"unknown platform: {push.platform!r}"}
+        result = self.grab(push.release(), push.game, platform.slug, manual=True)
+        out = {**result, "title": push.title, "game": push.game,
+               "protocol": push.protocol, "platform": platform.slug}
+        return (200 if result.get("ok") else 400), out
+
     def grab_arcade_punks(self, url: str, game: str = "", platform_slug: str = "") -> dict:
         """Send one pasted Arcade Punks link to the client that can take it.
 
@@ -3827,7 +4340,10 @@ class ROMarr:
                                  preferred_group=group_for[slug],
                                  dat_entry=self._dat_entry_for(inferred)), r,
                            protocol_rank(r, plat_prof)))
-        judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points, row[1].size))
+        want_kind = release_classifier.wanted_kind(game)
+        judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points,
+                                     release_classifier.tie_rank(row[1].title, want_kind),
+                                     row[1].size))
 
         key = f"{game}|{platform.slug if platform else ''}"
         held = {}
@@ -3853,8 +4369,8 @@ class ROMarr:
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
-                # A second opinion from an offline model, shown and never
-                # scored: the rules above decide.
+                # A second opinion from an offline model. It is never
+                # scored; it only orders releases the rules scored the same.
                 "kind": release_classifier.classify(r.title),
                 "score": verdict.points,
                 "accepted": verdict.accepted,
@@ -3881,6 +4397,141 @@ class ROMarr:
             "timings": timings,
             "items": items,
         }
+
+    # -- your own and your friends' libraries as search sources -------------
+    #
+    # An indexer finds a release somebody else uploaded. Before that, the
+    # nearest copy is on your own disk, and the next nearest is on a ROMarr
+    # you linked, which hands over the exact files with no download from the
+    # internet. Interactive Search asks these first and shows them above
+    # every indexer result.
+
+    #: How long one search waits for all linked libraries together.
+    LINKED_SEARCH_BUDGET = 10.0
+    #: Rows kept from each library.
+    LINKED_PER_SOURCE = 10
+
+    def _linked_friend_rows(self, peer, game: str, slug: str) -> tuple[list[dict], str]:
+        """One friend's rows that answer a search, with fetchability, or an error."""
+        if peer.kind == "romm":
+            shelf = self.friend_shelf(peer.peer_id, q=game, platform=slug, limit=100)
+            if shelf.get("ok") and not shelf.get("items"):
+                # RomM searches by substring, so "final fantasy 7" misses
+                # "Final Fantasy VII". Ask again by the longest word.
+                words = sorted((w for w in linked_search.tokens(game) if not w.isdigit()),
+                               key=len, reverse=True)
+                if words and len(words[0]) >= 4:
+                    shelf = self.friend_shelf(peer.peer_id, q=words[0], platform=slug, limit=200)
+            if not shelf.get("ok"):
+                return [], str(shelf.get("error") or "did not answer")
+            rows = [{**row, "fetchable": bool(row.get("downloadable"))}
+                    for row in shelf.get("items") or []]
+            return rows, ""
+        shelf = self.friend_shelf(peer.peer_id, limit=1)
+        if not shelf.get("ok"):
+            return [], str(shelf.get("error") or "did not answer")
+        cached = self._friend_shelves.get(peer.peer_id)
+        rows = list(cached[0]) if cached else []
+        access = str(shelf.get("access") or "")
+        return [{**row, "fetchable": bool(row.get("fetchable")) or access == "fetch"}
+                for row in rows], ("" if not shelf.get("stale")
+                                   else str(shelf.get("error") or "showing their last list"))
+
+    def linked_candidates(self, game: str, platform_name: str = "") -> dict:
+        """Search your own library and every linked friend's for one game.
+
+        Your own copies come first, then copies a friend lets you copy, then
+        ones a friend only shows. Each friend's sharing settings decide what
+        is listed and what can be copied: rows come only from what they
+        share with you, and a copy is offered only where they allow it.
+        """
+        from concurrent.futures import ThreadPoolExecutor, wait
+
+        game = str(game or "").strip()
+        platform = resolve(platform_name) if platform_name else None
+        if platform_name and platform is None:
+            return {"error": f"unknown platform: {platform_name!r}", "items": []}
+        if not game:
+            return {"error": "game is required", "items": []}
+        slug = platform.slug if platform else ""
+
+        def canon(value) -> str:
+            plat = resolve(str(value or ""))
+            return plat.slug if plat is not None else str(value or "").strip().lower()
+
+        items: list[dict] = []
+        library, _, _ = self._library_cache
+        mine = [g for g in (library or []) if self._is_local(g)]
+        for points, g in linked_search.search(
+                mine, game, title=lambda g: getattr(g, "name", ""),
+                platform=slug, platform_of=self._slug_of, limit=self.LINKED_PER_SOURCE):
+            items.append({
+                "source": "library", "source_name": "Your library",
+                "library_name": str(getattr(g, "source", "") or ""),
+                "library_id": str(getattr(g, "library_id", "") or ""),
+                "id": str(getattr(g, "id", "") or ""),
+                "title": getattr(g, "name", ""), "platform": self._slug_of(g),
+                "file_name": str(getattr(g, "file_name", "") or ""),
+                "size": getattr(g, "size_bytes", None),
+                "verified": bool(getattr(g, "verified", False)),
+                "match": points, "have": True, "fetchable": False})
+
+        owned = self._owned_keys()
+        peers = [p for p in self.federation.peers.values()
+                 if p.confirmed and p.url and p.kind in ("romarr", "romm")]
+        checked, problems = [], []
+        if peers:
+            pool = ThreadPoolExecutor(max_workers=min(8, len(peers)),
+                                      thread_name_prefix="linked-search")
+            futures = {pool.submit(self._linked_friend_rows, p, game, slug): p for p in peers}
+            done, late = wait(futures, timeout=self.LINKED_SEARCH_BUDGET)
+            pool.shutdown(wait=False, cancel_futures=True)
+            for future in late:
+                problems.append({"friend": futures[future].name,
+                                 "error": "did not answer in time"})
+            for future in done:
+                peer = futures[future]
+                try:
+                    rows, err = future.result()
+                except Exception as exc:  # noqa: BLE001 - one friend must not sink the search
+                    rows, err = [], f"could not be searched: {type(exc).__name__}"
+                if err:
+                    problems.append({"friend": peer.name, "error": err})
+                if not rows and err:
+                    continue
+                checked.append(peer.name)
+                for points, row in linked_search.search(
+                        rows, game, platform=slug,
+                        platform_of=lambda r: canon(r.get("platform")),
+                        limit=self.LINKED_PER_SOURCE):
+                    plat = canon(row.get("platform"))
+                    title = str(row.get("title") or "")
+                    items.append({
+                        "source": "friend", "source_name": peer.name,
+                        "peer_id": peer.peer_id, "kind": peer.kind,
+                        "rom_id": str(row.get("rom_id") or ""),
+                        "title": title, "platform": plat,
+                        "year": row.get("year") or 0,
+                        "verified": bool(row.get("verified")),
+                        "match": points,
+                        "have": (self._title_key(title), plat.casefold()) in owned,
+                        "fetchable": bool(row.get("fetchable")) and bool(resolve(plat))})
+
+        def rank(item):
+            tier = (0 if item["source"] == "library"
+                    else 3 if item["have"]
+                    else 1 if item["fetchable"] else 2)
+            return (tier, -item["match"], not item["verified"], item["title"].casefold())
+
+        items.sort(key=rank)
+        for n, item in enumerate(items):
+            item["rank"] = n + 1
+            item["action"] = ("open" if item["source"] == "library"
+                              else "have" if item["have"]
+                              else "copy" if item["fetchable"] else "want")
+        return {"game": game, "platform": slug or None, "found": len(items),
+                "friends": len(peers), "friends_checked": sorted(checked),
+                "problems": problems, "items": items}
 
     @staticmethod
     def _accepts_timeout_arg(fn) -> bool:
@@ -4106,8 +4757,11 @@ class ROMarr:
         path = map_remote_path(raw_queue_path, client_maps)
         try:
             members = None
-            if (getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
-                    or "minerva" in item.indexer.lower()):
+            if ((getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
+                    or "minerva" in item.indexer.lower())
+                    and not getattr(source_client, "selects_collection_files", False)):
+                # A debrid service hands back only the selected file, so its
+                # folder is read like any other download.
                 from .selective_import import selected_import_path
                 path = selected_import_path(item, torrent, source_client, client_maps)
             else:
@@ -4158,6 +4812,16 @@ class ROMarr:
                         and body.get("reviewed_destinations") != preview.get("planned_destinations")):
                     raise ValueError("Review the final destination tree before confirming")
                 with self._lock:
+                    # Checked and saved under one lock with the sweep's
+                    # reservation of an unpacked repack (`_unpack_repack`).
+                    if id(item) in self._unpack_publishing:
+                        return {"error": "this download is being imported from its "
+                                         "unpacked files; refresh once the import finishes"}
+                    if not any(q is item for q in self.queue) or item.state == "imported":
+                        # A sweep imported the row, or removed it, while the
+                        # preview was built outside this lock.
+                        return {"error": "this download was imported or removed; "
+                                         "refresh the queue"}
                     item.import_intent = intent
                     item.state = "grabbed"
                     item.detail = "Import selection saved; source download will be retained"
@@ -4384,11 +5048,19 @@ class ROMarr:
     def status(self) -> dict:
         """Everything the System status page reports on."""
         up = int(time.monotonic() - self._started)
+        installed_channel = self._installed_update_channel()
+        check = {}
+        if (installed_channel not in (None, "stable")
+                and self.store.settings.get("_update_last_success_installed_build_date")):
+            check = self._update_check_view()
         return {
             "clients": self.download_clients(),
             "ggrequestz": self.ggrequestz(),
             "version": VERSION,
             "build": get_build_info(VERSION),
+            "installed_channel": installed_channel,
+            "installed_build_date": check.get("installed_build_date", ""),
+            "installed_build_at": check.get("installed_build_at", ""),
             "prowlarr": bool(self.prowlarr._config.api_key),
             "prowlarr_url": self.store.settings.get("_prowlarr_url", ""),
             "qbittorrent": self.qbit.reachable(),
@@ -4674,13 +5346,7 @@ class ROMarr:
 
     def switch_updates(self, refresh=False, *, cached_only=False):
         """Bounded read-only report for the effective routed Switch shelves."""
-        roots = {}
-        for slug in ("switch", "switch-2"):
-            target = self.library_for(slug)
-            cfg = target[0] if target else {}
-            roots[slug] = platform_dir(self.library_root(cfg), slug,
-                                      layout=self.library_layout(cfg),
-                                      platform_folders=self.platform_folders(cfg))
+        roots = self._switch_roots()
         key = tuple((slug, str(path)) for slug, path in roots.items())
         if not self._switch_lock.acquire(blocking=not cached_only):
             return {"ready": False, "games_with_gaps": 0}
@@ -4734,6 +5400,178 @@ class ROMarr:
             self.store.settings["ignored_dlc"] = sorted(values)
             self.store.save()
         return {"ok": True}
+
+    # -- built-in NSZ tools (switch_nsz) -----------------------------------
+
+    def _nsz_jobs(self) -> switch_nsz.Jobs:
+        with self._lock:
+            jobs = getattr(self, "_nsz_job_board", None)
+            if jobs is None:
+                jobs = self._nsz_job_board = switch_nsz.Jobs(on_done=self._record_nsz)
+            return jobs
+
+    def _switch_roots(self) -> dict[str, Path]:
+        """The routed Switch and Switch 2 shelves, as the Switch report reads them."""
+        roots = {}
+        for slug in ("switch", "switch-2"):
+            target = self.library_for(slug)
+            cfg = target[0] if target else {}
+            roots[slug] = platform_dir(self.library_root(cfg), slug,
+                                      layout=self.library_layout(cfg),
+                                      platform_folders=self.platform_folders(cfg))
+        return roots
+
+    def switch_nsz_status(self) -> dict:
+        """What the NSZ tools can do here; never includes a key value."""
+        keys = str(self.store.settings.get("switch_keys_path") or "")
+        return {"engine": switch_nsz.engine_status(),
+                "nsz_tool": bool(switch_nsz.find_nsz_tool(self._env)),
+                "keys": switch_nsz.keys_status(keys),
+                "jobs": self._nsz_jobs().list()}
+
+    def _nsz_source(self, body: dict) -> Path:
+        """The file a convert request names, confined to the folders ROMarr uses."""
+        from .path_guard import confined, env_roots
+        platform = str(body.get("platform") or "")
+        relative = str(body.get("file") or "")
+        if platform or relative:
+            roots = self._switch_roots()
+            if platform not in roots or not relative:
+                raise ValueError("Supply platform (switch or switch-2) and file")
+            root = roots[platform]
+            candidate = root / relative
+            try:
+                return Path(confined(str(candidate), [str(root)]))
+            except ValueError:
+                raise PermissionError("that file is outside the Switch library") from None
+        text = str(body.get("path") or "").strip()
+        if not text:
+            raise ValueError("Supply path, or platform and file")
+        roots = list(self._host_roots()) + env_roots(self._env, "ROMARR_IMPORT_ROOTS")
+        try:
+            return Path(confined(text, roots))
+        except ValueError:
+            raise PermissionError("that path is outside the folders ROMarr is configured to use "
+                                  "(libraries, downloads, data, ROMARR_IMPORT_ROOTS)") from None
+
+    def switch_nsz_convert(self, body) -> dict:
+        """Queue one NSZ tool job: decompress, verify or compress."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        action = str(body.get("action") or "decompress")
+        if action not in switch_nsz.ACTIONS:
+            raise ValueError("action must be decompress, verify or compress")
+        source = self._nsz_source(body)
+        if not source.is_file():
+            raise ValueError("that file does not exist")
+        return self._queue_nsz(source, action)
+
+    def _queue_nsz(self, source: Path, action: str) -> dict:
+        suffix = source.suffix.lower()
+        keys = str(self.store.settings.get("switch_keys_path") or "")
+        if action == "decompress" and suffix == ".xcz":
+            def runner(progress):
+                return switch_pack.convert(source, "xci", progress=progress)
+        elif action == "verify" and suffix in switch_pack.PACKAGE_SUFFIXES:
+            def runner(progress):
+                return switch_pack.verify(source, progress=progress)
+        elif action in ("decompress", "verify") and suffix in switch_nsz.DECOMPRESS_SUFFIX:
+            verify_only = action == "verify"
+
+            def runner(progress):
+                return switch_nsz.decompress(source, verify_only=verify_only, progress=progress)
+        elif suffix in switch_nsz.TOOL_SUFFIX.get(action, {}):
+            compression = str(self.store.settings.get("nsz_compression")
+                              or switch_compress.DEFAULT_COMPRESSION)
+            env = dict(self._env)
+
+            def runner(progress):
+                return switch_nsz.run_nsz_tool(source, action, keys_path=keys,
+                                               compression=compression, env=env)
+        else:
+            raise ValueError(f"cannot {action} a {suffix or 'file'}: decompress takes .nsz, .ncz or "
+                             ".xcz; verify takes any Switch package; compress takes .nsp or .xci")
+        return self._nsz_jobs().submit(source, action, runner)
+
+    def _record_nsz(self, outcome) -> None:
+        """Note a finished NSZ job in History and let the Switch report rescan."""
+        if outcome.status == "converted":
+            self._switch_cache = None
+        detail = (f"{outcome.status}: {Path(outcome.output).name}" if outcome.output and not outcome.error
+                  else f"{outcome.status}: {outcome.error}")
+        if outcome.files:
+            detail += f" ({outcome.verified} of {outcome.files} NCAs verified)"
+        if getattr(outcome, "note", ""):
+            detail += f". {outcome.note}"
+        self.store.record(Event(kind="nsz", game=Path(outcome.source).stem, platform="switch",
+                                release=Path(outcome.source).name, detail=detail))
+        log.info("nsz: %s %s", Path(outcome.source).name, detail)
+
+    # -- Switch package tools (switch_pack) --------------------------------
+
+    def _package_source(self, body: dict, *, folder: bool = False) -> Path:
+        """One package a request names; a split NSP folder too when `folder`."""
+        source = self._nsz_source(body)
+        if not (source.is_file() or (folder and source.is_dir())):
+            raise ValueError("that file does not exist")
+        return source
+
+    def switch_package_info(self, body) -> dict:
+        """What one NSP, NSZ, XCI or XCZ holds and what it can be converted to."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        try:
+            return switch_pack.inspect(self._package_source(body))
+        except switch_nsz.NszError as exc:
+            raise ValueError(str(exc)) from None
+        except OSError as exc:
+            raise ValueError(f"could not read that file ({type(exc).__name__})") from None
+
+    def switch_package_run(self, body) -> dict:
+        """Queue one package job: convert, verify, merge, split, join or firmware."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        action = str(body.get("action") or "")
+        if action not in switch_pack.ACTIONS:
+            raise ValueError("action must be one of " + ", ".join(switch_pack.ACTIONS))
+        if action == "merge":
+            platform = str(body.get("platform") or "")
+            files = body.get("files")
+            paths = body.get("paths")
+            names = files if isinstance(files, list) else paths if isinstance(paths, list) else None
+            if not names or len(names) > 64 or not all(isinstance(n, str) for n in names):
+                raise ValueError("Supply files (with platform) or paths: two to 64 packages")
+            sources = [self._package_source({"platform": platform, "file": n} if files else {"path": n})
+                       for n in names]
+            stem = str(body.get("name") or "").strip()
+            decompress = body.get("decompress") is True
+            to = str(body.get("to") or "nsp")
+            keys = str(self.store.settings.get("switch_keys_path") or "")
+
+            def runner(progress):
+                return switch_pack.merge(sources, stem, to=to, decompress=decompress,
+                                         keys_path=keys, progress=progress)
+            return self._nsz_jobs().submit(sources[0], "merge", runner)
+        source = self._package_source(body, folder=action == "join")
+        if action == "convert":
+            to = str(body.get("to") or "")
+            keys = str(self.store.settings.get("switch_keys_path") or "")
+
+            def runner(progress):
+                return switch_pack.convert(source, to, keys_path=keys, progress=progress)
+        elif action == "verify":
+            def runner(progress):
+                return switch_pack.verify(source, progress=progress)
+        elif action == "split":
+            def runner(progress):
+                return switch_pack.split(source, progress=progress)
+        elif action == "join":
+            def runner(progress):
+                return switch_pack.join(source, progress=progress)
+        else:
+            def runner(progress):
+                return switch_pack.extract_firmware(source, progress=progress)
+        return self._nsz_jobs().submit(source, action, runner)
 
     # -- the queue ----------------------------------------------------------
 
@@ -4831,19 +5669,24 @@ class ROMarr:
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
 
-    def _scheduled_lancache_prefill(self) -> str:
-        """Run the first configured LanCache provider when scheduled; skip if busy."""
+    def _lancache_jobs(self) -> list[tuple[str, str]]:
         s = self.store.settings
-        for prov in lancache.PROVIDERS:
-            if s.get(lancache.PROVIDER_KEYS[prov]):
-                try:
-                    self.start_lancache_prefill(provider=prov)
-                    return f"Started LanCache prefill ({prov})"
-                except RuntimeError:
-                    return "LanCache prefill already running"
-                except ValueError as err:
-                    return f"LanCache prefill skipped: {err}"
-        return "No LanCache prefill provider configured"
+        return [(prov, s.get(lancache.PROVIDER_KEYS[prov]))
+                for prov in lancache.PROVIDERS if s.get(lancache.PROVIDER_KEYS[prov])]
+
+    def _scheduled_lancache_prefill(self) -> str:
+        """Run every configured LanCache prefill program, one after another."""
+        try:
+            out = self.start_lancache_prefill(provider="all")
+        except RuntimeError:
+            return "LanCache prefill already running"
+        except ValueError as err:
+            return f"LanCache prefill skipped: {err}"
+        return "Started LanCache prefill (" + ", ".join(out.get("providers", [])) + ")"
+
+    def lancache_check(self) -> dict:
+        """Whether Steam on this network would use the LanCache (a DNS check)."""
+        return lancache.check_dns(self.store.settings.get(lancache.ADDRESS_KEY, ""))
 
     def lancache_prefill_status(self) -> dict:
         s = self.store.settings
@@ -4865,19 +5708,28 @@ class ROMarr:
                 "interval_hours": int(s.get(lancache.SCHEDULE_KEY, 0) or 0),
                 "mode": s.get(lancache.MODE_KEY, "selected"),
                 "os": s.get(lancache.OS_KEY, "windows"),
+                "address": s.get(lancache.ADDRESS_KEY, ""),
                 "reconcile": reconcile,
                 **st}
 
     def start_lancache_prefill(self, *, dry_run: bool = False, provider: str = "steam") -> dict:
-        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background."""
+        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background,
+        or with provider "all", every configured one in turn."""
         s = self.store.settings
+        mode = s.get(lancache.MODE_KEY, "selected")
+        system = s.get(lancache.OS_KEY, "windows")
+        if str(provider or "").strip().lower() == "all":
+            return self.lancache_prefill.start_many(self._lancache_jobs(), mode, system,
+                                                    dry_run=dry_run)
         prov = lancache.parse_provider(provider)
         key = lancache.PROVIDER_KEYS[prov]
-        return self.lancache_prefill.start(s.get(key, ""),
-                                           s.get(lancache.MODE_KEY, "selected"),
-                                           s.get(lancache.OS_KEY, "windows"),
-                                           dry_run=dry_run,
-                                           provider=prov)
+        return self.lancache_prefill.start(s.get(key, ""), mode, system,
+                                           dry_run=dry_run, provider=prov)
+
+    def trending_mods(self, title: str) -> dict:
+        """Nexus Mods' trending mods for a game page, cached; never raises."""
+        return self.trending_mods_cache.get(
+            self.store.settings.get(nexus_mods.SETTING_KEY, ""), title)
 
     def time_to_beat(self, title: str) -> dict:
         """IGDB's time-to-beat for a game page, cached; never raises."""
@@ -5131,6 +5983,14 @@ class ROMarr:
         row_library_id = row.library_id if row is not None else library_id
         rom_id = str(row.id) if row is not None else ""
         romm = self._romm_link_base(row_source, row_library_id) if rom_id else ""
+        identity = self._stored_identity(slug, Path(row.file_name).stem, row.name) if row is not None else {}
+        patchable = False
+        if row is not None:
+            try:
+                self._patch_base(row)
+                patchable = True
+            except (OSError, rom_patches.PatchError):
+                pass
         return {"platform": slug, "platform_name": platform.name if platform else slug,
                 "title": name, "source": row_source if row is not None else "",
                 "library_id": row_library_id if row is not None else "",
@@ -5140,6 +6000,13 @@ class ROMarr:
                 "in_library": row is not None and self._is_local(row),
                 "item": asdict(row) if row is not None else None,
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
+                "identity": identity,
+                "tag_id": self.game_tag_id(row) if row is not None else "",
+                "tags": self.tags_for(self.game_tag_id(row)) if row is not None else [],
+                "retroachievements_check": bool(getattr(self, "_ra_key", "") and row is not None
+                                               and self._is_local(row) and slug in retroachievements.SYSTEMS),
+                "patchable": patchable,
+                "patch_variants": self.patch_variants(row) if patchable else [],
                 "meta": (self.store.game_meta(str(getattr(row, "platform", "") or slug), name)
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
@@ -5151,6 +6018,201 @@ class ROMarr:
                 # The key the default is saved and read under, whichever
                 # row is showing.
                 "preference_title": lookup_title}
+
+    def _manual_game(self, scope: dict) -> Game:
+        """Resolve only one exact library record, never a ranked title match."""
+        game_id = str(scope.get("id") or "")
+        platform = resolve(str(scope.get("platform") or ""))
+        source = str(scope.get("source") or "")
+        library_id = str(scope.get("library_id") or "")
+        if not game_id or platform is None:
+            raise ValueError("A library game ID and platform are required")
+        games = [game for game in (self._library_cache[0] or ())
+                 if str(game.id) == game_id and self._slug_of(game).casefold() == platform.slug.casefold()
+                 and (game.library_id == library_id if library_id else not source or game.source == source)]
+        if len(games) != 1:
+            raise LookupError("Open the game from its exact library before attaching a manual")
+        return games[0]
+
+    def _manual_location(self, game: Game):
+        """Use only the game's own configured ROM library, without fallback to peers."""
+        from .game_manuals import basename, rom_location
+        if not self._is_local(game):
+            return None
+        entry = self._library_source(game.source, game.library_id)
+        if entry is None and (self.game_libraries or game.source or game.library_id):
+            return None
+        cfg = entry[0] if entry is not None else {}
+        if not cfg.get("path") and len(self.game_libraries) > 1:
+            return None
+        root = self.library_root(cfg)
+        if not root.is_absolute():
+            return None
+        if game.local_path:
+            path = root / game.local_path
+        else:
+            filename = basename(game.file_name)
+            platform = resolve(self._slug_of(game))
+            if not filename or platform is None:
+                return None
+            path = platform_dir(root, platform, layout=self.library_layout(cfg),
+                                platform_folders=self.platform_folders(cfg)) / filename
+        return rom_location(root, path)
+
+    def _manual_key(self, game: Game) -> str:
+        """Keep same-title and same-ID games in different libraries independent."""
+        return json.dumps([self._slug_of(game).casefold(), self.game_tag_id(game)],
+                          separators=(",", ":"), ensure_ascii=False)
+
+    def manual_status(self, scope: dict) -> dict:
+        """List the saved reference and validated local siblings without disclosing paths."""
+        from .game_manuals import archive_pdf_url, archive_url, pdf_url, sibling_candidates, sibling_pdf
+        game = self._manual_game(scope)
+        location = self._manual_location(game)
+        candidates = sibling_candidates(location)
+        saved = self.store.game_manual(self._manual_key(game))
+        manual = None
+        try:
+            if saved.get("kind") == "local":
+                manual = {"kind": "local", "name": saved["name"],
+                          "available": saved["name"] in candidates}
+            elif saved.get("kind") == "archive":
+                manual = {"kind": "archive", "url": archive_url(saved["identifier"])}
+                if saved.get("pdf"):
+                    try:
+                        manual["pdf"] = archive_pdf_url(saved["identifier"], saved["pdf"])
+                    except ValueError:
+                        pass
+            elif saved.get("kind") == "link":
+                manual = {"kind": "link", "url": pdf_url(saved["url"])}
+        except (ValueError, KeyError):
+            pass
+        return {"manual": manual, "local_candidates": candidates}
+
+    def set_manual(self, scope: dict) -> dict:
+        """Attach or clear game metadata; do not write to the ROM library."""
+        from .game_manuals import archive_pdf_url, archive_url, pdf_url, sibling_pdf
+        game = self._manual_game(scope)
+        kind = scope.get("kind")
+        if kind == "local":
+            name = str(scope.get("name") or "")
+            if sibling_pdf(self._manual_location(game), name) is None:
+                raise ValueError("Choose a readable PDF beside this ROM")
+            record = {"kind": kind, "name": name}
+        elif kind == "link":
+            record = {"kind": kind, "url": pdf_url(scope.get("url"))}
+        elif kind == "archive":
+            identifier = str(scope.get("identifier") or "")
+            archive_url(identifier)
+            record = {"kind": kind, "identifier": identifier}
+            direct = hub.manual_pdf_link(identifier, self._slug_of(game))
+            if direct:
+                try:
+                    record["pdf"] = archive_pdf_url(identifier, direct)
+                except ValueError:
+                    pass
+        elif kind == "clear":
+            record = {}
+        else:
+            raise ValueError("Choose a nearby PDF, an Archive.org result, or an HTTPS PDF link")
+        self.store.set_game_manual(self._manual_key(game), record)
+        return self.manual_status(scope)
+
+    def search_manuals(self, scope: dict) -> dict:
+        """Use the installed Game Manuals plugin, never the game grab pipeline."""
+        from .game_manuals import archive_url
+        game = self._manual_game(scope)
+        if "game-manuals" not in hub.searchable_plugins():
+            return {"items": [], "error": "Install and enable Game Manuals under Hub → Plugins"}
+        rows, error = hub.search(game.name[:180], self._slug_of(game), limit=12,
+                                 timeout=15, only="game-manuals")
+        out, seen = [], set()
+        for row in rows:
+            if row.get("plugin") != "game-manuals":
+                continue
+            identifier = str(row.get("source_id") or "")
+            try:
+                url = archive_url(identifier)
+            except ValueError:
+                continue
+            if identifier in seen:
+                continue
+            seen.add(identifier)
+            out.append({"identifier": identifier, "url": url,
+                        "title": str(row.get("title") or identifier)[:180]})
+            if len(out) == 12:
+                break
+        return {"items": out,
+                "error": "The Game Manuals plugin could not complete the search" if error else ""}
+
+    def manual_pdf(self, scope: dict) -> tuple[bytes, str, bool]:
+        """Read only an attached local PDF and name optional frontend exports."""
+        from .game_manuals import sibling_pdf
+        game = self._manual_game(scope)
+        saved = self.store.game_manual(self._manual_key(game))
+        location = self._manual_location(game)
+        name = str(saved.get("name") or "")
+        if saved.get("kind") != "local" or not location:
+            raise LookupError("No local manual is attached to this game")
+        data = sibling_pdf(location, name, read=True)
+        if data is None:
+            raise LookupError("The attached PDF is no longer available")
+        mode = scope.get("export")
+        if mode == "esde":
+            name = location[1].stem + ".pdf"
+        if mode == "retrobat":
+            name = location[1].stem + "-manual.pdf"
+        return data, name, mode in ("esde", "retrobat")
+    def retroachievements_check(self, slug: str, game_id: str, source: str, library_id: str) -> dict:
+        """Only hash the exact resolved owned media row, never an arbitrary path."""
+        if not getattr(self, "_ra_key", ""):
+            return {"status": "disabled"}
+        if slug not in retroachievements.SYSTEMS or not game_id:
+            return {"status": "unsupported"}
+        rows = self._library_cache[0]
+        matches = [g for g in (rows or ()) if str(g.id) == game_id and self._slug_of(g) == slug
+                   and self._is_local(g) and (g.library_id == library_id if library_id
+                                             else not source or g.source == source)]
+        if len(matches) != 1:
+            return {"status": "unavailable"}
+        row = matches[0]
+        entry = self._library_source(row.source, row.library_id)
+        if entry is None and (self.game_libraries or row.source or row.library_id):
+            return {"status": "unavailable"}
+        cfg = entry[0] if entry else {}
+        # A remote server's filenames only identify local bytes if the operator
+        # explicitly mounted that library and did not rely on a global fallback.
+        if not row.local_path and not cfg.get("path"):
+            return {"status": "unreadable"}
+        catalogue = self._ra_catalogue
+        if not catalogue.hash_slots.acquire(blocking=False):
+            return {"status": "busy"}
+        try:
+            root = self.library_root(cfg).resolve(strict=True)
+            wanted = Path(row.local_path or row.file_name)
+            if row.local_path:
+                candidates = [wanted if wanted.is_absolute() else root / wanted]
+            else:
+                if not row.file_name or wanted.name != row.file_name or "\\" in row.file_name:
+                    return {"status": "unreadable"}
+                folder = platform_dir(root, slug, layout=self.library_layout(cfg),
+                                      platform_folders=self.platform_folders(cfg))
+                candidates = [folder / wanted]
+            valid = []
+            for candidate in candidates:
+                resolved = candidate.resolve()
+                if resolved.is_relative_to(root) and resolved.is_file():
+                    valid.append(resolved)
+            if len(valid) != 1:
+                return {"status": "unreadable"}
+            digest = retroachievements.rom_hash(valid[0], slug, root)
+            if digest is None:
+                return {"status": "unsupported"}
+            return catalogue.check(slug, self._ra_key, digest)
+        except (OSError, RuntimeError, ValueError):
+            return {"status": "unreadable"}
+        finally:
+            catalogue.hash_slots.release()
 
     def _library_key(self, cfg: dict, backend: object) -> str:
         """The key a library failure is recorded under: its ID, else its name."""
@@ -5318,8 +6380,12 @@ class ROMarr:
             self.store.list_items("blocklist"))
         self.notifier = Notifier(
             self.store.list_items("connections"),
+            custom_script=self.custom_script if self.auth.enabled else None,
             base_url=(os.environ.get("ROMARR_PUBLIC_URL")
-                      or str(self.store.settings.get("public_url") or "")))
+                      or str(self.store.settings.get("public_url") or "")),
+            # Read live, so switching a connector plugin off on the Plugins
+            # or Connections page stops its deliveries at once.
+            plugin_enabled=lambda slug: builtin_plugins.enabled(self.store.settings, slug))
 
     def profile_for(self, platform: Any = None) -> ReleaseProfile:
         """Resolve the release profile for a given platform, with fallback to global."""
@@ -5354,7 +6420,39 @@ class ROMarr:
 
     def retire_dead_downloads(self) -> dict:
         with self._collection_lock:
+            self.clear_old_imported()
             return self._retire_dead_downloads()
+
+    def clear_old_imported(self, now: datetime | None = None) -> int:
+        """Drop imported rows older than the configured hours (#548).
+
+        Off at 0. An imported row is finished work: History keeps the
+        record, and a queue holding thousands of them is slow to load.
+        """
+        try:
+            hours = int(self.store.settings.get("auto_clear_imported_queue_hours") or 0)
+        except (TypeError, ValueError):
+            return 0
+        if hours <= 0:
+            return 0
+        now = now or datetime.now(timezone.utc)
+        cutoff = now.timestamp() - hours * 3600
+
+        def old(row) -> bool:
+            stamp = getattr(row, "imported_at", "") or row.at
+            try:
+                when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return when.timestamp() <= cutoff
+
+        with self._lock:
+            before = len(self.queue)
+            self.queue[:] = [q for q in self.queue if not (q.state == "imported" and old(q))]
+            removed = before - len(self.queue)
+        return removed
 
     def _retire_dead_downloads(self) -> dict:
         """Blocklist downloads that died, then grab the next best release.
@@ -5405,6 +6503,8 @@ class ROMarr:
                         and failure.get("release_fault")):
                     row.state = "failed"
                     row.release_fault = True
+                    if failure.get("scope"):
+                        row.failure_scope = str(failure["scope"])
                     row.detail = (f"{failure['client']} failed the download: "
                                   f"{failure['detail']}")
                 if row.state in ("failed", "import-failed") and row.release_fault:
@@ -5448,7 +6548,11 @@ class ROMarr:
         for row in dead:
             self._remove_dead_from_client(row)
             reason = row.detail or f"download {row.state}"
-            self.block_id(row.release_id, title=row.release,
+            # A failure scoped to one file of a collection torrent blocks
+            # only that file; the rest of the collection stays usable.
+            scope = scoped_path(getattr(row, "failure_scope", ""))
+            block_as = f"{row.release_id}#{scope}" if scope else row.release_id
+            self.block_id(block_as, title=row.release,
                           indexer=row.indexer, size=row.size,
                           reason=reason, game=row.game, platform=row.platform,
                           download_client=row.download_client,
@@ -5755,38 +6859,46 @@ class ROMarr:
     def unblock(self, entry_id: str) -> bool:
         return bool(self.unblock_and_recover(entry_id).get("deleted"))
 
-    def notify(self, message) -> list[dict]:
+    def notify(self, message, *, include_custom_script: bool = True) -> list[dict]:
         """Fan out, and never let a failure here matter.
 
         The delivery is a courtesy; the import is the work.
         """
         try:
-            return self.notifier.send(message)
+            if include_custom_script and self.auth.enabled:
+                return self.notifier.send(message)
+            return self.notifier.send(message, include_custom_script=False)
         except Exception as exc:
             log.warning("notification fan-out failed: %s", exc)
             return []
 
+    @staticmethod
+    def game_tag_id(game: Game) -> str:
+        """Tag the library record, not a title or an ID shared by two backends."""
+        source = game.library_id or game.source
+        if not source:
+            return str(game.id)
+        kind = "id" if game.library_id else "name"
+        return "library:" + json.dumps([kind, source, str(game.id)], separators=(",", ":"),
+                                       ensure_ascii=False)
+
     def tag(self, item_id: str, add=None, remove=None) -> list[str]:
         """Set the tags on one library item."""
-        tags = self.store.settings.setdefault("_tags", {})
-        merged = merge_tags(tags.get(str(item_id)) or [], add, remove)
-        if merged:
-            tags[str(item_id)] = merged
-        else:
-            tags.pop(str(item_id), None)
-        self.store.save()
-        return merged
+        key = str(item_id)
+        return self.store.update_item_tags([key], add, remove)[key]
 
     def tags_for(self, item_id: str) -> list[str]:
-        return list((self.store.settings.get("_tags") or {}).get(str(item_id))
-                    or [])
+        return self.store.item_tags_for(str(item_id))
 
     def scan(self, directory: str, *, offset: int = 0, limit: int = 2000) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
         from .sniff import identify_file, looks_hollow
 
         try:
-            result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
+            with self.manual_uploads.review_scope(directory):
+                result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
+        except manual_upload.UploadError as exc:
+            return {"candidates": [], "error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - never fail silently with 500
             log.warning("manual import scan failed for %r: %s", directory, exc, exc_info=True)
             return {
@@ -5796,6 +6908,7 @@ class ROMarr:
                 "error": f"Manual import scan failed for {directory or '(empty path)'}: {exc.__class__.__name__}: {exc}",
             }
         rows = []
+        patch_roots = self._manual_patch_roots()
         warnings = list(getattr(result, "warnings", []) or [])
         for candidate in result.candidates:
             row = vars(candidate).copy()
@@ -5844,6 +6957,16 @@ class ROMarr:
                 hollow = ""
             if hollow:
                 row["hollow"] = hollow
+            if patch_roots and Path(row["path"]).suffix.lower() in rom_patches.ROM_SUFFIXES:
+                try:
+                    base = self._manual_patch_source(row["path"], patch_roots)
+                    row["patch_sidecars"] = [
+                        side.name for suffix in sorted(rom_patches.FORMATS)
+                        if (side := base.with_name(base.stem + suffix)).is_file()
+                        and not side.is_symlink()
+                    ]
+                except (OSError, ValueError):
+                    pass
             rows.append(row)
         return {
             "candidates": rows,
@@ -5923,8 +7046,12 @@ class ROMarr:
         with lxc_update.manual_import_slot(self.store.path) as admitted:
             if not admitted:
                 return {"ok": False, "reason": "An LXC update is stopping ROMarr. Try again later."}
-            return self._adopt(path, platform_slug, force=force, require_verified=require_verified,
-                               friend_request=friend_request)
+            try:
+                with self.manual_uploads.review_scope(path):
+                    return self._adopt(path, platform_slug, force=force, require_verified=require_verified,
+                                       friend_request=friend_request)
+            except manual_upload.UploadError as exc:
+                return {"ok": False, "reason": str(exc)}
 
     def _adopt(self, path: str, platform_slug: str = "", *,
                force: bool = False, require_verified: bool = False,
@@ -6069,7 +7196,8 @@ class ROMarr:
             forced = force and status == BAD_DUMP
             self._index_hash(verdict, platform.slug, source.stem,
                              outcome.destination, sha1=outcome.sha1)
-            self._identify_after_import(verdict, platform.slug, source.stem)
+            self._identify_after_import(verdict, platform.slug, source.stem,
+                                        outcome.destination, target_cfg)
             self.store.record(Event(
                 kind="imported", game=source.stem, platform=platform.slug,
                 release=source.name, library=label,
@@ -6233,7 +7361,10 @@ class ROMarr:
                 try:
                     if not folder.is_dir():
                         continue
-                    entries = [p for p in folder.rglob("*") if p.is_file()]
+                    # A private `.romarr-import-*` folder (an import or a
+                    # repack unpack in progress) is not part of the library.
+                    entries = [p for p in folder.rglob("*") if p.is_file()
+                               and not p.relative_to(folder).parts[0].startswith(".romarr-import-")]
                 except OSError:
                     continue
                 row["files"] = len(entries)
@@ -6278,6 +7409,79 @@ class ROMarr:
         return [d.name for d in self.dats.dats if d.name]
 
     _RECONCILE_CACHE_MAX = 50_000
+    _reconcile_save_lock = threading.Lock()
+
+    def _reconcile_cache_path(self) -> Path | None:
+        """Where the reconcile hashes outlive a restart: beside the state file."""
+        state = getattr(getattr(self, "store", None), "path", None)
+        return Path(state).with_name("reconcile-hashes.json") if state else None
+
+    def _reconcile_cache(self):
+        """The reconcile hash cache and its lock, loaded from disk once.
+
+        Kept only in memory, a restart made the first import on a platform
+        re-read and re-hash every file in that platform's folder, which over
+        a NAS is the whole shelf's worth of traffic (#545).
+        """
+        cache = getattr(self, "_reconcile_hash_cache", None)
+        lock = getattr(self, "_reconcile_cache_lock", None)
+        if cache is None or lock is None:
+            cache, lock = OrderedDict(), threading.Lock()
+            self._reconcile_hash_cache = cache
+            self._reconcile_cache_lock = lock
+        if getattr(self, "_reconcile_cache_loaded", False):
+            return cache, lock
+        self._reconcile_cache_loaded = True
+        self._reconcile_cache_dirty = False
+        path = self._reconcile_cache_path()
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8")) if path else []
+        except (OSError, ValueError):
+            rows = []
+        with lock:
+            for row in rows[-self._RECONCILE_CACHE_MAX:] if isinstance(rows, list) else []:
+                try:
+                    key, hashes = row
+                    cache.setdefault(
+                        (str(key[0]), bool(key[1]), int(key[2]), int(key[3]), int(key[4])),
+                        tuple(dict(h) for h in hashes))
+                except (TypeError, ValueError, IndexError):
+                    continue
+        return cache, lock
+
+    def _save_reconcile_hashes(self) -> None:
+        """Write the reconcile hash cache when a walk added to it."""
+        if not getattr(self, "_reconcile_cache_dirty", False):
+            return
+        path = self._reconcile_cache_path()
+        if path is None:
+            return
+        cache, lock = self._reconcile_cache()
+        # One writer at a time from snapshot to rename, each with its own
+        # temp file, so two reconciles never publish a half-written cache.
+        with self._reconcile_save_lock:
+            with lock:
+                if not getattr(self, "_reconcile_cache_dirty", False):
+                    return
+                rows = [[list(key), list(hashes)] for key, hashes in cache.items()]
+                self._reconcile_cache_dirty = False
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", dir=path.parent,
+                        prefix=f".{path.name}.", suffix=".tmp", delete=False) as handle:
+                    tmp = Path(handle.name)
+                    json.dump(rows, handle)
+                tmp.replace(path)
+                tmp = None
+            except (OSError, TypeError, ValueError) as err:
+                log.warning("could not save reconcile hashes: %s", err.__class__.__name__)
+                with lock:
+                    self._reconcile_cache_dirty = True
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
 
     def _reconcile_file_hashes(self, path: Path, platform) -> tuple[dict, ...]:
         """Return streamed DAT hashes for every member of ``path``.
@@ -6293,13 +7497,7 @@ class ROMarr:
         sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         cache_key = (str(path), archive_as_rom, *sig)
 
-        cache = getattr(self, "_reconcile_hash_cache", None)
-        lock = getattr(self, "_reconcile_cache_lock", None)
-        if cache is None or lock is None:
-            cache = OrderedDict()
-            lock = threading.Lock()
-            self._reconcile_hash_cache = cache
-            self._reconcile_cache_lock = lock
+        cache, lock = self._reconcile_cache()
 
         with lock:
             cached = cache.get(cache_key)
@@ -6324,6 +7522,7 @@ class ROMarr:
             with lock:
                 cache[cache_key] = result
                 cache.move_to_end(cache_key)
+                self._reconcile_cache_dirty = True
                 while len(cache) > self._RECONCILE_CACHE_MAX:
                     cache.popitem(last=False)
         return result
@@ -6351,6 +7550,12 @@ class ROMarr:
         if self.dats is None or (hasattr(self.dats, "dats") and not self.dats.dats):
             return {"ok": True, "platform": platform_slug,
                     "verified": 0, "dropped": [], "count": 0}
+        # The walk exists to drop Wanted titles. With none left on this
+        # platform it can only read the whole platform folder for nothing,
+        # which on a NAS after every import was a flood of reads (#545).
+        if not any(w.platform == platform.slug for w in list(self.store.wanted)):
+            return {"ok": True, "platform": platform_slug, "verified": 0,
+                    "dropped": [], "count": 0, "skipped": "nothing wanted on this platform"}
 
         verified_titles: set[str] = set()
         for cfg, _ in self.game_libraries:
@@ -6362,6 +7567,11 @@ class ROMarr:
             for path in folder.rglob("*"):
                 if not path.is_file():
                     continue
+                if any(part.startswith((repack_unpack.STAGING_PREFIX, ".romarr-partial-"))
+                       for part in path.relative_to(folder).parts[:-1]):
+                    # A private unpack or conversion stage is not the library:
+                    # a file in one that never imported must not fulfil Wanted.
+                    continue
                 try:
                     for hashes in self._reconcile_file_hashes(path, platform):
                         match = self.dats.lookup(**hashes)
@@ -6370,6 +7580,7 @@ class ROMarr:
                 except Exception:  # noqa: BLE001 - one bad file must not stop it
                     continue
 
+        self._save_reconcile_hashes()
         dropped: list[list[str]] = []
         for w in list(self.store.wanted):
             if w.platform != platform_slug:
@@ -6608,13 +7819,28 @@ class ROMarr:
             return {"error": "no such batch"}
         if batch.status == BATCH_PAUSED:
             return {"paused": True, **batch.progress()}
+        if not self._automatic_downloads_allowed():
+            return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
 
         if not resolve(batch.platform or ""):
             guess = self._dat_platform(batch.dat)
             if guess:
                 batch.platform = guess
         batch.status = BATCH_RUNNING
-        for name in batch.take():
+        # A set never pushes the queue past its cap. Before, every pass
+        # grabbed its slice anyway and the cap evicted the oldest rows,
+        # including downloads still running, which then finished in the client
+        # with nothing left to import them. Now the set waits, and says so.
+        room = self.store.queue_room
+        if room <= 0:
+            batch.waiting = (f"waiting for room in the Queue ({self.store.queue_active} of "
+                             f"{self.store.queue_limit} downloads in progress)")
+            self.store.put_item("batches", batch.to_dict())
+            self.store.save()
+            return {**batch.progress(), "waited": True}
+        batch.waiting = ""
+        names = batch.take(min(batch.per_pass, room))
+        for index, name in enumerate(names):
             if not resolve(batch.platform or ""):
                 batch.record(name, ok=False,
                              reason="this set has no platform; cancel it and "
@@ -6632,6 +7858,11 @@ class ROMarr:
             # `request` reports most failures in its result rather than
             # raising. Counting those as done showed a set as complete when
             # nothing had been grabbed.
+            if isinstance(result, dict) and result.get("automation_disabled"):
+                batch.queue[:0] = names[index:]
+                self.store.put_item("batches", batch.to_dict())
+                self.store.save()
+                return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
             if isinstance(result, dict) and result.get("skipped"):
                 # Already on its way. Counted as requested, never as failed.
                 batch.record(name, ok=True)
@@ -6672,7 +7903,9 @@ class ROMarr:
     def collection_tick(self) -> dict:
         """One scheduled pass: the next slice of every set that is not paused."""
         from .collections import BATCH_PENDING, BATCH_RUNNING
-        stepped, requested, failed = 0, 0, 0
+        if not self._automatic_downloads_allowed():
+            return {"stepped": 0, "message": "Automatic downloads are off."}
+        stepped, requested, failed, waiting = 0, 0, 0, 0
         for batch in list(self._batches().values()):
             if batch.status not in (BATCH_PENDING, BATCH_RUNNING) or not batch.queue:
                 continue
@@ -6680,10 +7913,16 @@ class ROMarr:
             after = self.collection_step(batch.id)
             if after.get("error") or after.get("paused"):
                 continue
+            if after.get("waited"):
+                waiting += 1
+                continue
             stepped += 1
             requested += max(0, int(after.get("done", 0)) - before_done)
             failed += max(0, int(after.get("failed", 0)) - before_failed)
         if not stepped:
+            if waiting:
+                return {"stepped": 0, "waiting": waiting,
+                        "message": f"{waiting} set(s) waiting for room in the Queue"}
             return {"stepped": 0, "message": "no collection set is queued"}
         return {"stepped": stepped, "requested": requested, "failed": failed,
                 "message": f"{stepped} set(s): {requested} requested, {failed} failed"}
@@ -6795,6 +8034,12 @@ class ROMarr:
     #: stays in the store for Retry failed.
     _BATCH_FAILURES_SHOWN = 20
 
+    def collection_arcade_rebuild(self, body: dict) -> dict:
+        roots = [str(self.library_root(cfg)) for cfg, _ in self.game_libraries]
+        roots.append(str(self.library))
+        dat_dir = str(self.store.settings.get("dat_path") or self._env.get("DAT_PATH") or "")
+        return arcade_rebuild.run(body, roots, dat_dir, self.store.path.parent)
+
     def collection_status(self) -> dict:
         dats = self.dat_names()
         return {"batches": [
@@ -6805,7 +8050,9 @@ class ROMarr:
                     for b in self._batches().values()],
                 "dats": dats,
                 "dat_platforms": {name: self._dat_platform(name) for name in dats},
-                "interval_minutes": self._collection_interval_minutes()}
+                "interval_minutes": self._collection_interval_minutes(),
+                "arcade_dat_root": str(self.store.settings.get("dat_path") or self._env.get("DAT_PATH") or ""),
+                "arcade_layouts": arcade_rebuild.LAYOUTS}
 
     def _is_source_torrent(self, client, row) -> bool:
         """Keep active DAT sources out of ordinary completion and import previews."""
@@ -7358,9 +8605,13 @@ class ROMarr:
             return {"error": "unknown action"}
         return self._source_job_progress(job)
 
+    def _launchbox_enabled(self) -> bool:
+        return any(row.get("enable", True) and row.get("type") == "launchbox"
+                   for row in self.store.list_items("metadata_providers"))
+
     def _prepare_metadata(self, providers: list[dict]) -> tuple[Metadata, list[dict]]:
         """Build a provider chain and a deep snapshot without publishing either."""
-        return Metadata(deepcopy(providers)), deepcopy(providers)
+        return Metadata(deepcopy(providers), launchbox_catalog=self.launchbox_catalog), deepcopy(providers)
 
     def reload_metadata(self) -> None:
         """Publish a complete Metadata chain, snapshot and revision together."""
@@ -7379,6 +8630,16 @@ class ROMarr:
         with self._metadata_lock:
             providers = self.store.list_items("metadata_providers")
             candidate = dict(cfg)
+            kind = str(candidate.get("type") or "").lower()
+            if kind in {"launchbox", "mobygames"}:
+                # These cloud endpoints and file locations are constants, never
+                # editable URLs or file paths in an API-written provider row.
+                allowed = {"id", "type", "name", "enable"} | ({"api_key"} if kind == "mobygames" else set())
+                candidate = {key: value for key, value in candidate.items() if key in allowed}
+                candidate["type"] = kind
+                key = candidate.get("api_key", "")
+                if not isinstance(key, str) or len(key) > 300:
+                    raise ValueError("invalid MobyGames API key")
             incoming_id = str(candidate.get("id") or "")
             if not incoming_id:
                 # Mirror Store's short random identifier, before staging the
@@ -7408,6 +8669,8 @@ class ROMarr:
             if changed:
                 self.metadata, self._metadata_provider_snapshot, self.metadata_revision = (
                     metadata, snapshot, revision)
+            if candidate.get("type") == "launchbox" and candidate.get("enable", True):
+                self.launchbox_catalog.schedule()
             return saved
 
     def delete_metadata_provider(self, provider_id: str) -> bool:
@@ -7446,8 +8709,182 @@ class ROMarr:
             "genres": list(info.genres),
             "cover_url": info.cover_url,
             "source": info.source,
+            "source_url": info.source_url,
             "matched_by": info.matched_by,
+            "developer": info.developer,
+            "screenshot_url": info.screenshot_url,
+            "marquee_url": info.marquee_url,
         }
+
+    # --- media for folder libraries (#542) ---------------------------------
+
+    def _scrape_library_cfg(self, library_id: str) -> dict:
+        cfg = next((dict(c) for c, _ in self.game_libraries
+                    if str(c.get("id") or "") == str(library_id or "")), None)
+        if cfg is None:
+            raise ValueError("no enabled library with that id")
+        if str(cfg.get("type") or "").lower() not in ("folder", "retrobat"):
+            raise ValueError("media scraping is for Folder and RetroBat libraries; "
+                             "library servers scrape their own art")
+        return cfg
+
+    def _scrape_style(self, cfg: dict, override: str = "") -> str:
+        style = str(override or "").strip().lower() or scrape_media.style_for(cfg)
+        if not style:
+            style = "legacy" if str(cfg.get("type") or "").lower() == "retrobat" else "es-de"
+        if style not in scrape_media.STYLES:
+            raise ValueError(f"style must be one of {', '.join(scrape_media.STYLES)}")
+        return style
+
+    def _scrape_rows(self, cfg: dict, platform: str = "") -> list[dict]:
+        key = str(cfg.get("id") or "")
+        return [row for row in self.frontend_rows(platform)
+                if row.get("library_key") == key and row.get("path")]
+
+    def _stored_identity(self, platform: str, *names: str) -> dict:
+        for name in names:
+            if name:
+                identity = (self.store.game_meta(platform, name) or {}).get("identity") or {}
+                if identity.get("title") or identity.get("cover_url"):
+                    return identity
+        return {}
+
+    def _scrape_one(self, cfg: dict, rom: Path, identity: dict) -> None:
+        """Save media for one imported ROM from an identity already fetched."""
+        style = scrape_media.style_for(cfg)
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        item = {"path": str(rom), "title": identity.get("title") or rom.stem}
+        try:
+            scrape_media.run([item], lambda _item: identity, style=style,
+                             kinds=scrape_media.kinds_for(cfg), root=root, pause=0)
+        except Exception:                          # noqa: BLE001 - enhancement only
+            log.debug("media for %s could not be saved", rom, exc_info=True)
+
+    def scrape_library_preview(self, library_id: str, *, platform: str = "",
+                               style: str = "") -> dict:
+        """What a scrape would fetch, read from disk only: no provider quota."""
+        cfg = self._scrape_library_cfg(library_id)
+        style = self._scrape_style(cfg, style)
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        rows = self._scrape_rows(cfg, platform)
+        items = scrape_media.plan(rows, style, scrape_media.kinds_for(cfg), root=root)
+        with self._metadata_lock:
+            metadata = self.metadata
+        return {"library": cfg.get("name") or library_id, "style": style,
+                "style_label": scrape_media.STYLES[style],
+                "kinds": list(scrape_media.kinds_for(cfg)),
+                "media_root": str(root) if style == "es-de" else "",
+                "games": len(rows), "missing": len(items),
+                "can_identify": bool(metadata is not None and metadata.can_identify()),
+                "limit": scrape_media.DEFAULT_LIMIT, "items": items[:200]}
+
+    def scrape_library_start(self, library_id: str, *, platform: str = "",
+                             style: str = "", limit: int = 0) -> dict:
+        """Fetch media for the games a preview lists, in the background.
+
+        One run at a time, one provider lookup at a time, at most `limit`
+        games per run, stopping when ScreenScraper says the quota is spent.
+        A game already identified (at import, by hash) costs no lookup.
+        """
+        cfg = self._scrape_library_cfg(library_id)
+        style = self._scrape_style(cfg, style)
+        limit = max(1, min(int(limit or scrape_media.DEFAULT_LIMIT), 2000))
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        kinds = scrape_media.kinds_for(cfg)
+        items = scrape_media.plan(self._scrape_rows(cfg, platform), style, kinds,
+                                  root=root)[:limit]
+        with self._metadata_lock:
+            metadata = self.metadata
+        with self._lock:
+            current = getattr(self, "_scrape_run", None)
+            if current is not None and current.state == "running":
+                raise RuntimeError("a media scrape is already running")
+            state = self._scrape_run = scrape_media.Run(
+                library=str(cfg.get("name") or library_id), style=style)
+            state.total = len(items)
+
+        def identify(item: dict) -> dict:
+            # The quota check after each game reads this game's lookup only.
+            retro_metadata.reset_screenscraper_status()
+            rom = Path(item["path"])
+            stored = self._stored_identity(item.get("platform") or "", rom.stem,
+                                           str(item.get("title") or ""))
+            if stored:
+                return stored
+            if metadata is None or not metadata.can_identify():
+                return {}
+            info = metadata.identify(filename=rom.name, platform=item.get("platform") or "")
+            if not info.found:
+                return {}
+            identity = _identity_row(info)
+            self.store.set_game_identity(item.get("platform") or "", rom.stem, identity)
+            return identity
+
+        def job():
+            try:
+                scrape_media.run(items, identify, style=style, kinds=kinds, root=root,
+                                 run_state=state,
+                                 quota_spent=lambda: retro_metadata.screenscraper_status()
+                                 == retro_metadata.QUOTA)
+            except Exception as exc:               # noqa: BLE001 - reported, not raised
+                state.state, state.detail = "failed", str(exc)
+                state.finished = time.time()
+                log.warning("media scrape failed", exc_info=True)
+
+        threading.Thread(target=job, name="romarr-scrape-media", daemon=True).start()
+        return state.as_dict()
+
+    def scrape_library_status(self) -> dict:
+        state = getattr(self, "_scrape_run", None)
+        return state.as_dict() if state is not None else {"state": "idle"}
+
+    def portable_frontend_rows(self, slug: str) -> list[dict]:
+        """Only real, cached files confined to their individual folder backend."""
+        from .dat import VERIFIED
+        from .libraries import FolderLibrary
+
+        platform = by_slug(slug)
+        if not platform:
+            raise ValueError("Choose a known ROMarr platform before exporting.")
+        slug = platform.slug
+        games = self._library_cache[0] or ()
+        hashes = {}
+        for entry in self.hashes.entries():
+            if entry.verified and entry.platform.casefold() == slug and os.path.isabs(entry.path):
+                hashes[os.path.normcase(os.path.normpath(entry.path))] = entry.sha1
+        roots = {}
+        rows = []
+        for game in games:
+            if self._slug_of(game).casefold() != slug or not self._is_local(game) or not game.local_path:
+                continue
+            origin = (game.source, game.library_id)
+            if origin not in roots:
+                entry = self._library_source(*origin)
+                roots[origin] = (Path(entry[1]._root).resolve()
+                                 if entry and isinstance(entry[1], FolderLibrary) else None)
+            root = roots[origin]
+            original = Path(game.local_path)
+            if root is None or not original.is_absolute() or ".." in original.parts:
+                continue
+            try:
+                path = original.resolve()
+                if (not path.is_relative_to(root) or not path.is_file()
+                        or path.suffix.lower() not in platform.extensions):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            source = {"path": str(path), "title": game.name}
+            sha1 = hashes.get(os.path.normcase(str(path)))
+            if sha1:
+                hit = self.dats.lookup(sha1=sha1)
+                if hit.status == VERIFIED and (guessed := self._dat_platform(hit.dat)) in ("", slug):
+                    source["dat_title"] = hit.game
+                    if hit.rom:
+                        source["dat_crc"] = hit.rom.crc
+            source.update(scrape_media.gamelist_fields(
+                self._stored_identity(slug, Path(game.file_name).stem, game.name)))
+            rows.append(source)
+        return rows
 
     def frontend_rows(self, platform: str = "") -> list[dict]:
         """Export the full cached library with filenames supplied by its backend."""
@@ -7458,6 +8895,7 @@ class ROMarr:
         default = next(iter(sources.values()), {}) if len(sources) == 1 else {}
         directories = {}
         extensions = rom_file_extensions()
+        tags = self.store.item_tags()
         rows = []
         for game in games:
             slug = (game.platform_slug or game.platform).lower()
@@ -7478,10 +8916,17 @@ class ROMarr:
                     self.library_root(cfg), slug, layout=self.library_layout(cfg),
                     platform_folders=self.platform_folders(cfg)) if slug else self.library_root(cfg)
             path = game.local_path or str(directories[key] / game.file_name)
-            rows.append({"id": game.id, "title": game.name, "platform": slug,
-                         "library_key": str(cfg.get("id") or game.source or "local"),
-                         "filename": game.file_name, "path": path,
-                         "region": ", ".join(game.regions)})
+            row = {"id": game.id, "title": game.name, "platform": slug,
+                   "library_key": str(cfg.get("id") or game.source or "local"),
+                   "filename": game.file_name, "path": path,
+                   "region": ", ".join(game.regions),
+                   "tags": tags.get(self.game_tag_id(game), [])}
+            # What a provider said about the game travels into an exported
+            # gamelist.xml too (#542): description, date, developer, genre.
+            identity = self._stored_identity(slug, Path(game.file_name).stem, game.name)
+            row.update(scrape_media.gamelist_fields(identity))
+            row.pop("name", None)
+            rows.append(row)
         return rows
 
     def metrics(self) -> str:
@@ -7861,6 +9306,10 @@ class ROMarr:
                 "games_catalogued": split["catalogued"],
                 "missing": len(self.store.wanted), "queued": queued}
 
+    def widget_status(self) -> dict:
+        """Return display-only dashboard metrics without probing any backend."""
+        return {"games": self._count_cache[0], **self.store.widget_counts()}
+
     def library_split(self) -> dict:
         """On disk here, catalogued elsewhere, and the total of both.
 
@@ -8231,8 +9680,10 @@ class ROMarr:
         """
         games, _, _ = self._library_cache
         games = games or []
-        policy = replace(peer, platforms=tuple(peer.platforms))
-        key = (self.federation.name, policy.scope, policy.platforms, policy.access)
+        policy = replace(peer, platforms=tuple(peer.platforms),
+                         libraries=tuple(peer.libraries))
+        key = (self.federation.name, policy.scope, policy.platforms,
+               policy.libraries, policy.access)
         cached = self._peer_projections.get(peer.peer_id)
         if cached is not None and cached[0] == key and cached[2] is games:
             return cached[1]
@@ -8387,11 +9838,23 @@ class ROMarr:
                 dirs.append(root)
             return dirs
 
+        def _safe_dir(candidate: Path, root: Path) -> Path | None:
+            # A game that is a folder (a PC game, a Switch title with its
+            # update and DLC). A SHA1 names one file, so it cannot name one.
+            try:
+                if want_sha1 or candidate.is_symlink() or not candidate.is_dir():
+                    return None
+                resolved = candidate.resolve()
+                return resolved if resolved.is_relative_to(root) and resolved != root else None
+            except OSError:
+                return None
+
         local_path = str(getattr(matched, "local_path", "") or "")
         if local_path:
             candidate = Path(local_path)
             for root, _ in lib_entries:
-                found = _safe_file(candidate if candidate.is_absolute() else root / candidate, root)
+                full = candidate if candidate.is_absolute() else root / candidate
+                found = _safe_file(full, root) or _safe_dir(full, root)
                 if found is not None:
                     return found, plat_slug, ""
             return None, plat_slug, "the indexed file is unavailable or its SHA1 differs"
@@ -8402,7 +9865,7 @@ class ROMarr:
             for root, cfg in lib_entries:
                 search_dirs = _plat_dirs(root, cfg)
                 for folder in search_dirs:
-                    found = _safe_file(folder / safe_rel, root)
+                    found = _safe_file(folder / safe_rel, root) or _safe_dir(folder / safe_rel, root)
                     if found is not None:
                         return found, plat_slug, ""
                 # Subfolder match inside the configured platform directory
@@ -8423,7 +9886,7 @@ class ROMarr:
                 try:
                     for entry in folder.iterdir():
                         if matched.name.casefold() in (entry.stem.casefold(), entry.name.casefold()):
-                            found = _safe_file(entry, root)
+                            found = _safe_file(entry, root) or _safe_dir(entry, root)
                             if found is not None:
                                 return found, plat_slug, ""
                 except OSError:
@@ -8442,6 +9905,121 @@ class ROMarr:
                     "error": "this peer may see the catalogue but not "
                              "request downloads"}
         return self.request(title, platform)
+
+    #: How long a resolved game set is reused for the requests that fetch its
+    #: files. Long enough for one transfer's many requests, short enough that
+    #: a changed library or policy is seen within minutes.
+    PEER_SET_TTL = 300.0
+
+    def peer_resolve_set(self, peer, title: str, platform: str = "",
+                         sha1: str = "") -> tuple[str, list, str, str]:
+        """Every file of one shared game, as `(folder, members, slug, error)`.
+
+        Built on `peer_resolve_file`, so the same scope, access and
+        containment checks decide; then widened to the whole game with
+        `peer_transfer.game_set` (a disc's tracks, a game folder). Cached per
+        peer and policy, because a game of a thousand files is asked for a
+        thousand times in one transfer.
+        """
+        from .peer_transfer import game_set
+
+        key = (peer.peer_id, peer.access, peer.scope, tuple(peer.platforms),
+               tuple(peer.libraries), str(title or "").strip().casefold(),
+               str(platform or "").strip().casefold(), str(sha1 or "").strip().lower(),
+               id(self._library_cache[0]))
+        cache = self.__dict__.setdefault("_peer_sets", {})
+        now = time.monotonic()
+        hit = cache.get(key)
+        if hit is not None and now - hit[0] < self.PEER_SET_TTL:
+            return hit[1]
+        path, slug, err = self.peer_resolve_file(peer, title, platform, sha1)
+        if path is None:
+            return "", [], "", err
+        try:
+            folder, members = game_set(path, self._containing_root(path))
+        except (OSError, ValueError) as error:
+            return "", [], "", str(error)
+        result = (folder, members, slug, "")
+        if len(cache) > 256:
+            cache.clear()
+        cache[key] = (now, result)
+        return result
+
+    def _containing_root(self, path: Path) -> Path:
+        """The library root a resolved shared path lives under."""
+        resolved = Path(path).resolve()
+        for root in self._library_roots():
+            if resolved.is_relative_to(root):
+                return root
+        raise ValueError("that game is outside the shared libraries")
+
+    def peer_hashes(self):
+        """The owner's SHA-256 cache for files friends copy."""
+        from .peer_transfer import HashCache
+
+        cache = self.__dict__.get("_peer_hash_cache")
+        if cache is None:
+            cache = self.__dict__.setdefault("_peer_hash_cache", HashCache())
+        return cache
+
+    def shared_emulators_dir(self) -> Path | None:
+        """The emulators folder this server shares with friends allowed it."""
+        from .peer_emulators import find_folder
+
+        return find_folder(self._library_roots(),
+                           str(self.store.settings.get("emulators_share_path") or ""))
+
+    def peer_emulators(self, peer) -> tuple[list[dict], str]:
+        """The emulator packages a friend may install, or why none."""
+        from .peer_emulators import shared_entries
+
+        if peer is None or not peer.confirmed:
+            return [], "unknown or unconfirmed peer"
+        if not peer.share_emulators:
+            return [], "this server has not shared its emulators folder with you"
+        folder = self.shared_emulators_dir()
+        if folder is None:
+            return [], "this server has no emulators folder to share"
+        return shared_entries(folder), ""
+
+    def peer_emulator_set(self, peer, entry: str) -> tuple[str, list, str]:
+        """Every file of one shared emulator package, as `(folder, members, error)`."""
+        from .peer_emulators import entry_path
+        from .peer_transfer import game_set
+
+        _, why = self.peer_emulators(peer)
+        if why:
+            return "", [], why
+        folder = self.shared_emulators_dir()
+        path = entry_path(folder, str(entry or ""))
+        if path is None:
+            return "", [], "that emulator is not shared with you"
+        try:
+            name, members = game_set(path, folder)
+        except (OSError, ValueError) as error:
+            return "", [], str(error)
+        return name, members, ""
+
+    def bios_folder(self) -> Path | None:
+        """This ROMarr's BIOS folder: the one chosen in settings (a network
+        share such as ``\\\\nas\\roms\\bios`` works), or `bios/` in or beside a library."""
+        from .peer_emulators import find_folder
+
+        return find_folder(self._library_roots(),
+                           str(self.store.settings.get("bios_share_path") or ""), name="bios")
+
+    def peer_bios_set(self, peer, name: str, platform: str = "") -> tuple[str, list, str]:
+        """One BIOS file a friend allowed emulators may copy, as a one-file set."""
+        from .peer_emulators import bios_file
+
+        if peer is None or not peer.confirmed:
+            return "", [], "unknown or unconfirmed peer"
+        if not peer.share_emulators:
+            return "", [], "this server has not shared its emulators and BIOS with you"
+        path = bios_file(self.bios_folder(), name, platform)
+        if path is None:
+            return "", [], "that BIOS file is not on this server"
+        return "", [(path.name, path.resolve())], ""
 
     # ------------------------------------------------- the outbound half --
     #
@@ -8469,7 +10047,8 @@ class ROMarr:
         roots.extend(self.library_root(cfg) for cfg, _ in self.game_libraries)
         return {"hash_index": index, "duplicate_roots": tuple(dict.fromkeys(roots))}
 
-    def _identify_after_import(self, verdict, platform: str, game: str) -> None:
+    def _identify_after_import(self, verdict, platform: str, game: str,
+                               destination=None, library_cfg: dict | None = None) -> None:
         """Name a verified import from its hashes, in the background (#247).
 
         The import has already verified the file against a DAT, so it holds
@@ -8494,13 +10073,12 @@ class ROMarr:
                 info = metadata.identify(verification=verdict, platform=platform)
                 if not info.found:
                     return
-                self.store.set_game_identity(platform, game, {
-                    "title": info.title, "summary": info.summary,
-                    "released": info.released, "rating": info.rating,
-                    "genres": list(info.genres), "cover_url": info.cover_url,
-                    "source": info.source, "matched_by": info.matched_by,
-                    "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                })
+                identity = _identity_row(info)
+                self.store.set_game_identity(platform, game, identity)
+                # A folder library that scrapes media gets this game's art
+                # now, from the answer just paid for (#542).
+                if destination and scrape_media.style_for(library_cfg or {}):
+                    self._scrape_one(library_cfg, Path(destination), identity)
             except Exception:                      # noqa: BLE001 - enhancement only
                 log.debug("metadata for %s could not be fetched", game, exc_info=True)
 
@@ -8517,6 +10095,16 @@ class ROMarr:
     def _compress_after_import(self, destination, platform: str, game: str,
                                library_cfg: dict | None = None) -> None:
         """Queue an eligible Switch import after its library references are saved."""
+        if (platform == "switch" and destination
+                and self.store.settings.get("decompress_switch_imports") is True):
+            # NSZ to NSP on import is the opposite of compressing it, so the
+            # two settings never both run (the store refuses both on).
+            if Path(destination).suffix.lower() in (".nsz", ".xcz"):
+                try:
+                    self._queue_nsz(Path(destination), "decompress")
+                except (OSError, ValueError):
+                    log.warning("nsz: could not queue %s", Path(destination).name, exc_info=True)
+            return
         if platform != "switch" or not destination or self.store.settings.get("compress_switch_imports") is not True:
             return
         path = Path(destination)
@@ -8987,17 +10575,22 @@ class ROMarr:
         import requests as _rq
         from .federation import url_candidates
 
-        candidates = url_candidates(peer.url)
+        addresses = getattr(peer, "addresses", None)
+        candidates = addresses() if callable(addresses) else url_candidates(peer.url)
         if not candidates:
             return None, (f"{peer.name}'s address {peer.url!r} is not a URL "
                           "ROMarr can call -- set a public address like "
                           "https://their.server")
+        lan = set(url_candidates(getattr(peer, "lan_url", "")))
         last_err = ""
         for base in candidates:
             url = base.rstrip("/") + path
             try:
+                # A home-network address that does not answer means "not at
+                # home"; give up on it quickly and try the public address.
                 response = _rq.request(method, url, headers=peer.headers(),
-                                       json=payload, timeout=timeout)
+                                       json=payload,
+                                       timeout=(3, timeout) if base in lan else timeout)
             except _rq.RequestException as err:
                 # This candidate did not answer. Try the next scheme before
                 # giving up -- an https-only guess that hits a plain-http LAN
@@ -9190,6 +10783,612 @@ class ROMarr:
                     cancelled += 1
         return {"ok": True, "cancelled": cancelled}
 
+    # -- emulators from a linked ROMarr ---------------------------------------
+
+    def runtime_manager(self):
+        """The emulator setup manager, able to take emulators from a linked ROMarr.
+
+        When the operator has picked a friend (normally their own server) as
+        the emulator source, an emulator that is missing here is copied from
+        that friend's emulators folder before ROMarr looks on the internet.
+        """
+        from .runtime_setup import RuntimeSetupManager
+
+        manager = RuntimeSetupManager(self.store.path.parent)
+        source = str(self.store.settings.get("emulator_source_peer") or "")
+        if source and source in self.federation.peers:
+            manager.peer_installer = lambda slug: self.install_emulator_from_source(slug)
+        return manager
+
+    def friend_emulators(self, peer_id: str) -> dict:
+        """The emulator packages a friend shares with me, marked against this computer."""
+        from .peer_emulators import this_host
+        from .runtime_setup import RuntimeSetupManager
+
+        peer, why = self._friend(peer_id)
+        if peer is None:
+            return {"ok": False, "error": why}
+        if peer.kind != "romarr":
+            return {"ok": False, "error": "emulators can be copied from a ROMarr friend only"}
+        body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf?emulators=1")
+        if body is None:
+            return {"ok": False, "error": err}
+        manager = RuntimeSetupManager(self.store.path.parent)
+        host = this_host()
+        items = []
+        for row in body.get("items") or []:
+            if not isinstance(row, dict):
+                continue
+            slug = str(row.get("slug") or "")
+            item = {k: row.get(k) for k in ("entry", "name", "kind", "slug", "host", "bytes")}
+            item["fits_this_computer"] = (row.get("kind") != "installer"
+                                          and str(row.get("host") or "") in ("", host))
+            try:
+                item["installed"] = bool(slug and manager.find_emulator_binary(slug))
+            except ValueError:
+                item["installed"] = False
+            items.append(item)
+        return {"ok": True, "friend": peer.name, "items": items, "host": host,
+                "source": str(self.store.settings.get("emulator_source_peer") or "") == peer.peer_id}
+
+    def friend_install_emulator(self, peer_id: str, entry: str) -> dict:
+        """Copy one emulator package from a friend and install it here, checked."""
+        import shutil
+        from urllib.parse import quote
+        from .peer_emulators import MAX_PACKAGE, guess_slug, install_package
+        from .peer_transfer import TransferCancelled, staging_key
+        from .runtime_setup import BINARY_HINTS
+
+        peer, why = self._friend(peer_id)
+        if peer is None:
+            return {"ok": False, "error": why}
+        if peer.kind != "romarr":
+            return {"ok": False, "error": "emulators can be copied from a ROMarr friend only"}
+        entry = str(entry or "").strip()
+        if not entry:
+            return {"ok": False, "error": "choose an emulator to install"}
+        lock = self.__dict__.setdefault("_emulator_install_lock", threading.Lock())
+        if not lock.acquire(blocking=False):
+            return {"ok": False, "error": "another emulator is being installed; try again in a moment"}
+        staging = Path(self.store.path).parent / "peer-staging" / staging_key(peer.peer_id, "emulator", entry)
+        try:
+            headers = peer.headers()
+            query = f"emulator={quote(entry)}"
+            manifest = self._peer_manifest(peer, peer.addresses(), headers, query)
+            if manifest is None:
+                return {"ok": False, "error": f"{peer.name} runs an older ROMarr that cannot share emulators"}
+            files = manifest.get("files") or []
+            if sum(int((f or {}).get("size") or 0) for f in files) > MAX_PACKAGE:
+                return {"ok": False, "error": "that emulator package is larger than 4 GB"}
+            slug = guess_slug(entry)
+            if not slug:
+                names = {Path(str((f or {}).get("path") or "")).name.casefold() for f in files}
+                slug = next((s for s, hints in BINARY_HINTS.items()
+                             if any(h.casefold() in names for h in hints)), "")
+            job = {"id": "emu-" + staging.name[:8], "emulator": True, "title": entry,
+                   "platform": "", "friend": peer.name, "filename": "", "bytes_done": 0,
+                   "bytes_total": 0, "percent": 0.0, "speed_bps": 0, "detail": ""}
+            staging.mkdir(parents=True, exist_ok=True)
+            staged, _ = self._pull_manifest(peer, job, peer.addresses(), headers, manifest,
+                                            staging, f"/api/v1/peer/shelf?{query}")
+            digest = staging_key(peer.peer_id, entry, *(f"{f.get('path')}:{f.get('size')}" for f in files))
+            result = install_package(self.store.path.parent, staged, entry=entry, slug=slug,
+                                     friend=peer.name, digest=digest,
+                                     scanner=self.scan_installation)
+            shutil.rmtree(staging, ignore_errors=True)
+            if result.get("ok"):
+                # Installed is not ready: write the recommended settings for
+                # every system this emulator runs that has none yet.
+                from .peer_emulators import configure_for
+                result["configured"] = configure_for(self.store.path.parent, result["slug"])
+            return result
+        except TransferCancelled:
+            return {"ok": False, "error": "cancelled"}
+        except Exception as err:  # noqa: BLE001
+            log.warning("Emulator copy from a friend failed: %s", type(err).__name__)
+            return {"ok": False, "error": str(err)}
+        finally:
+            lock.release()
+
+    def friend_install_emulators(self, peer_id: str) -> dict:
+        """Install every emulator a friend shares that fits here and is missing."""
+        listing = self.friend_emulators(peer_id)
+        if not listing.get("ok"):
+            return listing
+        installed, failed, seen = [], [], set()
+        for row in listing["items"]:
+            slug = row.get("slug") or ""
+            if not slug or slug in seen or row.get("installed") or not row.get("fits_this_computer"):
+                continue
+            seen.add(slug)
+            result = self.friend_install_emulator(peer_id, row["entry"])
+            (installed if result.get("ok") else failed).append(
+                {"entry": row["entry"], "slug": slug,
+                 **({} if result.get("ok") else {"error": result.get("error", "")})})
+        return {"ok": not failed, "installed": installed, "failed": failed,
+                "detail": f"Installed {len(installed)} emulator(s) from {listing['friend']}"}
+
+    def install_emulator_from_source(self, slug: str) -> dict | None:
+        """Take one emulator from the chosen linked ROMarr, or None to fall back."""
+        peer_id = str(self.store.settings.get("emulator_source_peer") or "")
+        if not peer_id:
+            return None
+        listing = self.friend_emulators(peer_id)
+        if not listing.get("ok"):
+            return None
+        for row in listing["items"]:
+            if row.get("slug") == slug and row.get("fits_this_computer"):
+                result = self.friend_install_emulator(peer_id, row["entry"])
+                if result.get("ok"):
+                    return result
+        return None
+
+    def copy_bios_from_folder(self, names, platform: str = "") -> dict:
+        """Copy missing BIOS files from this ROMarr's own BIOS folder.
+
+        The folder is usually a network share laid out one folder per
+        platform; the file in the folder for `platform` is preferred. A file
+        already in the emulators' BIOS folder is never replaced.
+        """
+        import shutil
+        from . import presets
+        from .peer_emulators import bios_file
+
+        folder = self.bios_folder()
+        if folder is None:
+            return {"ok": False, "error": "no BIOS folder chosen", "copied": [], "missing": list(names or ())}
+        bios_dir = Path(presets.get_directories(self.store.path.parent)["bios_dir"])
+        bios_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            same = bios_dir.resolve() == folder.resolve()
+        except OSError:
+            same = False
+        copied, missing = [], []
+        for name in names or ():
+            name = Path(str(name)).name
+            if not name or (bios_dir / name).exists():
+                continue
+            found = None if same else bios_file(folder, name, platform)
+            if found is None:
+                missing.append(name)
+                continue
+            try:
+                shutil.copy2(found, bios_dir / name)
+                copied.append(name)
+            except OSError:
+                missing.append(name)
+        return {"ok": not missing, "copied": copied, "missing": missing}
+
+    def set_bios_folder(self, path: str) -> dict:
+        """Choose the BIOS folder ("" finds `bios/` in or beside a library).
+
+        Missing BIOS files are copied from it when a system is set up here,
+        and it is the folder shared with friends allowed emulators and BIOS.
+        """
+        path = str(path or "").strip().strip('"')
+        if path and not Path(path).is_dir():
+            return {"ok": False, "error": "that folder cannot be reached from this computer"}
+        self.store.settings["bios_share_path"] = path
+        self.store.save()
+        found = self.bios_folder()
+        return {"ok": True, "folder": str(found or "")}
+
+    def fetch_bios_from_source(self, names, platform: str = "") -> dict:
+        """Copy missing BIOS files from the chosen linked ROMarr into this ROMarr's BIOS folder.
+
+        Each file is checked against the friend's SHA-256, and a file already
+        here is never replaced.
+        """
+        import shutil
+        from urllib.parse import quote
+        from . import presets
+        from .peer_transfer import staging_key
+
+        peer_id = str(self.store.settings.get("emulator_source_peer") or "")
+        peer, why = self._friend(peer_id) if peer_id else (None, "no emulator source chosen")
+        if peer is None:
+            return {"ok": False, "error": why, "copied": []}
+        bios_dir = Path(presets.get_directories(self.store.path.parent)["bios_dir"])
+        bios_dir.mkdir(parents=True, exist_ok=True)
+        copied, failed = [], []
+        for name in names or ():
+            name = Path(str(name)).name
+            if not name or (bios_dir / name).exists():
+                continue
+            staging = Path(self.store.path).parent / "peer-staging" / staging_key(peer.peer_id, "bios", name)
+            try:
+                query = f"bios={quote(name)}" + (f"&platform={quote(platform)}" if platform else "")
+                manifest = self._peer_manifest(peer, peer.addresses(), peer.headers(), query)
+                if manifest is None:
+                    raise ValueError(f"{peer.name} runs an older ROMarr")
+                job = {"id": "bios-" + staging.name[:8], "emulator": True, "title": name,
+                       "platform": "", "friend": peer.name, "filename": "", "bytes_done": 0,
+                       "bytes_total": 0, "percent": 0.0, "speed_bps": 0, "detail": ""}
+                staging.mkdir(parents=True, exist_ok=True)
+                staged, _ = self._pull_manifest(peer, job, peer.addresses(), peer.headers(),
+                                                manifest, staging, f"/api/v1/peer/shelf?{query}")
+                shutil.copy2(staged, bios_dir / name)
+                copied.append(name)
+            except Exception as err:  # noqa: BLE001
+                failed.append({"file": name, "error": str(err)})
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+        return {"ok": not failed, "copied": copied, "failed": failed}
+
+    def make_ready_to_play(self, platform_slug: str) -> dict:
+        """Set a system up so a copied game plays: emulator, core, settings and BIOS.
+
+        Emulators and BIOS come from the chosen linked ROMarr first (your own
+        server), and only then from the emulator's official downloads. A
+        system that is already set up is left as it is.
+        """
+        from . import presets
+
+        try:
+            presets.resolve_system(platform_slug)
+        except ValueError:
+            return {"ok": False, "status": "unsupported",
+                    "detail": "ROMarr has no emulator setup for this system yet"}
+        manager = self.runtime_manager()
+        readiness = manager.system_readiness(platform_slug)
+        if readiness.get("status") not in ("ready", "missing_bios"):
+            manager.setup_system(platform_slug, scanner=self.scan_installation)
+            readiness = manager.system_readiness(platform_slug)
+        bios = readiness.get("bios") or {}
+        wanted = [*(bios.get("missing") or ()),
+                  *(n for n in bios.get("optional") or () if n not in (bios.get("present") or ()))]
+        if wanted:
+            # Your own BIOS folder first (a share on this network), then the
+            # linked ROMarr chosen as the emulator source.
+            local = self.copy_bios_from_folder(wanted, platform_slug)
+            still = [n for n in wanted if n not in local.get("copied", ())]
+            if still and self.store.settings.get("emulator_source_peer"):
+                self.fetch_bios_from_source(still, platform_slug)
+            readiness = manager.system_readiness(platform_slug)
+        return {"ok": readiness.get("status") == "ready", "status": readiness.get("status", ""),
+                "detail": readiness.get("next_action", "")}
+
+    def ready_to_play_enabled(self) -> bool:
+        """Whether copied games get their emulator set up here (on by default on a desktop)."""
+        value = self.store.settings.get("ready_to_play_after_transfer")
+        if value is None:
+            return os.environ.get("ROMARR_DESKTOP") == "1"
+        return bool(value)
+
+    def set_emulator_source(self, peer_id: str) -> dict:
+        """Choose which linked ROMarr emulators are copied from (or none)."""
+        peer_id = str(peer_id or "")
+        if peer_id and peer_id not in self.federation.peers:
+            return {"ok": False, "error": "no such friend"}
+        self.store.settings["emulator_source_peer"] = peer_id
+        self.store.save()
+        return {"ok": True, "source": peer_id}
+
+    # -- save sync ------------------------------------------------------------
+
+    def save_folders(self):
+        """This device's save folders: the ones set on the Friends page, else ROMarr's own.
+
+        The defaults are where ROMarr's own RetroArch setup keeps saves and
+        save states, so a desktop set up by ROMarr syncs with no paths typed.
+        Without that setup, a RetroArch installed the usual way on Linux,
+        Windows, macOS or Android is used instead when one is found.
+        """
+        from . import presets
+        from .save_sync import SaveFolders, retroarch_config_folders, retroarch_folders
+        data = Path(self.store.path).parent
+        settings = self.store.settings
+        own = {"saves": Path(presets.get_directories(data)["saves_dir"]),
+               "states": data / "tools" / "retroarch" / "states"}
+        # The RetroArch ROMarr sets up (presets and the core manager both
+        # write this file) saves where its configuration says.
+        own.update(retroarch_config_folders(data / "tools" / "retroarch" / "romarr-retroarch.cfg"))
+        if not own["saves"].is_dir():
+            found = retroarch_folders(android=os.environ.get("ROMARR_ANDROID") == "1"
+                                      or host_platform.system() == "Android")
+            own = found[0] if found else own
+        roots = {
+            "saves": Path(str(settings.get("save_sync_saves_path") or own["saves"])),
+            "states": Path(str(settings.get("save_sync_states_path") or own["states"])),
+        }
+        with self._lock:
+            cached = getattr(self, "_save_folders", None)
+            if cached is None or cached.roots != roots:
+                cached = SaveFolders(roots, data)
+                self._save_folders = cached
+        return cached
+
+    def _save_sync_romm(self):
+        """The RomM this device syncs saves with: the first RomM library.
+
+        Only libraries that are set up now count. ``self.romm`` keeps the
+        last default even after its library is removed, so it is used only
+        before the library list has been read at all.
+        """
+        libraries = getattr(self, "game_libraries", None)
+        backends = ([backend for _cfg, backend in libraries] if libraries is not None
+                    else [self.romm])
+        for backend in backends:
+            if isinstance(backend, Romm) and backend.configured:
+                return backend
+        return None
+
+    def save_sync_remotes(self) -> tuple[list, list[str]]:
+        """The places this device syncs saves with, and notes on ones it cannot."""
+        from functools import partial
+        from .libraries import GaseousLibrary, RetromLibrary
+        from .save_sync import (UNSUPPORTED_LIBRARIES, FolderRemote, PeerRemote, RommRemote,
+                                romm_account, romm_ledger_salt)
+        settings = self.store.settings
+        remotes: list = []
+        notes: list[str] = []
+        for peer in list(self.federation.peers.values()):
+            if peer.kind == "romarr" and peer.confirmed and peer.sync_saves:
+                remotes.append(PeerRemote(peer, partial(self._peer_call, peer)))
+        if settings.get("save_sync_romm"):
+            romm = self._save_sync_romm()
+            if romm is None:
+                notes.append("RomM is switched on for save sync, but no RomM library is set up.")
+            else:
+                username = str(getattr(romm._config, "username", "") or "")
+                api_token = str(getattr(romm._config, "api_token", "") or "")
+                try:
+                    salt = romm_ledger_salt(Path(self.store.path).parent / "save-sync") \
+                        if api_token else b""
+                    account = romm_account(username, api_token, salt=salt)
+                except (OSError, ValueError):
+                    notes.append("RomM save sync is paused because its ledger salt could not be read. "
+                                 "Restore the original salt file from the save-sync backup.")
+                else:
+                    remotes.append(RommRemote(
+                        romm._config.base_url, romm.assets_token,
+                        timeout=romm._config.timeout, account=account))
+        share = str(settings.get("save_sync_share_folder") or "").strip()
+        if share:
+            remotes.append(FolderRemote(Path(share)))
+        backends = [backend for _cfg, backend in getattr(self, "game_libraries", None) or []]
+        kinds = {("gaseous" if isinstance(b, GaseousLibrary) else
+                  "retrom" if isinstance(b, RetromLibrary) else "") for b in backends + [self.romm]}
+        notes += [UNSUPPORTED_LIBRARIES[kind] for kind in ("gaseous", "retrom") if kind in kinds]
+        return remotes, notes
+
+    def _peer_call(self, peer, method: str, path_qs: str, data: bytes | None = None,
+                   headers: dict | None = None, read=None):
+        """One peer-facing request, home network first.
+
+        Returns the response, or with ``read`` the value ``read(response)``
+        gives for a streamed response. The body is read inside the loop, so a
+        home address that answers but stalls part way through the body is
+        given up for the next address, as one that never answers is.
+        """
+        import requests as _rq
+        from .federation import url_candidates
+
+        lan = set(url_candidates(peer.lan_url))
+        last = ""
+        for base in peer.addresses():
+            try:
+                response = _rq.request(method, base.rstrip("/") + path_qs,
+                                       headers={**peer.headers(), **(headers or {})}, data=data,
+                                       timeout=(3 if base in lan else 15, 120),
+                                       allow_redirects=False, stream=read is not None)
+            except _rq.RequestException as err:
+                last = str(err)
+                continue
+            if read is None:
+                return response
+            try:
+                return read(response)
+            except _rq.RequestException as err:
+                last = str(err)
+            finally:
+                response.close()
+        raise OSError(f"could not reach {peer.name}: {last}" if last
+                      else f"{peer.name} has no address to call")
+
+    def _save_sync_slot(self) -> threading.Lock:
+        with self._lock:
+            lock = getattr(self, "_save_sync_lock", None)
+            if lock is None:
+                lock = self._save_sync_lock = threading.Lock()
+        return lock
+
+    def save_sync_run(self, *, reserved: bool = False) -> dict:
+        """Sync this device's saves with every place it is set to sync with.
+
+        ``reserved`` means the caller already holds the one save sync slot
+        (:meth:`save_sync_start` takes it before starting its thread); the
+        slot is released here either way.
+        """
+        settings = self.store.settings
+        lock = self._save_sync_slot()
+        if not reserved:
+            if not settings.get("save_sync_enabled"):
+                return {"ok": False, "error": "Save sync is off on this device."}
+            if not lock.acquire(blocking=False):
+                return {"ok": False, "error": "Save sync is already running."}
+        try:
+            # The outcome is recorded before the slot is given back, so a pass
+            # that starts later never has its result overwritten by this one,
+            # and "not running" is only seen once this pass's result is in.
+            try:
+                result = self._save_sync_pass()
+            except Exception as err:  # noqa: BLE001 - reported on the Friends page
+                log.exception("save sync stopped")
+                result = {"ok": False, "error": f"Save sync stopped: {err}"}
+            self._save_sync_record(result)
+            return result
+        finally:
+            lock.release()
+
+    def _save_sync_pass(self) -> dict:
+        from .save_sync import Ledger, merge_reports, sync_once
+        settings = self.store.settings
+        if not settings.get("save_sync_enabled"):
+            return {"ok": False, "error": "Save sync is off on this device."}
+        remotes, notes = self.save_sync_remotes()
+        if not remotes:
+            return {"ok": False, "notes": notes,
+                    "error": "Choose a linked ROMarr, RomM or a shared folder to sync with."}
+        folders = self.save_folders()
+        ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json")
+        summary = merge_reports(sync_once(folders, remote, ledger) for remote in remotes)
+        summary["notes"] = notes
+        settings["save_sync_last"] = summary
+        self.store.save()
+        return {"ok": not summary["errors"], **summary}
+
+    def _save_sync_record(self, result: dict) -> None:
+        """Keep a pass that could not run for the Friends page; a pass that ran clears it."""
+        if "error" in result:
+            self._save_sync_failed(str(result["error"]))
+        elif self.store.settings.pop("save_sync_failed", None) is not None:
+            # Its own per-file errors are in save_sync_last.
+            self.store.save()
+
+    def save_sync_running(self) -> bool:
+        lock = getattr(self, "_save_sync_lock", None)
+        return bool(lock is not None and lock.locked())
+
+    def save_sync_start(self) -> dict:
+        """Run one save sync in the background; the Friends page polls for the result."""
+        if not self.store.settings.get("save_sync_enabled"):
+            return {"ok": False, "error": "Save sync is off on this device."}
+        remotes, notes = self.save_sync_remotes()
+        if not remotes:
+            # Said now, not after a background pass nobody is watching.
+            error = "Choose a linked ROMarr, RomM or a shared folder to sync with."
+            self._save_sync_failed(error)
+            return {"ok": False, "notes": notes, "error": error}
+        # Take the one slot before starting a thread, so starts that arrive
+        # together make one thread, not one each.
+        lock = self._save_sync_slot()
+        if not lock.acquire(blocking=False):
+            return {"ok": True, "started": False, "running": True,
+                    "message": "Save sync is already running."}
+        try:
+            threading.Thread(target=self._save_sync_worker, name="save-sync", daemon=True).start()
+        except BaseException:
+            lock.release()
+            raise
+        return {"ok": True, "started": True, "running": True,
+                "message": "Syncing game saves in the background."}
+
+    def _save_sync_worker(self) -> None:
+        """One background pass; :meth:`save_sync_run` records how it went."""
+        try:
+            self.save_sync_run(reserved=True)
+        except Exception:  # noqa: BLE001 - a background thread has nobody to raise to
+            log.exception("save sync stopped")
+
+    def _save_sync_failed(self, error: str) -> None:
+        self.store.settings["save_sync_failed"] = {"error": error, "at": time.time()}
+        self.store.save()
+
+    def _save_sync_summary(self) -> str:
+        # The scheduler runs every task on one thread; a slow linked device
+        # must not hold up the others, so the sync runs on its own thread.
+        result = self.save_sync_start()
+        if not result.get("ok"):
+            return str(result.get("error") or "Save sync did not start.")
+        failed = self.store.settings.get("save_sync_failed") or {}
+        if failed.get("error"):
+            return f"{result.get('message') or ''}; the last pass did not run: {failed['error']}"
+        last = self.store.settings.get("save_sync_last") or {}
+        before = (f"; last pass: {last.get('uploaded', 0)} sent, {last.get('downloaded', 0)} "
+                  f"received, {last.get('conflicts', 0)} conflicts") if last else ""
+        return str(result.get("message") or "") + before
+
+    def save_sync_status(self) -> dict:
+        """The save sync card on the Friends page."""
+        from .save_sync import folder_status
+        settings = self.store.settings
+        folders = self.save_folders()
+        _remotes, notes = self.save_sync_remotes()
+        return {
+            "enabled": bool(settings.get("save_sync_enabled")),
+            "running": self.save_sync_running(),
+            "folders": folder_status(folders.roots),
+            "saves_path": str(settings.get("save_sync_saves_path") or ""),
+            "states_path": str(settings.get("save_sync_states_path") or ""),
+            "romm": bool(settings.get("save_sync_romm")),
+            "romm_available": self._save_sync_romm() is not None,
+            "share_folder": str(settings.get("save_sync_share_folder") or ""),
+            "peers": [{"peer_id": p.peer_id, "name": p.name, "sync_saves": p.sync_saves,
+                       "share_saves": p.share_saves}
+                      for p in self.federation.peers.values() if p.kind == "romarr"],
+            "notes": notes,
+            "last": settings.get("save_sync_last") or {},
+            "failed": settings.get("save_sync_failed") or {},
+            "backups": folders.backups()[:200],
+        }
+
+    def save_sync_configure(self, body: dict) -> dict:
+        """Switch save sync on or off for this device and choose what it syncs with."""
+        updates: dict = {}
+        for key, setting in (("saves_path", "save_sync_saves_path"),
+                             ("states_path", "save_sync_states_path"),
+                             ("share_folder", "save_sync_share_folder")):
+            if body.get(key) is None:
+                continue
+            value = str(body.get(key) or "").strip()
+            if value and not Path(value).is_absolute():
+                return {"ok": False, "error": f"{value} is not a full folder path"}
+            if value and key == "share_folder" and not Path(value).is_dir():
+                return {"ok": False, "error": f"{value} cannot be reached from this device"}
+            updates[setting] = value
+        if body.get("enabled") is not None:
+            updates["save_sync_enabled"] = bool(body.get("enabled"))
+        if body.get("romm") is not None:
+            updates["save_sync_romm"] = bool(body.get("romm"))
+        missing = object()
+        previous = {key: self.store.settings.get(key, missing) for key in updates}
+        self.store.settings.update(updates)
+        try:
+            self.store.save(raise_on_error=True)
+        except OSError as err:
+            # Not saved, so not changed: the next start would read the old values.
+            for key, value in previous.items():
+                if value is missing:
+                    self.store.settings.pop(key, None)
+                else:
+                    self.store.settings[key] = value
+            return {"ok": False, "error": f"The settings could not be saved: {err}"}
+        return {"ok": True, **self.save_sync_status()}
+
+    def save_sync_restore(self, backup_id: str) -> dict:
+        """Put a kept copy of a save back, keeping the current one as a backup too."""
+        try:
+            return self.save_folders().restore(str(backup_id or ""))
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
+
+    def set_emulators_share_path(self, path: str) -> dict:
+        """Choose this server's emulators folder ("" finds `emulators/` in a library)."""
+        path = str(path or "").strip()
+        if path and not Path(path).is_dir():
+            return {"ok": False, "error": "that folder does not exist on this server"}
+        self.store.settings["emulators_share_path"] = path
+        self.store.save()
+        found = self.shared_emulators_dir()
+        return {"ok": True, "folder": str(found or "")}
+
+    def friend_transfer_retry(self, transfer_id: str) -> dict:
+        """Queue a failed transfer again. Files already received are kept."""
+        transfers, cancel_set = self._p2p_state()
+        with self._lock:
+            job = next((t for t in transfers if t["id"] == str(transfer_id or "")), None)
+            if job is None:
+                return {"ok": False, "error": "no such transfer"}
+            if job["state"] not in ("failed", "cancelled"):
+                return {"ok": False, "error": "only a failed or cancelled transfer can be retried"}
+            cancel_set.discard(job["id"])
+            job.update(state="queued", error="", speed_bps=0,
+                       detail=("Queued to resume" if job.get("resumable")
+                               else f"Queued from {job['friend']}"))
+        self._ensure_p2p_worker()
+        return {"ok": True, "job": dict(job)}
+
     def friend_fetch(self, peer_id: str, title: str, platform: str = "",
                      sha1: str = "", rom_id: str = "") -> dict:
         """Enqueue a direct P2P download of one game from a friend's server."""
@@ -9350,7 +11549,9 @@ class ROMarr:
 
     def _p2p_worker_loop(self) -> None:
         from . import lxc_update
+        from .peer_transfer import clear_stale_staging
 
+        clear_stale_staging(Path(self.store.path).parent / "peer-staging")
         transfers, cancel_set = self._p2p_state()
         while True:
             job = None
@@ -9376,145 +11577,314 @@ class ROMarr:
                         job["error"] = "An LXC update is switching builds. Try again when ROMarr is back."
 
     def _run_one_p2p_transfer(self, job: dict) -> None:
+        """Copy one game from a friend, resuming and checking every file.
+
+        A friend running this version of ROMarr answers a manifest request
+        with every file of the game, and each one is downloaded with resume
+        and checked against the friend's SHA-256 before the game is imported.
+        An older friend, or a RomM friend, sends one file the old way (still
+        resumable). Partial files stay in a staging folder named for the game
+        and the friend, so a failed or interrupted transfer picks up where it
+        stopped when it is retried -- even after a restart.
+        """
         import requests as _rq
         import shutil
         from urllib.parse import quote
         from .dat import hash_file
-        from .federation import url_candidates
+        from .peer_transfer import TransferCancelled, staging_key
 
         _, cancel_set = self._p2p_state()
         peer = self.federation.peers.get(job["peer_id"])
         if peer is None or not peer.confirmed:
             job["state"], job["error"] = "failed", "peer is no longer connected"
             return
-        candidates = url_candidates(peer.url)
-        if not candidates:
+        bases = peer.addresses()
+        if not bases:
             job["state"], job["error"] = "failed", "peer has no reachable URL"
             return
 
         romm_file = job.get("romm_file")
-        if romm_file:
-            qs = f"/api/roms/{romm_file['id']}/content/{quote(romm_file['filename'], safe='')}"
-        else:
-            qs = f"/api/v1/peer/shelf?download=1&title={quote(job['title'])}&platform={quote(job['platform'])}"
-            if job.get("sha1"):
-                qs += f"&sha1={quote(job['sha1'])}"
-        staging_dir = Path(self.store.path).parent / "peer-staging" / job["id"]
+        staging_dir = (Path(self.store.path).parent / "peer-staging"
+                       / staging_key(peer.peer_id, job["title"], job["platform"],
+                                     job.get("sha1", ""),
+                                     str((romm_file or {}).get("id") or "")))
+        finished = False
         try:
-            response = None
-            last_err = ""
             headers = self._romm_friend_client(peer)._headers() if romm_file else peer.headers()
             if romm_file and not headers.get("Authorization"):
                 raise ValueError("RomM refused the stored login")
-            for base in candidates:
-                try:
-                    r = _rq.get(base.rstrip("/") + qs, headers=headers, stream=True,
-                                timeout=(15, 120), allow_redirects=False)
-                except _rq.RequestException as exc:
-                    last_err = str(exc)
-                    continue
-                if r.status_code == 200:
-                    response = r
-                    break
-                try:
-                    msg = (r.json() or {}).get("error") or f"HTTP {r.status_code}"
-                except ValueError:
-                    msg = f"HTTP {r.status_code}"
-                r.close()
-                last_err = msg
-                if r.status_code in (401, 403, 404):
-                    break
-            if response is None:
-                job["state"] = "failed"
-                job["error"] = last_err or "could not download from friend"
-                job["detail"] = job["error"]
-                return
-
-            raw_name = (romm_file["filename"] if romm_file else
-                        response.headers.get("X-ROMarr-Filename") or f"{job['title']}.bin")
-            safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(raw_name).name).strip(" .") or "game.bin"
-            requested = job["platform"]
-            received = resolve(response.headers.get("X-ROMarr-Platform") or requested)
-            if received is None or (requested and received.slug != requested):
-                response.close()
-                raise ValueError("friend returned an invalid or different platform")
-            plat = received.slug
-            total = int(response.headers.get("Content-Length") or 0)
-            job["filename"] = safe_name
-            job["bytes_total"] = total
+            game_query = f"title={quote(job['title'])}&platform={quote(job['platform'])}"
+            if job.get("sha1"):
+                game_query += f"&sha1={quote(job['sha1'])}"
+            manifest = None if romm_file else self._peer_manifest(peer, bases, headers, game_query)
             staging_dir.mkdir(parents=True, exist_ok=True)
-            dest = staging_dir / safe_name
-
-            started = time.monotonic()
-            done = 0
-            try:
-                with dest.open("wb") as handle:
-                    for chunk in response.iter_content(chunk_size=262144):
-                        if job["id"] in cancel_set:
-                            response.close()
-                            job["state"] = "cancelled"
-                            job["detail"] = "Cancelled"
-                            return
-                        if not chunk:
-                            continue
-                        handle.write(chunk)
-                        done += len(chunk)
-                        elapsed = max(0.05, time.monotonic() - started)
-                        job["bytes_done"] = done
-                        job["speed_bps"] = int(done / elapsed)
-                        job["percent"] = round((done / total) * 100.0, 1) if total > 0 else 0.0
-                        job["detail"] = f"Downloading {safe_name} ({done // 1048576} MB)"
-            finally:
-                response.close()
-
-            # Refuse loose multi-file disc sheets (.cue/.gdi/.m3u) whose
-            # referenced tracks were not transferred, so we never publish an
-            # unbootable disc or falsely report `done`.
-            if dest.suffix.lower() in (".cue", ".gdi", ".m3u"):
-                from .selection import _cue_and_gdi_names, _playlist_names
-                raw_sheet = dest.read_text(encoding="utf-8", errors="replace")
-                refs = (_playlist_names(raw_sheet) if dest.suffix.lower() == ".m3u"
-                        else _cue_and_gdi_names(raw_sheet))
-                missing_tracks = [ref for ref in refs if not (staging_dir / Path(ref).name).is_file()]
-                if missing_tracks or not refs:
-                    sample = ", ".join(missing_tracks[:3]) if missing_tracks else "track files"
-                    job["state"] = "failed"
-                    job["error"] = (
-                        f"Incomplete multi-file disc sheet ({dest.suffix}): missing {sample}. "
-                        f"Ask your friend to convert to .chd/.iso or archive the set before P2P transfer."
-                    )
-                    job["detail"] = job["error"]
-                    return
+            os.utime(staging_dir)
+            if manifest is not None:
+                dest, plat = self._pull_manifest(peer, job, bases, headers, manifest,
+                                                 staging_dir, f"/api/v1/peer/shelf?{game_query}")
+            else:
+                dest, plat = self._pull_single(peer, job, bases, headers, staging_dir,
+                                               romm_file, game_query)
 
             expected_sha1 = job.get("sha1", "")
-            if expected_sha1:
+            if expected_sha1 and dest.is_file():
                 from .quarantine import raw_sha1
                 received_sha1 = raw_sha1(dest) if romm_file else hash_file(dest)["sha1"]
                 if received_sha1 != expected_sha1:
+                    dest.unlink(missing_ok=True)
                     raise ValueError("the received file does not match the requested SHA1")
             with self._lock:
                 if job["id"] in cancel_set:
                     job["state"], job["detail"] = "cancelled", "Cancelled"
+                    finished = True
                     return
                 job["state"] = "importing"
                 job["percent"] = 100.0
-                job["detail"] = f"Verifying & importing {safe_name}…"
+                job["detail"] = f"Verifying & importing {job['filename']}…"
+            # A game of several files (a disc and its tracks, a PC game
+            # folder) cannot pass the by-name identity check yet, which
+            # handles one file at a time. Every one of its files was checked
+            # against the owner's own SHA-256 on the way in, and the import
+            # below still scans it; so it is filed as the owner holds it.
+            identity = expected_sha1 or (
+                "owner-sha256" if manifest is not None and len(manifest.get("files") or ()) > 1
+                else "")
             adopted = self.adopt(str(dest), plat, force=False,
-                                 friend_request=(job["title"], job["friend"], expected_sha1))
+                                 friend_request=(job["title"], job["friend"], identity))
+            finished = True
             if adopted.get("ok"):
+                job["resumable"] = False
+                job["detail"] = f"Imported {job['filename']} from {job['friend']}"
+                if self.ready_to_play_enabled() and plat:
+                    job["detail"] += " · setting up the emulator…"
+                    try:
+                        setup = self.make_ready_to_play(plat)
+                    except Exception as err:  # noqa: BLE001 -- the game is imported either way
+                        setup = {"ok": False, "detail": f"emulator setup failed: {err}"}
+                    job["ready_to_play"] = bool(setup.get("ok"))
+                    job["detail"] = (f"Imported {job['filename']} from {job['friend']} · "
+                                     + ("ready to play" if setup.get("ok")
+                                        else (setup.get("detail") or "emulator not set up")))
                 job["state"] = "done"
-                job["detail"] = f"Imported {safe_name} from {job['friend']}"
             else:
                 refused = (adopted.get("refused") or [{}])[0]
                 job["state"] = "failed"
                 job["error"] = refused.get("reason") or adopted.get("reason") or adopted.get("error") or "Import refused"
                 job["detail"] = job["error"]
+        except TransferCancelled:
+            finished = True
+            job["state"], job["detail"] = "cancelled", "Cancelled"
         except Exception as exc:  # noqa: BLE001
             job["state"] = "failed"
             job["error"] = str(exc)
             job["detail"] = str(exc)
+            # Whatever arrived is kept, so Retry carries on from it.
+            job["resumable"] = staging_dir.is_dir() and any(staging_dir.rglob("*"))
         finally:
-            shutil.rmtree(staging_dir, ignore_errors=True)
+            if finished:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+
+    def _peer_get(self, peer, bases, headers, path_qs: str):
+        """GET one peer-facing URL, home network first. Returns the response or raises."""
+        import requests as _rq
+        from .federation import url_candidates
+
+        lan = set(url_candidates(peer.lan_url))
+        last = ""
+        for base in bases:
+            try:
+                return _rq.get(base.rstrip("/") + path_qs, headers=headers,
+                               timeout=(3 if base in lan else 15, 120),
+                               allow_redirects=False)
+            except _rq.RequestException as err:
+                last = str(err)
+        raise ValueError(f"could not reach {peer.name}: {last}" if last
+                         else f"could not reach {peer.name}")
+
+    def _peer_manifest(self, peer, bases, headers, game_query: str) -> dict | None:
+        """The friend's list of files for one game, or None for an older friend."""
+        response = self._peer_get(peer, bases, headers,
+                                  f"/api/v1/peer/shelf?manifest=1&{game_query}")
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        finally:
+            response.close()
+        if response.status_code == 401:
+            raise ValueError(f"{peer.name} refused the credential -- they may have "
+                             "removed you, or not confirmed you yet")
+        if response.status_code != 200:
+            raise ValueError((body or {}).get("error") if isinstance(body, dict) and body.get("error")
+                             else f"{peer.name} answered HTTP {response.status_code}")
+        if isinstance(body, dict) and isinstance(body.get("files"), list):
+            return body
+        # An older ROMarr ignores `manifest` and answers with its shelf.
+        return None
+
+    def _pull_manifest(self, peer, job, bases, headers, manifest: dict,
+                       staging_dir: Path, query_prefix: str) -> tuple[Path, str]:
+        """Download and check every file a manifest names. Returns what to import."""
+        import json as _json
+        import requests as _rq
+        import shutil
+        from urllib.parse import quote
+        from .federation import url_candidates
+        from .peer_transfer import (MAX_SET_FILES, download_to, safe_folder,
+                                    safe_relative, sha256_file)
+
+        _, cancel_set = self._p2p_state()
+        plat = ""
+        if not job.get("emulator"):
+            requested = job["platform"]
+            received = resolve(str(manifest.get("platform") or "") or requested)
+            if received is None or (requested and received.slug != requested):
+                raise ValueError("friend returned an invalid or different platform")
+            plat = received.slug
+        folder = safe_folder(manifest.get("folder") or "")
+        raw_files = manifest.get("files") or []
+        if not raw_files or len(raw_files) > MAX_SET_FILES:
+            raise ValueError("your friend's ROMarr sent an empty or oversized file list")
+        files = []
+        seen = set()
+        for row in raw_files:
+            rel = safe_relative(str((row or {}).get("path") or ""))
+            size = int((row or {}).get("size") or 0)
+            key = rel.as_posix().casefold()
+            if size < 0 or key in seen:
+                raise ValueError("your friend's ROMarr sent a malformed file list")
+            seen.add(key)
+            files.append((rel, size))
+        total = sum(size for _, size in files)
+        game_root = staging_dir / "game"
+        target_root = game_root / folder if folder else game_root
+        target_root.mkdir(parents=True, exist_ok=True)
+        verified_log = staging_dir / "verified.json"
+        try:
+            verified = set(_json.loads(verified_log.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            verified = set()
+        have = sum(size for rel, size in files if rel.as_posix() in verified)
+        free = shutil.disk_usage(staging_dir).free
+        if free < (total - have) + 256 * 1024 * 1024:
+            raise ValueError(f"not enough free space: this game needs {(total - have) // 1048576} MB "
+                             f"and {free // 1048576} MB is free")
+        label = folder or files[0][0].name
+        with self._lock:
+            job["filename"] = label
+            job["bytes_total"] = total
+        lan = set(url_candidates(peer.lan_url))
+        started = time.monotonic()
+        done_before = 0
+        for index, (rel, size) in enumerate(files, 1):
+            target = target_root.joinpath(*rel.parts)
+            if not target.resolve().is_relative_to(target_root.resolve()):
+                raise ValueError("unsafe file name in the transfer")
+            if rel.as_posix() in verified and target.is_file() and target.stat().st_size == size:
+                done_before += size
+                continue
+            file_query = f"{query_prefix}&file={quote(rel.as_posix())}"
+
+            def progress(done, _before=done_before, _name=rel.name, _index=index):
+                elapsed = max(0.05, time.monotonic() - started)
+                current = _before + done
+                job["bytes_done"] = current
+                job["speed_bps"] = int(max(0, current - have) / elapsed)
+                job["percent"] = round(current * 100.0 / total, 1) if total > 0 else 0.0
+                job["detail"] = (f"Downloading {_name} ({current // 1048576} MB"
+                                 + (f", file {_index} of {len(files)})" if len(files) > 1 else ")"))
+
+            download_to(_rq.get, peer.addresses(), file_query.replace("?", "?download=1&", 1),
+                        headers, target, size,
+                        cancelled=lambda: job["id"] in cancel_set, progress=progress,
+                        connect_timeout=lambda base: 3 if base in lan else 15)
+            response = self._peer_get(peer, peer.addresses(), headers,
+                                      file_query.replace("?", "?checksum=1&", 1))
+            try:
+                theirs = str((response.json() or {}).get("sha256") or "").lower()
+            except ValueError:
+                theirs = ""
+            finally:
+                response.close()
+            if response.status_code != 200 or len(theirs) != 64:
+                raise ValueError(f"{peer.name} could not confirm the checksum of {rel.name}")
+            if sha256_file(target) != theirs:
+                target.unlink(missing_ok=True)
+                raise ValueError(f"{rel.name} arrived damaged or changed on {peer.name}'s "
+                                 "server while copying; retry to fetch it again")
+            verified.add(rel.as_posix())
+            verified_log.write_text(_json.dumps(sorted(verified)), encoding="utf-8")
+            done_before += size
+        if folder:
+            return target_root, plat
+        return target_root.joinpath(*files[0][0].parts), plat
+
+    def _pull_single(self, peer, job, bases, headers, staging_dir: Path,
+                     romm_file, game_query: str) -> tuple[Path, str]:
+        """One file from a RomM friend or an older ROMarr, resumable."""
+        import requests as _rq
+        from urllib.parse import quote
+        from .federation import url_candidates
+        from .peer_transfer import download_to
+
+        _, cancel_set = self._p2p_state()
+        if romm_file:
+            qs = f"/api/roms/{romm_file['id']}/content/{quote(romm_file['filename'], safe='')}"
+        else:
+            qs = f"/api/v1/peer/shelf?download=1&{game_query}"
+        raw = staging_dir / "single.download"
+        lan = set(url_candidates(peer.lan_url))
+        started = time.monotonic()
+
+        def progress(done):
+            elapsed = max(0.05, time.monotonic() - started)
+            job["bytes_done"] = done
+            job["speed_bps"] = int(done / elapsed)
+            total = job.get("bytes_total") or 0
+            job["percent"] = round(done * 100.0 / total, 1) if total else 0.0
+            job["detail"] = f"Downloading {job.get('filename') or job['title']} ({done // 1048576} MB)"
+
+        meta_file = staging_dir / "single.json"
+        headers_seen = download_to(_rq.get, bases, qs, headers, raw, 0,
+                                   cancelled=lambda: job["id"] in cancel_set,
+                                   progress=progress,
+                                   connect_timeout=lambda base: 3 if base in lan else 15)
+        import json as _json
+        if headers_seen:
+            meta_file.write_text(_json.dumps({k: headers_seen.get(k, "") for k in
+                                              ("X-ROMarr-Filename", "X-ROMarr-Platform")}),
+                                 encoding="utf-8")
+        try:
+            meta = _json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        raw_name = (romm_file["filename"] if romm_file else
+                    meta.get("X-ROMarr-Filename") or f"{job['title']}.bin")
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(raw_name).name).strip(" .") or "game.bin"
+        requested = job["platform"]
+        received = resolve((meta.get("X-ROMarr-Platform") if not romm_file else "") or requested)
+        if received is None or (requested and received.slug != requested):
+            raise ValueError("friend returned an invalid or different platform")
+        game_dir = staging_dir / "game"
+        game_dir.mkdir(parents=True, exist_ok=True)
+        dest = game_dir / safe_name
+        os.replace(raw, dest)
+        job["filename"] = safe_name
+        # Refuse loose multi-file disc sheets (.cue/.gdi/.m3u) whose
+        # referenced tracks were not transferred, so we never publish an
+        # unbootable disc or falsely report `done`.
+        if dest.suffix.lower() in (".cue", ".gdi", ".m3u"):
+            from .selection import _cue_and_gdi_names, _playlist_names
+            raw_sheet = dest.read_text(encoding="utf-8", errors="replace")
+            refs = (_playlist_names(raw_sheet) if dest.suffix.lower() == ".m3u"
+                    else _cue_and_gdi_names(raw_sheet))
+            missing_tracks = [ref for ref in refs if not (game_dir / Path(ref).name).is_file()]
+            if missing_tracks or not refs:
+                sample = ", ".join(missing_tracks[:3]) if missing_tracks else "track files"
+                raise ValueError(
+                    f"Incomplete multi-file disc sheet ({dest.suffix}): missing {sample}. "
+                    f"Ask your friend to update ROMarr, or convert to .chd/.iso, before P2P transfer.")
+        return dest, received.slug
 
     def netplay_invite(self, peer_id: str, title: str,
                        platform: str = "") -> dict:
@@ -9613,8 +11983,12 @@ class ROMarr:
         statuses = Counter(m["status"] for m in meta if m.get("status"))
         games, _ = self._count_cache
         split = self.library_split()
+        try:
+            played = self.play_journal().summary()
+        except Exception:
+            played = {}
         return {
-            "version": VERSION,
+            "version": VERSION, "play_time": played,
             "update_available": self._update_check_view()["update_available"],
             "latest_version": self.store.settings.get("_latest_version", ""),
             "uptime_seconds": int(time.monotonic() - self._started),
@@ -9635,6 +12009,136 @@ class ROMarr:
             "rated": len(ratings),
             "average_rating": round(sum(ratings) / len(ratings), 1) if ratings else None,
         }
+
+    # -- 1.30.0: shared cache, stats card, leaderboard, DBI, artwork ------
+
+    def configure_shared_cache(self) -> None:
+        """Point the shared cache at the Redis in settings, or at memory (#583)."""
+        from . import shared_cache
+        settings = self.store.settings
+        shared_cache.shared().configure(str(settings.get("redis_url") or ""),
+                                        str(settings.get("redis_password") or ""))
+
+    def storage_status(self) -> dict:
+        """Where state lives and which cache answers, for the Status page."""
+        from . import shared_cache, state_db
+        database = getattr(self.store, "database", None)
+        return {"state": state_db.describe(database.url if database is not None else None),
+                "state_env": state_db.ENV_VAR,
+                "cache": shared_cache.shared().status()}
+
+    def stats_summary(self) -> dict:
+        """The counts the stats card and the leaderboard show (#582, #585)."""
+        from .stats_card import summary
+        stats = self.stats()
+        return summary(stats, stats.get("play_time"), name=self.federation.name)
+
+    def stats_card_svg(self, theme: str = "dark") -> str:
+        from .stats_card import render_svg
+        return render_svg(self.stats_summary(), theme=theme)
+
+    def peer_stats(self, peer) -> tuple[dict | None, str]:
+        """The summary a confirmed friend may see, only when sharing is on."""
+        if not self.store.settings.get("share_stats_with_friends"):
+            return None, "this server does not share its stats"
+        if not getattr(peer, "confirmed", True):
+            return None, "this friendship is not confirmed yet"
+        card = self.stats_summary()
+        card.pop("top_platforms", None)
+        return card, ""
+
+    def leaderboard(self, sort: str = "completed") -> dict:
+        """This server and each linked friend, ranked (#585).
+
+        Friends are asked in parallel with a short timeout, so one server
+        that is off for the night costs a few seconds, not the page. A
+        friend that does not share or does not answer is listed without
+        numbers rather than left out, so the operator can see why.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from .stats_card import leaderboard
+        me = dict(self.stats_summary(), shared=True, me=True)
+        me.pop("top_platforms", None)
+        peers = [p for p in self.federation.peers.values()
+                 if getattr(p, "confirmed", False)][:50]
+
+        def ask(peer):
+            body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf?stats=1", timeout=6)
+            row = {"name": peer.name, "peer_id": peer.peer_id, "shared": False, "me": False}
+            if isinstance(body, dict) and isinstance(body.get("stats"), dict):
+                stats = body["stats"]
+                for key in ("games", "completed", "playing", "platforms", "imported"):
+                    try:
+                        row[key] = max(0, int(stats.get(key) or 0))
+                    except (TypeError, ValueError):
+                        row[key] = 0
+                try:
+                    row["hours"] = max(0.0, round(float(stats.get("hours") or 0), 1))
+                except (TypeError, ValueError):
+                    row["hours"] = 0.0
+                row["shared"] = True
+            else:
+                row["note"] = err or "not shared"
+            return row
+
+        rows = [me]
+        if peers:
+            with ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+                rows.extend(pool.map(ask, peers))
+        return {"sort": sort, "items": leaderboard(rows, sort=sort),
+                "sharing": bool(self.store.settings.get("share_stats_with_friends"))}
+
+    def dbi_status(self) -> dict:
+        from . import dbi_usb
+        return dbi_usb.server().status()
+
+    def dbi_start(self, body) -> dict:
+        """Offer Switch files to DBI over USB (#581), confined to the Switch library."""
+        from . import dbi_usb
+        from .path_guard import confined
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        roots = self._switch_roots()
+        platform = str(body.get("platform") or "switch")
+        if platform not in roots:
+            raise ValueError("platform must be switch or switch-2")
+        root = roots[platform]
+        names = body.get("files")
+        if not isinstance(names, list) or not names:
+            raise ValueError("Supply files: a list of NSP, NSZ, XCI or XCZ files in the library")
+        paths = []
+        for name in names[:500]:
+            try:
+                path = Path(confined(str(root / str(name)), [str(root)]))
+            except ValueError:
+                raise PermissionError("that file is outside the Switch library") from None
+            if not path.is_file():
+                raise ValueError(f"{Path(str(name)).name} does not exist")
+            paths.append(path)
+        try:
+            return dbi_usb.server().start(paths)
+        except (ImportError, OSError) as err:
+            raise ValueError("USB is not available here: install pyusb and libusb "
+                             f"({type(err).__name__})") from None
+
+    def dbi_stop(self) -> dict:
+        from . import dbi_usb
+        return dbi_usb.server().stop()
+
+    def game_art_svg(self, platform: str, title: str, layout: str,
+                     fetch=None) -> str:
+        """One game's art at a frontend's size (#584), from its stored cover."""
+        from . import art_compose
+        title = str(title or "").strip()
+        if not title:
+            raise ValueError("Supply title")
+        if layout not in art_compose.LAYOUTS:
+            raise ValueError("layout must be one of " + ", ".join(art_compose.LAYOUTS))
+        identity = self._stored_identity(platform, title)
+        image = art_compose.cover_bytes(str(identity.get("cover_url") or ""), fetch)
+        found = resolve(platform) if platform else None
+        label = found.name if found is not None else platform
+        return art_compose.compose(identity.get("title") or title, label, layout, image)
 
     #: One audit at a time; the state the UI polls.
     _audit_state: dict = {}
@@ -10031,6 +12535,9 @@ class ROMarr:
         on every sweep -- hammering indexers for games that were not there
         this morning is how trackers hand out bans.
         """
+        if auto and not self._automatic_downloads_allowed():
+            return {"searched": 0, "grabbed": 0, "skipped": 0, "skipped_in_flight": 0,
+                    "message": "Automatic downloads are off."}
         searched = grabbed_count = skipped = skipped_in_flight = 0
         for item in list(self.store.wanted):
             if not item.monitored:
@@ -10068,6 +12575,8 @@ class ROMarr:
         between missing-search sweeps: a release that appears an hour after
         you asked is grabbed within the hour, not at the next sweep.
         """
+        if not self._automatic_downloads_allowed():
+            return "Automatic downloads are off."
         if not self.store.wanted:
             return "nothing wanted, nothing to match"
         wanted = [w for w in self.store.wanted if w.monitored]
@@ -10969,31 +13478,28 @@ class ROMarr:
         from urllib.parse import urlsplit
 
         targets: dict[str, dict] = {}
-        env_user = str(self._env.get("LIBRARY_USERNAME") or self._env.get("ROMM_USERNAME") or "")
-        env_pass = str(self._env.get("LIBRARY_PASSWORD") or self._env.get("ROMM_PASSWORD") or "")
-        env_key = str(self._env.get("LIBRARY_API_KEY") or self._env.get("ROMM_API_TOKEN") or "")
-
         def register(raw_url: str, cfg: dict | None = None) -> None:
-            b = urlsplit(str(raw_url or "").strip())
-            if b.scheme not in ("http", "https") or not b.netloc:
+            if library_credential_origin(raw_url) is None:
                 return
-            origin = f"{b.scheme}://{b.netloc}"
-            c = cfg or {}
-            existing = targets.get(origin) or {}
-            username = str(c.get("username") or existing.get("username") or env_user)
-            password = str(c.get("password") or existing.get("password") or env_pass)
-            api_key = str(c.get("api_key") or existing.get("api_key") or env_key)
-            if username == "********":
-                username = existing.get("username") or env_user
-            if password == "********":
-                password = existing.get("password") or env_pass
-            if api_key == "********":
-                api_key = existing.get("api_key") or env_key
+            url = urlsplit(raw_url.strip())
+            origin = f"{url.scheme}://{url.netloc}"
+            if origin in targets:
+                return
+            profile = cfg or {}
+            kind = str(profile.get("type") or "").strip().lower()
+
+            def credential(key: str) -> str:
+                value = str(profile.get(key) or "")
+                return "" if value == "********" else value
+
             targets[origin] = {
                 "origin": origin,
-                "username": username,
-                "password": password,
-                "api_key": api_key,
+                "profile_id": str(profile.get("id") or ""),
+                "profile_target": raw_url.strip().rstrip("/"),
+                "type": kind,
+                "username": "" if kind == "jellyemu" else credential("username"),
+                "password": "" if kind == "jellyemu" else credential("password"),
+                "api_key": credential("api_key"),
             }
 
         for cfg in self.store.list_items("libraries"):
@@ -11002,22 +13508,88 @@ class ROMarr:
             base = str(cfg.get("url") or "") or str(
                 getattr(getattr(backend, "_config", None), "base_url", "") or "")
             register(base, cfg)
-        for extra in (
-            getattr(self, "ggrequestz_url", ""),
-            self.store.settings.get("_romm_url", ""),
-            self._env.get("ROMM_URL", ""),
-            self._env.get("ROMM_PUBLIC_URL", ""),
-            self._env.get("GGREQUESTZ_URL", ""),
-        ):
-            if extra:
-                register(str(extra))
+
+        # Legacy environment authentication belongs only to its explicitly
+        # configured RomM origin; never borrow it for a distinct library/alias.
+        romm = str(self._env.get("ROMM_URL") or "")
+        generic_origin = library_credential_origin(self._env.get("LIBRARY_URL"))
+        romm_origin = library_credential_origin(romm)
+        use_generic = (self.initial_library_kind == "romm" and romm_origin is not None
+                       and generic_origin == romm_origin)
+        register(romm, {
+            "type": "romm",
+            "username": (self._env.get("LIBRARY_USERNAME") if use_generic else "") or self._env.get("ROMM_USERNAME"),
+            "password": (self._env.get("LIBRARY_PASSWORD") if use_generic else "") or self._env.get("ROMM_PASSWORD"),
+            "api_key": (self._env.get("LIBRARY_API_KEY") if use_generic else "") or self._env.get("ROMM_API_TOKEN"),
+        })
+        register(str(self._env.get("ROMM_PUBLIC_URL") or ""))
+        register(str(getattr(self, "ggrequestz_url", "") or self._env.get("GGREQUESTZ_URL") or ""),
+                 {"type": "ggrequestz"})
         def on_moveweight(url: str) -> bool:
-            host = (urlsplit(url).hostname or "") if "://" in url else ""
-            return host == "moveweight.com" or host.endswith(".moveweight.com")
+            origin = library_credential_origin(url)
+            return origin is not None and (origin[1] == "moveweight.com" or origin[1].endswith(".moveweight.com"))
 
         if on_moveweight(str(self._env.get("GGREQUESTZ_URL", ""))) or on_moveweight(str(self._env.get("ROMM_URL", ""))):
             register("https://romm.moveweight.com")
         return targets
+
+    def _prune_portal_sessions(self) -> None:
+        """Retire changed/deleted jars; old in-flight requests keep only their retired object."""
+        with self._metadata_lock:
+            if not self._portal_sessions:
+                return
+            targets = self._portal_targets()
+            now = time.monotonic()
+            for origin, jar in list(self._portal_sessions.items()):
+                current = targets.get(origin)
+                if (current is None or now >= jar.expires_at
+                        or not jar.profile.matches(_PortalProfileScope.from_profile(current))):
+                    del self._portal_sessions[origin]
+
+    def _portal_auth_context(self, origin: str, *, expected: dict | None = None,
+                             create: bool = False) -> tuple[dict | None, requests.Session | None]:
+        """Atomically admit a portal request against the current saved profile and its jar."""
+        with self._metadata_lock:
+            current = self._portal_targets().get(origin)
+            if current is None:
+                return None, None
+            profile = _PortalProfileScope.from_profile(current)
+            if expected is not None and not profile.matches(_PortalProfileScope.from_profile(expected)):
+                return None, None
+            old = self._portal_sessions.get(origin)
+            now = time.monotonic()
+            if old is not None and now < old.expires_at and old.profile.matches(profile):
+                return current, old.session
+            if old is not None:
+                del self._portal_sessions[origin]
+            if not create:
+                return current, None
+            session = requests.Session()
+            adapter = requests.adapters.HTTPAdapter(pool_connections=64, pool_maxsize=64, max_retries=3)
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            self._portal_sessions[origin] = _PortalCookieJar(profile, session, now + _PORTAL_JAR_MAX_AGE)
+            return current, session
+
+    #: RomM's own save, state and device-sync API. Argosy keeps its saves
+    #: there, so these calls always go to RomM when one is set up.
+    ROMM_SAVE_PATHS = ("/api/saves", "/api/states", "/api/sync", "/api/devices",
+                       "/api/play_sessions")
+
+    def _romm_origin_for(self, sub_path: str, targets: dict) -> str:
+        """The RomM origin a save or device-sync call must go to, or "".
+
+        The portal shell follows whichever library was opened last, so with
+        RomM and Gaseous (or Retrom) both set up, Argosy's save uploads could
+        otherwise land on a server that has no save API, and fail.
+        """
+        from urllib.parse import urlsplit
+        if not str(sub_path or "").startswith(self.ROMM_SAVE_PATHS):
+            return ""
+        romm = self._save_sync_romm()
+        base = urlsplit(str(getattr(getattr(romm, "_config", None), "base_url", "") or ""))
+        origin = f"{base.scheme}://{base.netloc}" if base.scheme and base.netloc else ""
+        return origin if origin in targets else ""
 
     def active_portal_url(self) -> str:
         """The currently active portal origin, or the first configured library origin."""
@@ -11032,7 +13604,8 @@ class ROMarr:
         return ""
 
     @staticmethod
-    def _inject_portal_shim(html_bytes: bytes, origin: str, initial_path: str = "/") -> bytes:
+    def _inject_portal_shim(html_bytes: bytes, origin: str, initial_path: str = "/", *,
+                            track_play: bool = False) -> bytes:
         """Inject a same-origin history + fetch/XHR rewrite shim into proxied HTML."""
         try:
             text = html_bytes.decode("utf-8", errors="replace")
@@ -11076,6 +13649,7 @@ class ROMarr:
             "var relay=new URL(PROXY+encodeURIComponent(u.pathname+u.search),location.origin);"
             "relay.protocol=location.protocol==='https:'?'wss:':'ws:';a[0]=relay.href;}"
             "}catch(e){}return Reflect.construct(c,a,n);}});}"
+            + (portal_player.PLAY_TRACKER if track_play else "")
             + portal_player.PLAYER_SHIM
             + "})();</script>"
         )
@@ -11144,6 +13718,9 @@ class ROMarr:
                             wanted = _orig
                             break
 
+        if not explicit_url:
+            wanted = self._romm_origin_for(sub_path, targets) or wanted
+
         # Standalone ROMarr local emulation & Argosy fallback response when no external library is configured
         if not wanted or not targets:
             if sub_path.startswith("/api/heartbeat"):
@@ -11158,9 +13735,11 @@ class ROMarr:
                         "libretro_api_enabled": True,
                         "steam_grid_db_enabled": True
                     },
+                    # No RomM behind this ROMarr, so there is nowhere for
+                    # Argosy to keep saves: say so rather than let uploads fail.
                     "SAVE_SYNC": {
-                        "enabled": True,
-                        "snapshots_enabled": True
+                        "enabled": False,
+                        "snapshots_enabled": False
                     }
                 }
                 return 200, "application/json", json.dumps(payload).encode("utf-8")
@@ -11209,6 +13788,7 @@ class ROMarr:
         if explicit_url:
             self._active_portal_url = origin
         creds = targets[origin]
+        is_jellyfin = creds.get("type") == "jellyemu"
         sub_path = str(path or "").strip()
         if not sub_path:
             sub_path = parts.path or "/"
@@ -11219,42 +13799,25 @@ class ROMarr:
         if has_unsafe_path_segments(sub_path):
             return 400, "application/json", b'{"error":"invalid path"}'
 
-        sessions = getattr(self, "_portal_sessions", None)
-        if sessions is None:
-            sessions = {}
-            self._portal_sessions = sessions
-        session = sessions.get(origin)
-        if session is None:
+        if with_credentials:
+            current, session = self._portal_auth_context(origin, expected=creds, create=True)
+            if current is None or session is None:
+                return 403, "application/json", b'{"error":"library configuration changed"}'
+            creds = current
+        else:
+            # A fresh session must not include the signed-in library's cookies.
             session = _requests.Session()
-            adapter = _requests.adapters.HTTPAdapter(
-                pool_connections=64,
-                pool_maxsize=64,
-                max_retries=3,
-            )
-            session.mount("http://", adapter)
-            session.mount("https://", adapter)
-            sessions[origin] = session
 
         auth = None
-        if with_credentials:
-            if creds.get("username") and creds.get("password"):
-                auth = (creds["username"], creds["password"])
-            session.auth = auth
-        else:
-            # A fresh session: no stored credential and none of the signed-in
-            # library session's cookies. trust_env=False also stops requests
-            # from reading ~/.netrc, which would otherwise attach Basic auth
-            # for the library host; proxies and the CA bundle the environment
-            # configures are carried over explicitly.
-            session = _requests.Session()
-            session.trust_env = False
-            # get_environ_proxies applies NO_PROXY for this exact URL, as the
-            # environment-trusting session would have.
-            session.proxies.update(
-                _requests.utils.get_environ_proxies(origin + sub_path))
-            bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
-            if bundle:
-                session.verify = bundle
+        if with_credentials and not is_jellyfin and creds.get("username") and creds.get("password"):
+            auth = (creds["username"], creds["password"])
+        # Use only credentials chosen for this profile, not an ambient netrc.
+        # Preserve the operator's configured proxies and trust store.
+        session.trust_env = False
+        session.proxies.update(_requests.utils.get_environ_proxies(origin + sub_path))
+        bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
+        if bundle:
+            session.verify = bundle
 
         headers: dict[str, str] = {}
         if content_type:
@@ -11264,27 +13827,47 @@ class ROMarr:
         if range_header:
             headers["Range"] = range_header
         if with_credentials and creds.get("api_key") and not auth:
-            headers["X-Api-Key"] = creds["api_key"]
-            headers["X-Emby-Token"] = creds["api_key"]
-            headers["Authorization"] = f"Bearer {creds['api_key']}"
+            if is_jellyfin:
+                try:
+                    headers.update(jellyfin_auth_headers(creds["api_key"]))
+                except ValueError:
+                    return 400, "application/json", b'{"error":"invalid Jellyfin credential"}'
+                auth = preserve_jellyfin_auth
+            else:
+                headers["X-Api-Key"] = creds["api_key"]
+                headers["X-Emby-Token"] = creds["api_key"]
+                headers["Authorization"] = f"Bearer {creds['api_key']}"
         csrf = session.cookies.get("romm_csrftoken") if with_credentials else None
         if csrf:
             headers["X-CSRFToken"] = csrf
 
         upstream_url = origin + sub_path
         try:
-            response = session.request(
-                method.upper(),
-                upstream_url,
-                data=body if method.upper() in ("POST", "PUT", "PATCH", "DELETE") else None,
-                headers=headers,
-                auth=auth,
-                timeout=30,
-                allow_redirects=True,
-                stream=True,
-            )
-        except _requests.RequestException as err:
-            log.warning("portal proxy fetch failed for %s: %s", upstream_url, err)
+            upstream_method = method.upper()
+            payload = body if upstream_method in ("POST", "PUT", "PATCH", "DELETE") else None
+            for hop in range(6):
+                response = session.request(
+                    upstream_method, upstream_url, data=payload, headers=headers, auth=auth,
+                    timeout=30, allow_redirects=False, stream=True,
+                )
+                status = response.status_code
+                if status not in (301, 302, 303, 307, 308):
+                    break
+                location = response.headers.get("Location")
+                response.close()
+                if not location or hop == 5 or (is_jellyfin and upstream_method not in ("GET", "HEAD")):
+                    return 502, "application/json", b'{"error":"unsupported library redirect"}'
+                redirected = urljoin(upstream_url, location)
+                if library_credential_origin(redirected) != library_credential_origin(origin):
+                    return 502, "application/json", b'{"error":"library redirected outside its configured origin"}'
+                if (status in (302, 303) and upstream_method != "HEAD") or (status == 301 and upstream_method == "POST"):
+                    upstream_method = "GET"
+                if status not in (307, 308):
+                    payload = None
+                    headers.pop("Content-Type", None)
+                upstream_url = redirected
+        except (ValueError, _requests.RequestException) as err:
+            log.warning("library portal fetch failed: %s", type(err).__name__)
             return 502, "application/json", b'{"error":"library unreachable"}'
         with response:
             ctype = response.headers.get("Content-Type") or "application/octet-stream"
@@ -11293,7 +13876,10 @@ class ROMarr:
                 final_path = urlsplit(str(getattr(response, "url", "") or "")).path
                 is_jf_web = final_path.startswith("/web/") or final_path == "/web"
                 effective_path = final_path if is_jf_web else sub_path
-                raw = self._inject_portal_shim(raw, origin, effective_path)
+                if self._play_time_enabled() and with_credentials:
+                    raw = self._inject_portal_shim(raw, origin, effective_path, track_play=True)
+                else:
+                    raw = self._inject_portal_shim(raw, origin, effective_path)
                 ctype = "text/html; charset=utf-8"
                 if response.status_code == 200 and is_jf_web:
                     import re as _re
@@ -11591,7 +14177,14 @@ class ROMarr:
             return self.search_missing()
         if name == "ImportCompleted":
             done = self.import_finished()
-            return {"imported": done, "message": f"Imported {len(done)}"}
+            waiting = [r for r in done if r.get("waiting")]
+            message = f"Imported {len(done) - len(waiting)}"
+            if waiting:
+                # A repack still unpacking or waiting for its scan has not
+                # imported. With automatic import off, nothing else will.
+                message += (f"; {len(waiting)} still unpacking or waiting for a malware "
+                            "scan, run Import completed again later")
+            return {"imported": done, "message": message}
         if name == "RssSync":
             return {"message": self.rss_sync()}
         if name == "FailedDownloads":
@@ -11627,6 +14220,12 @@ class ROMarr:
             return {"message": msg + ("; " + ", ".join(failed) if failed else "")}
         if name == "Decompress":
             return self.decompress_batch()
+        if name == "SaveSync":
+            started = self.save_sync_start()
+            if not started.get("ok"):
+                return {"error": started.get("error") or "Save sync did not start."}
+            return {"message": started.get("message") or "Syncing game saves.",
+                    "running": True}
         return {"error": f"unknown command: {name}"}
 
     def decompress_batch(self, directory: str = "", *,
@@ -11725,6 +14324,285 @@ class ROMarr:
             raise ValueError(detail)
 
         return scan_staged
+
+    @staticmethod
+    def _download_stamp(path: Path) -> tuple | None:
+        """A cheap mark that changes when a finished download's files do.
+
+        The size and mtime of the path and of every entry under it: directory
+        listings only, never a read of the files themselves. None, so the row
+        is always processed, when the tree is too big to list cheaply.
+        """
+        try:
+            st = path.stat()
+            marks = [("", st.st_size, st.st_mtime_ns)]
+            pending = [path] if path.is_dir() else []
+            while pending:
+                folder = pending.pop()
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        # On Windows a listing reports each entry's size and
+                        # times from the parent folder's index, which NTFS
+                        # refreshes lazily, so two sweeps of an untouched tree
+                        # could disagree. A real stat there reads the entry
+                        # itself; elsewhere the listing's stat already is one.
+                        est = (os.lstat(entry.path) if os.name == "nt"
+                               else entry.stat(follow_symlinks=False))
+                        rel = os.path.relpath(entry.path, path)
+                        marks.append((rel, est.st_size, est.st_mtime_ns))
+                        if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:
+                            return None
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+        except OSError:
+            return None
+        return tuple(sorted(marks))
+
+    _DOWNLOAD_STAMP_MAX = 5000
+
+    def _forget_review_stamp(self, queue_item, path: Path) -> None:
+        """Make the next sweep process this row again, as after a failed scan."""
+        stamps = getattr(self, "_review_stamps", None)
+        if stamps and queue_item is not None:
+            stamps.pop((queue_item.download_client, queue_item.download_id,
+                        queue_item.release, queue_item.game, str(path)), None)
+
+    def _review_unchanged(self, queue_item, path: Path) -> bool:
+        """Whether a row waiting for review can skip this sweep.
+
+        True only for an import-review row with no review answer yet whose
+        download looks exactly as it did last sweep. The first sweep after a
+        change always runs, so a new file still gets a fresh preview.
+        """
+        if (queue_item is None or queue_item.state != "import-review"
+                or queue_item.import_intent):
+            return False
+        stamps = getattr(self, "_review_stamps", None)
+        if stamps is None:
+            stamps = self._review_stamps = {}
+        key = (queue_item.download_client, queue_item.download_id,
+               queue_item.release, queue_item.game, str(path))
+        stamp = self._download_stamp(path)
+        if stamp is not None and stamps.get(key) == stamp:
+            return True
+        stamps[key] = stamp
+        return False
+
+    #: Settings that turn on a malware scanner. An unpacked repack is only
+    #: ever imported after one of them has judged it.
+    _SCANNER_KEYS = ("clamav_enabled", "scanner_defender_enabled",
+                     "scanner_mwm_enabled", "scanner_vt_enabled")
+
+    #: Repack unpacks that may run at once, each on its own worker thread.
+    UNPACK_WORKERS = 1
+
+    def _unpack_jobs(self) -> repack_unpack.UnpackJobs:
+        """The background unpack jobs (made on first use)."""
+        jobs = getattr(self, "_unpack_job_table", None)
+        if jobs is None:
+            jobs = self._unpack_job_table = repack_unpack.UnpackJobs(self.UNPACK_WORKERS)
+        return jobs
+
+    def _unpack_repack(self, path: Path, name: str, platform, queue_item, target_cfg, *,
+                       notify=None, members=None) -> tuple:
+        """Unpack a finished FitGirl or DODI repack, when the operator opted in.
+
+        Returns `(folder, None)` to import the unpacked game folder instead of
+        the download, `(None, None)` to import the download as before, or
+        `(None, result)` when the import stops: the unpack is still running on
+        its background worker, or every worker is busy (the download waits for
+        a later sweep), an enabled scanner could not judge the unpacked files
+        (it waits too), or found something in them (refused as the release's
+        fault). See `repack_unpack` for how the unpack is done and what it
+        cannot read.
+
+        The unpack never runs inside the sweep: the sweep holds the collection
+        lock, and an unpack can take hours. `members` limits the unpack to the
+        files the download client reported.
+        """
+        # One snapshot for the whole unpack: a settings change made while the
+        # tools run must not turn the scan below into a no-op.
+        with self.store._lock:
+            settings = dict(self.store.settings)
+        if (not settings.get(repack_unpack.SETTING)
+                or getattr(platform, "media", "") != "digital" or not path.is_dir()):
+            return None, None
+        if queue_item is not None and (queue_item.import_intent
+                                       or queue_item.state == "import-review"):
+            # Queue reviews the download as it is, the installer set, and its
+            # confirmation token is over that tree. A row waiting for that
+            # review, or one already confirmed, imports the installer set, so
+            # the tree confirmed is always the tree imported.
+            return None, None
+        release = str(getattr(queue_item, "release", "") or "")
+        who = repack_unpack.repacker(name, release, path.name,
+                                     indexer=str(getattr(queue_item, "indexer", "") or ""))
+        if who is None:
+            return None, None
+        game = (getattr(queue_item, "game", "") or name) if queue_item is not None else name
+
+        def skipped(reason: str) -> tuple:
+            log.info("%s was not unpacked: %s", name, reason)
+            self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                    release=release or name,
+                                    detail=f"Not unpacked ({reason}); ROMarr will import "
+                                           "the installer set instead"))
+            return None, None
+
+        root = platform_dir(self.library_root(target_cfg), platform,
+                            layout=self.library_layout(target_cfg),
+                            platform_folders=self.platform_folders(target_cfg))
+        client = str(getattr(queue_item, "download_client", "") or "")
+        # The client is part of the key: two clients can report the same
+        # torrent, by the same id, at the same path.
+        key = repack_unpack.staging_key(
+            str(path), release, client, str(getattr(queue_item, "download_id", "") or ""))
+        owner = (client, str(getattr(queue_item, "download_id", "") or ""), release, str(path))
+        jobs = self._unpack_jobs()
+        seen = getattr(self, "_unpack_seen", None)
+        if seen is None:
+            seen = self._unpack_seen = set()
+        seen.add(key)
+        if not any(settings.get(key) for key in self._SCANNER_KEYS):
+            # Checked against this sweep's snapshot, so scanners turned off
+            # while an unpack ran mean its files are never imported unscanned.
+            # A finished job's folder is removed with this sweep's stages.
+            if jobs.busy(key):
+                return None, self._unpack_waiting(
+                    queue_item, path, name, "unpacking the repack in the background; "
+                                            "it imports on a later sweep")
+            done = jobs.finish(key, owner)
+            if done is not None and done.stage is not None:
+                self._stage_for_removal(done.stage)
+            return skipped("turn on a malware scanner first, because unpacked "
+                           "files are always scanned before import")
+        job = jobs.get(key, owner)
+        if job is None:
+            member_list = list(members) if members is not None else None
+            job = jobs.start(key, owner, lambda: repack_unpack.unpack(
+                path, root, key=key, name=path.name, members=member_list), stage=root / key)
+            if job is None:
+                return None, self._unpack_waiting(
+                    queue_item, path, name, "waiting for the unpacker: another repack "
+                                            "is being unpacked")
+            log.info("%s: unpacking the repack in the background", name)
+        if job.state == "running":
+            return None, self._unpack_waiting(
+                queue_item, path, name, "unpacking the repack in the background; "
+                                        "it imports on a later sweep")
+        # The stage the job wrote, even if the library has moved since.
+        stage = job.stage or root / key
+
+        def collect() -> None:
+            """Take the job out of the table; its stage goes with this sweep."""
+            jobs.finish(key, owner)
+            self._stage_for_removal(stage)
+
+        if job.state != "done" or job.folder is None:
+            collect()
+            return skipped(job.reason or "the unpack did not finish")
+        folder = job.folder
+        if queue_item is not None:
+            # Reserve the row for the unpacked tree before the scan. Queue
+            # refuses a confirmation while it is reserved, and one saved
+            # before this point sends the row to the next sweep, so the tree
+            # confirmed is always the tree imported.
+            with self._lock:
+                if queue_item.import_intent:
+                    # The finished job is left to be reaped once no sweep
+                    # asks for it again.
+                    return None, self._unpack_waiting(
+                        queue_item, path, name, "an import selection was saved in Queue "
+                                                "during the unpack; it imports next sweep")
+                self._unpack_publishing.add(id(queue_item))
+
+        def unreserve() -> None:
+            if queue_item is not None:
+                with self._lock:
+                    self._unpack_publishing.discard(id(queue_item))
+
+        try:
+            found, _ = scanners.scan(settings, self._env, folder)
+        except (scanners.ScanUnavailable, OSError) as err:
+            # Fail closed, like the download scan. The finished job keeps its
+            # unpacked files, so the next sweep scans them again without
+            # unpacking a second time.
+            unreserve()
+            reason = f"waiting for a malware scan of the unpacked files: {err}"
+            log.warning("%s %s", name, reason)
+            return None, self._unpack_waiting(queue_item, path, name, reason)
+        collect()
+        if found:
+            unreserve()
+            detail = "Malware scan after unpacking: " + "; ".join(
+                f"{f.signature} in {Path(f.path).name}" for f in found)
+            self.store.record(Event(kind="failed", game=game, platform=platform.slug,
+                                    detail=detail))
+            req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
+            (notify or self.notify)(failed(name, detail, platform=platform.slug,
+                                           external_request_id=req_id))
+            if queue_item is not None:
+                queue_item.state = "import-failed"
+                queue_item.release_fault = True
+                queue_item.detail = detail
+            return None, {"name": name, "ok": False, "reason": detail}
+        label = {"fitgirl": "FitGirl", "dodi": "DODI"}.get(who, "FitGirl or DODI")
+        self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                release=release or name,
+                                detail=f"Unpacked the {label} repack into {folder.name} "
+                                       "with innoextract and scanned it"))
+        return folder, None
+
+    def _unpack_owned_stages(self) -> set[str]:
+        """Unpack stages something still owns: a job, or this sweep's import."""
+        jobs = getattr(self, "_unpack_job_table", None)
+        owned = set(jobs.stages()) if jobs is not None else set()
+        owned.update(str(Path(p)) for p in list(getattr(self, "_unpack_staging", None) or []))
+        return owned
+
+    def _stage_for_removal(self, folder: Path) -> None:
+        """Remove `folder`, a consumed unpack stage, when this sweep ends."""
+        staged = getattr(self, "_unpack_staging", None)
+        if staged is None:
+            staged = self._unpack_staging = []
+        staged.append(folder)
+
+    def _unpack_waiting(self, queue_item, path: Path, name: str, reason: str) -> dict:
+        """The import result for a repack whose unpack has not finished yet.
+
+        The row is left as it is, and the next sweep looks again.
+        """
+        self._forget_review_stamp(queue_item, path)
+        log.debug("%s %s", name, reason)
+        return {"name": name, "ok": False, "reason": reason, "waiting": True}
+
+    @property
+    def _unpack_publishing(self) -> set:
+        """Queue rows a sweep is importing from their unpacked tree."""
+        reserved = getattr(self, "_unpack_reserved", None)
+        if reserved is None:
+            reserved = self._unpack_reserved = set()
+        return reserved
+
+    def _remove_unpacked(self) -> None:
+        """Remove the private folders this sweep unpacked repacks into.
+
+        Also frees the stage of every finished unpack that no download asked
+        for this sweep (its row went away, was confirmed as the installer
+        set, or unpacking was turned off), and ends this sweep's reservations.
+        """
+        seen = getattr(self, "_unpack_seen", None) or set()
+        self._unpack_seen = set()
+        for stage in self._unpack_jobs().reap(seen):
+            self._stage_for_removal(stage)
+        with self._lock:
+            self._unpack_publishing.clear()
+        from .library import remove_staging
+        # Removed before the list is cleared, so Health, which skips the
+        # stages listed here, never sees one that nothing owns.
+        for folder in list(getattr(self, "_unpack_staging", None) or []):
+            remove_staging(folder)
+        self._unpack_staging = []
 
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
@@ -11842,6 +14720,7 @@ class ROMarr:
             try:
                 return self._import_finished(retry_failed=retry_failed, messages=messages)
             finally:
+                self._remove_unpacked()
                 with self._collection_source_lock:
                     self._import_sweeps -= 1
                 for event in (ON_FAILURE, ON_BAD_DUMP):
@@ -11978,7 +14857,8 @@ class ROMarr:
             if (queue_item is not None and (
                     queue_item.file_selection_required
                     or queue_item.selected_file
-                    or "minerva" in queue_item.indexer.lower())):
+                    or "minerva" in queue_item.indexer.lower())
+                    and not getattr(source_client, "selects_collection_files", False)):
                 try:
                     path = selected_import_path(
                         queue_item, torrent, source_client, client_maps)
@@ -12002,8 +14882,16 @@ class ROMarr:
                                             platform=platform.slug, detail=detail))
                     results.append({"name": name, "ok": False, "reason": detail})
                     continue
+            if self._review_unchanged(queue_item, path):
+                # Waiting on a person in Queue, and nothing on disk moved: the
+                # preview, virus scan and archive reads would only repeat the
+                # same answer every sweep, which over a NAS is the whole
+                # download read once a minute (#545).
+                continue
             refused = self._virus_check(path, name, platform, queue_item, notify=notify)
             if refused is not None:
+                # A scan that could not run must be retried next sweep.
+                self._forget_review_stamp(queue_item, path)
                 if platform_inferred and queue_item is not None and queue_item.state == "import-failed":
                     queue_item.platform = platform.slug
                 results.append(refused)
@@ -12037,6 +14925,17 @@ class ROMarr:
                 continue
             target_cfg, target_lib = target
             label = target_cfg.get("name") or getattr(target_lib, "name", "library")
+
+            # A FitGirl or DODI repack, with the unpacker turned on, becomes
+            # its unpacked game folder from here on. When it cannot be
+            # unpacked the download is imported as the installer set it is.
+            unpacked, refused = self._unpack_repack(path, name, platform, queue_item,
+                                                    target_cfg, notify=notify, members=members)
+            if refused is not None:
+                results.append(refused)
+                continue
+            if unpacked is not None:
+                path, members = unpacked, None
 
             target_folders = self.platform_folders(target_cfg)
             selected_primaries = None
@@ -12076,6 +14975,19 @@ class ROMarr:
                     results.append({"name": name, "ok": False, "reason": queue_item.detail})
                     continue
                 intent = queue_item.import_intent
+                if unpacked is not None and preview["requires_review"] and not intent:
+                    # Queue reviews and tokens the download as it is, the
+                    # installer set (see _unpack_repack), so an unpacked tree
+                    # is never what a review confirms. The row goes to review
+                    # without this preview; the next sweep previews the
+                    # download itself, and that is what Queue confirms and
+                    # what imports.
+                    queue_item.import_preview = {}
+                    queue_item.state = "import-review"
+                    queue_item.detail = ("Review the download in Queue before importing; "
+                                         "it imports as the installer set")
+                    results.append({"name": name, "ok": False, "reason": queue_item.detail})
+                    continue
                 if (preview["requires_review"] and not intent) or (intent and intent.get("token") != preview["token"]):
                     queue_item.import_preview = preview
                     queue_item.state = "import-review"
@@ -12121,7 +15033,10 @@ class ROMarr:
                     require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
-                    prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
+                    # A private unpack folder is linked, not copied: nothing else
+                    # writes to it and it is removed after the sweep.
+                    prefer_hardlinks=(unpacked is not None
+                                      or bool(self.store.settings.get("prefer_hardlinks", False))),
                     switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
                     package_folders=self._package_folders(target_cfg),
                     game_title=getattr(queue_item, "game", "") or "",
@@ -12204,7 +15119,8 @@ class ROMarr:
                     if outcome.sha1:
                         self._index_hash(outcome.verification, platform.slug, game_title,
                                          outcome.destination, sha1=outcome.sha1)
-                        self._identify_after_import(outcome.verification, platform.slug, game_title)
+                        self._identify_after_import(outcome.verification, platform.slug, game_title,
+                                                    outcome.destination, target_cfg)
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
@@ -12227,6 +15143,8 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                if all_ok:
+                    queue_item.imported_at = now_iso()
                 if all_ok and dat_loaded:
                     notes = {_verification_note(o.verification).strip(" —")
                              for o in outcomes if o.ok} - {""}
@@ -12554,6 +15472,34 @@ def make_handler(service: ROMarr):
                 return self._json(502, {"error": f"could not reach the source or RomM ({exc.__class__.__name__})"})
 
 
+        def _manual_response(self, work, scope: dict, *, binary=False):
+            """Return a game manual payload without path or exception leakage."""
+            if not isinstance(scope, dict):
+                return self._json(400, {"error": "expected a JSON object"})
+            try:
+                result = work(scope)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except LookupError:
+                return self._json(404, {"error": "No manual or exact library game was found"})
+            except OSError:
+                return self._json(500, {"error": "Could not read or save this manual"})
+            if not binary:
+                return self._send(200, json.dumps(result).encode(), "application/json",
+                                  headers=(("Cache-Control", "no-store"),))
+            data, name, download = result
+            disposition = "attachment" if download else "inline"
+            filename = quote(name, safe="")
+            return self._send(200, data, "application/pdf", headers=(
+                ("Content-Disposition", f"{disposition}; filename=manual.pdf; filename*=UTF-8''{filename}"),
+                ("X-Content-Type-Options", "nosniff"),
+                ("X-Frame-Options", "DENY"),
+                ("Cross-Origin-Resource-Policy", "same-origin"),
+                ("Referrer-Policy", "no-referrer"),
+                ("Cache-Control", "no-store"),
+                ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+            ))
+
         def _send(self, code: int, body: bytes, content_type: str, headers=()):
             """Answer with `body`; `headers` are extra (name, value) pairs."""
             media_type = content_type.split(";", 1)[0].strip().lower()
@@ -12603,8 +15549,129 @@ def make_handler(service: ROMarr):
                 # Navigation can cancel an in-flight fetch before its reply.
                 self.close_connection = True
 
+        def _send_peer_file(self, fpath: Path, plat_slug: str):
+            """Stream one shared file to a peer, honouring `Range` and `If-Range`.
+
+            The `ETag` changes whenever the file may have, and a resume that
+            carries a stale one gets the whole file back rather than the rest
+            of a different file -- which is what keeps a resumed transfer
+            from splicing two versions together.
+            """
+            from .peer_transfer import etag
+
+            size = fpath.stat().st_size
+            tag = etag(fpath)
+            start, end = 0, size - 1
+            status = 200
+            rng = self.headers.get("Range", "")
+            if_range = self.headers.get("If-Range", "")
+            if if_range and if_range != tag:
+                rng = ""
+            if rng.startswith("bytes=") and size > 0:
+                part = rng[6:].split(",", 1)[0].strip()
+                a, sep, b = part.partition("-")
+                if sep:
+                    try:
+                        if not a and b:
+                            suffix = int(b)
+                            if suffix > 0:
+                                start = max(0, size - suffix)
+                                end = size - 1
+                                status = 206
+                        elif a:
+                            start = int(a)
+                            end = min(int(b), size - 1) if b else size - 1
+                            if 0 <= start <= end < size:
+                                status = 206
+                            else:
+                                start, end = 0, size - 1
+                    except ValueError:
+                        start, end = 0, size - 1
+            length = max(0, end - start + 1) if size > 0 else 0
+            self.send_response(status)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", tag)
+            self.send_header("Content-Length", str(length))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            safe_disp = fpath.name.replace('"', "_").replace("\r", "").replace("\n", "")
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_disp}"')
+            self.send_header("X-ROMarr-Filename", safe_disp)
+            self.send_header("X-ROMarr-Platform", plat_slug)
+            self.end_headers()
+            with fpath.open("rb") as handle:
+                if start:
+                    handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = handle.read(min(262144, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            return None
+
         def _json(self, code: int, payload):
             self._send(code, json.dumps(payload).encode(), "application/json")
+
+        def _capability_items(self, *, live: bool = False) -> tuple:
+            """The whole capability directory for this install (capabilities.build)."""
+            from . import capabilities
+            catalogue = hub.plugins(local_only=True)
+            runtime = bool(catalogue.get("runtime", True)) and not catalogue.get("error")
+            try:
+                searchable = bool(hub.searchable_plugins()) if runtime else False
+            except Exception:  # noqa: BLE001 - the directory still lists everything
+                searchable = False
+            ctx = capabilities.Context(
+                settings=service.store.settings, list_items=service.store.list_items,
+                hub_runtime=runtime, hub_search=searchable)
+            return capabilities.build(
+                ctx, catalogue=catalogue,
+                live=capabilities.live_official() if (live and runtime) else None), ctx, catalogue
+
+        def _capability_directory(self, query: dict) -> dict:
+            """GET /api/v1/capabilities: search and filter everything ROMarr can do."""
+            from . import capabilities
+            arg = lambda key: (query.get(key) or [""])[0]  # noqa: E731
+            items, ctx, catalogue = self._capability_items(live=arg("live") == "1")
+            found = capabilities.search(
+                items, arg("q"), group=arg("group"), kind=arg("kind"),
+                os_key=arg("os"), platform=arg("platform"), status=arg("status"))
+            return {
+                "items": found,
+                "matched": len(found),
+                "facets": capabilities.facets(items),
+                "summary": capabilities.summary(items),
+                "here": ctx.here,
+                "hub_runtime": ctx.hub_runtime,
+                "notice": catalogue.get("notice") or catalogue.get("error") or "",
+                "os_labels": capabilities.OS_LABELS,
+            }
+
+        def _capability_activate(self, body: dict):
+            """POST /api/v1/capabilities/activate {"id"}: open setup or turn on an app-bundled extension."""
+            from . import capabilities
+            from .handheld_routes import builtin_toggle
+            ident = str(body.get("id") or "").strip()
+            if not re.fullmatch(r"(?:feature|builtin|plugin):[a-z0-9]+(?:-[a-z0-9]+)*", ident):
+                return self._json(400, {"ok": False, "error": "a capability id is required"})
+            items, _, _ = self._capability_items()
+            item = capabilities.find(items, ident)
+            if item is None:
+                return self._json(404, {"ok": False, "error": "No capability with that id."})
+
+            def turn_on(slug):
+                code, payload = builtin_toggle(service, {"slug": slug, "enabled": True})
+                if code != 200:
+                    raise ValueError(payload.get("error") or "could not turn it on")
+
+            try:
+                result = capabilities.activate(item, turn_on_builtin=turn_on)
+            except ValueError as exc:
+                return self._json(400, {"ok": False, "id": ident, "error": str(exc)})
+            return self._json(200 if result.get("ok") else 400, result)
 
         def _install_hub_source(self, url: str):
             try:
@@ -12671,6 +15738,49 @@ def make_handler(service: ROMarr):
             code, payload = cloud_post(service, path, body)
             return self._json(code, payload)
 
+        def _handheld_post(self, path: str, length: int):
+            """POST to Handheld Sync or the built-in plugin switch: a bounded JSON body."""
+            from .handheld_routes import builtin_toggle
+            from .handheld_routes import post_route as handheld_post
+            # A pasted game list for the import tool can run to megabytes.
+            limit = 4 * 1024 * 1024 if path == "/api/v1/handheld/tools" else 65536
+            if length < 0 or length > limit:
+                self.close_connection = True
+                return self._json(413, {"error": "Handheld Sync request is too large"})
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"error": "invalid json"})
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Send a JSON object"})
+            if path == "/api/v1/plugins/builtin/toggle":
+                code, payload = builtin_toggle(service, body)
+            else:
+                code, payload = handheld_post(service, path, body)
+            return self._json(code, payload)
+
+        def _targets_post(self, path: str, length: int):
+            """POST to a send-to target: a bounded JSON body; the bundle answers with a zip."""
+            from .targets_routes import BUNDLE, bundle_route, post_route as targets_post
+            if length < 0 or length > 65536:
+                self.close_connection = True
+                return self._json(413, {"error": "Send-to request is too large"})
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"error": "invalid json"})
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Send a JSON object"})
+            if path == BUNDLE:
+                code, payload = bundle_route(service, body)
+                if code != 200:
+                    return self._json(code, payload)
+                filename, data = payload
+                return self._send(200, data, "application/zip", headers=(
+                    ("Content-Disposition", f'attachment; filename="{filename}"'),))
+            code, payload = targets_post(service, path, body)
+            return self._json(code, payload)
+
         def _chat_post(self, path: str, length: int):
             """POST /api/v1/chat*: a bounded JSON body, then the chat agent."""
             from . import chat_agent
@@ -12700,6 +15810,72 @@ def make_handler(service: ROMarr):
             if not isinstance(body.get("message"), str):
                 return self._json(400, {"error": "message is required"})
             return self._chat_stream(chat_agent.chat(service, self._chat_identity(), body["message"]))
+
+        def _upload(self, action: str, query: dict):
+            """Handle the upload protocol outside the standard JSON body decoder."""
+            self.close_connection = True
+            def parameter(key):
+                """Read a single unambiguous URL parameter."""
+                values = query.get(key) or [""]
+                return values[0] if len(values) == 1 else ""
+
+            uploads = service.manual_uploads
+            previous = self.connection.gettimeout()
+            try:
+                if action == "status":
+                    data = uploads.status(parameter("id"))
+                    code = 200
+                else:
+                    transfer = self.headers.get_all("Transfer-Encoding") or []
+                    lengths = self.headers.get_all("Content-Length") or []
+                    if transfer or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+                        raise manual_upload.UploadError(411, "Send one fixed Content-Length.")
+                    length = int(lengths[0])
+                    media_type = "application/octet-stream" if action == "chunk" else "application/json"
+                    if self.headers.get_content_type() != media_type:
+                        raise manual_upload.UploadError(415, "Incorrect upload content type.")
+                    self.connection.settimeout(manual_upload.READ_TIMEOUT)
+                    if action == "chunk":
+                        index, offset = parameter("index"), parameter("offset")
+                        if not re.fullmatch(r"[0-9]{1,2}", index) or not re.fullmatch(r"[0-9]{1,10}", offset):
+                            raise manual_upload.UploadError(400, "An upload chunk needs a file index and byte offset.")
+                        data = uploads.chunk(parameter("id"), int(index), int(offset), length, self.rfile)
+                        code = 200
+                    else:
+                        if not 0 < length <= manual_upload.MAX_CONTROL_BYTES:
+                            raise manual_upload.UploadError(413, "Upload metadata exceeds its size limit.")
+                        raw = bytearray()
+                        until = time.monotonic() + manual_upload.READ_TIMEOUT
+                        while len(raw) < length:
+                            if time.monotonic() >= until:
+                                raise manual_upload.UploadError(408, "Upload metadata did not arrive in time.")
+                            chunk = self.rfile.read1(length - len(raw))
+                            if not chunk:
+                                raise manual_upload.UploadError(400, "Upload metadata ended early.")
+                            raw.extend(chunk)
+                        try:
+                            body = json.loads(raw)
+                        except (ValueError, RecursionError):
+                            raise manual_upload.UploadError(400, "Invalid upload metadata.") from None
+                        if not isinstance(body, dict):
+                            raise manual_upload.UploadError(400, "Send an upload metadata object.")
+                        identifier = body.get("id") if isinstance(body.get("id"), str) else ""
+                        if action == "start":
+                            data, code = uploads.start(body), 201
+                        elif action == "finish":
+                            data, code = uploads.finish(identifier), 200
+                        else:
+                            data, code = uploads.discard(identifier), 200
+            except manual_upload.UploadError as exc:
+                code, data = exc.status, {"error": str(exc)}
+            except TimeoutError:
+                code, data = 408, {"error": "Upload request timed out."}
+            except OSError:
+                code, data = 507, {"error": "Upload storage is unavailable. Check the data folder and free space."}
+            finally:
+                self.connection.settimeout(previous)
+            return self._send(code, json.dumps(data).encode(), "application/json",
+                              (("Cache-Control", "private, no-store"),))
 
         def _guard(self, handler):
             """Turn an unhandled failure into a reply instead of a dead socket.
@@ -12764,6 +15940,7 @@ def make_handler(service: ROMarr):
                       # operator's session. Open to the session gate and
                       # closed to anyone without a valid peer token.
                       "/api/v1/peer/accept", "/api/v1/peer/shelf",
+                      "/api/v1/peer/saves",
                       "/api/v1/peer/netplay", "/api/v1/peer/netplay/invite")
 
         def _send_session(self, token: str, payload: dict):
@@ -12805,8 +15982,13 @@ def make_handler(service: ROMarr):
             """
             from .oidc import (COOKIE_NONCE, COOKIE_STATE, COOKIE_VERIFIER,
                                OidcError)
-            if service.oidc is None:
+            oidc = service.oidc
+            if oidc is None:
                 return self._oidc_error("OIDC sign-in is not configured")
+            roles_by_group = service.oidc_roles
+            policy = account_roles.oidc_policy(oidc, roles_by_group) if roles_by_group is not None else ""
+            if roles_by_group is not None and not policy:
+                return self._oidc_error("Account roles require HTTPS OIDC with signature verification", code=403)
             # The IdP sends ?error=... when the person cancelled or it refused.
             error = (query.get("error") or [""])[0]
             if error:
@@ -12832,8 +16014,9 @@ def make_handler(service: ROMarr):
             proto = self.headers.get("X-Forwarded-Proto") or ""
             redirect_uri = service.oidc_redirect_uri(host, proto)
             try:
-                identity = service.oidc.authenticate(
-                    code, redirect_uri, verifier, state, expected_state, nonce)
+                identity = oidc.authenticate(
+                    code, redirect_uri, verifier, state, expected_state, nonce,
+                    require_signature=roles_by_group is not None)
             except OidcError as exc:
                 log.warning("oidc login refused: %s", exc)
                 return self._oidc_error(str(exc), code=403)
@@ -12854,7 +16037,21 @@ def make_handler(service: ROMarr):
             # next request same-site, so the session cookie goes with it. The
             # Steam return (/api/v1/connect/steam/return) answers a page for
             # the same reason. A meta refresh needs no inline script.
-            token = service.auth.issue_session(subject=identity.user)
+            if roles_by_group is not None:
+                if oidc is not service.oidc:
+                    return self._oidc_error("OIDC settings changed during sign-in. Try again.", code=403)
+                roles = {roles_by_group.get(group) for group in identity.role_groups}
+                role = next((r for r in ("admin", "member", "request-only") if r in roles), "")
+                if not identity.subject:
+                    return self._oidc_error("No ROMarr role assigned", code=403)
+                subject = account_roles.oidc_principal(oidc.issuer, identity.subject)
+                key_policy = account_roles.key_policy(policy, service.auth.api_key)
+                service.account_inbox.remove_outdated_keys(subject, role, key_policy)
+                if not role:
+                    return self._oidc_error("No ROMarr role assigned", code=403)
+                token = service.auth.issue_session(subject=subject, role=role, policy=policy)
+            else:
+                token = service.auth.issue_session(subject=identity.user)
             body = (b"<!doctype html><meta charset='utf-8'>"
                     b"<meta http-equiv='refresh' content='0;url=/'>"
                     b"<title>Signed in</title><a href='/'>Continue to ROMarr</a>")
@@ -12913,7 +16110,263 @@ def make_handler(service: ROMarr):
                 # worker sitting through the rest.
                 self.close_connection = True
 
+        def _refuse_body(self, length: int) -> None:
+            """Drop a body that is refused, waiting at most a few seconds for it.
+
+            Reading what has arrived lets the sender see the refusal instead
+            of a reset connection; a sender that declares a body and never
+            sends it no longer holds the worker, and neither does one that
+            sends it a byte at a time: the wait is one deadline for the whole
+            body, and each read takes at most one receive. The connection
+            then closes.
+            """
+            deadline = time.monotonic() + REFUSAL_DRAIN_SECONDS
+            remaining = min(max(length, 0), self.DISCARD_CEILING)
+            reader = getattr(self.rfile, "read1", self.rfile.read)
+            try:
+                while remaining > 0:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self.connection.settimeout(left)
+                    chunk = reader(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except (AttributeError, ValueError, OSError):
+                pass
+            self.close_connection = True
+
+        def _account_identity(self):
+            if hasattr(self, "_role_identity"):
+                return self._role_identity
+            result = ("", "")
+            if service.sso is not None and trusted_peer(
+                    self.client_address[0], service.sso.trusted_proxies):
+                # Accept exactly one identity header from a verified proxy.
+                values = self.headers.get_all(service.sso.user_header, [])
+                if len(values) == 1 and "," not in values[0]:
+                    identity = service.sso.identify(self.headers, peer=self.client_address[0])
+                    # An asserted proxy identity wins over any stale owner
+                    # cookie, even if it failed the proxy's required group.
+                    result = (service.forward_roles.get(identity.user, "unassigned")
+                              if identity.ok else "unassigned", identity.user)
+                elif values:
+                    result = ("unassigned", "")
+            if not result[0]:
+                query = parse_qs(urlparse(self.path).query)
+                token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+                if (service.auth.authorised(self.headers, query, {})
+                        or (service.auth.check_session(token)
+                            and not service.auth.session_subject(token))):
+                    result = ("admin", "")
+                elif service.oidc_roles is not None:
+                    policy = account_roles.oidc_policy(service.oidc, service.oidc_roles)
+                    keys = self.headers.get_all("X-Api-Key", [])
+                    presented = keys[0] if len(keys) == 1 else ""
+                    pattern = account_roles.KEY_PREFIX + r"[A-Za-z0-9_-]{43}"
+                    key_policy = account_roles.key_policy(policy, service.auth.api_key)
+                    if key_policy and re.fullmatch(pattern, presented):
+                        result = service.account_inbox.key_account(presented, key_policy)
+                        self._using_account_key = True
+                    else:
+                        result = service.auth.session_account(token, policy)
+                        if result[0]:
+                            self._account_session_key_policy = key_policy
+            self._role_identity = result
+            return result
+
+        def _account_payload(self, code, payload):
+            return self._send(code, json.dumps(payload).encode(), "application/json",
+                              [("Cache-Control", "no-store")])
+
+        def _account_game_links(self, game, platform):
+            links = {}
+            filename = game.file_name or ""
+            extension = Path(filename).suffix
+            version = {"id": str(game.id), "source": game.source, "library_id": game.library_id,
+                       "local": service._is_local(game), "file_name": filename,
+                       "file_name_known": bool(filename), "extension": extension,
+                       "content": extension}
+            actions = service._romm_version_actions(platform, version)
+            if actions["play_url"]:
+                links["play"] = actions["play_url"]
+            if actions["download_url"]:
+                links["download"] = actions["download_url"]
+            elif service._manual_location(game):
+                links["download"] = f"{account_roles.DOWNLOAD}?id={account_roles.library_key(game)}"
+            return links
+
+        def _account_download(self, key):
+            from .game_manuals import _open_scoped
+
+            if not re.fullmatch(r"[a-f0-9]{64}", key):
+                return self._account_payload(400, {"error": "Invalid library game ID"})
+            matches = [g for g in (service._library_cache[0] or ()) if account_roles.library_key(g) == key]
+            location = service._manual_location(matches[0]) if len(matches) == 1 else None
+            if location is None:
+                return self._account_payload(404, {"error": "Library file unavailable"})
+            root, filename = location
+            with ExitStack() as stack:
+                try:
+                    handle = _open_scoped(root, filename, stack)
+                    info = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        return self._account_payload(404, {"error": "Library file unavailable"})
+                except (OSError, RuntimeError, ValueError):
+                    return self._account_payload(404, {"error": "Library file unavailable"})
+                self.send_response(200)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Disposition",
+                                 f"attachment; filename*=UTF-8''{quote(filename.name, safe='')}")
+                self.send_header("Content-Length", str(info.st_size))
+                self.end_headers()
+                remaining = info.st_size
+                while remaining and (data := handle.read(min(remaining, 262144))):
+                    self.wfile.write(data)
+                    remaining -= len(data)
+            return None
+
+        def _account_route(self, path, role, username):
+            if path == account_roles.DOWNLOAD:
+                if self.command != "GET":
+                    return self._account_payload(405, {"error": "Method not allowed"})
+                query = parse_qs(urlparse(self.path).query)
+                return self._account_download(query.get("id", [""])[0])
+            if path == account_roles.LIBRARY:
+                if self.command != "GET":
+                    return self._account_payload(405, {"error": "Method not allowed"})
+                query = parse_qs(urlparse(self.path).query)
+                title = (query.get("title", [""])[0])[:180].casefold().strip()
+                try:
+                    offset = int(query.get("offset", ["0"])[0])
+                    if offset < 0:
+                        raise ValueError
+                except ValueError:
+                    return self._account_payload(400, {"error": "Invalid library offset"})
+                rows = sorted((game for game in (service._library_cache[0] or ())
+                               if game.name and title in game.name.casefold()),
+                              key=lambda game: (game.name.casefold(), game.platform, str(game.id)))
+                page = rows[offset:offset + 100]
+                items = []
+                for game in page:
+                    platform = service._slug_of(game)
+                    items.append({"title": game.name, "platform": platform,
+                                  **self._account_game_links(game, platform)})
+                return self._account_payload(200, {"items": items, "more": offset + len(page) < len(rows)})
+            if path == account_roles.ACCOUNT:
+                if self.command != "GET":
+                    return self._account_payload(405, {"error": "Method not allowed"})
+                return self._account_payload(200, {"role": role, "username": username})
+            if path == "/api/v1/account-platforms":
+                if self.command != "GET":
+                    return self._account_payload(405, {"error": "Method not allowed"})
+                return self._account_payload(200, {"platforms": [
+                    {"slug": p.slug, "name": p.name} for p in PLATFORMS]})
+
+            inbox = service.account_inbox
+            if path == account_roles.KEYS:
+                return self._account_key_route(role, username, inbox)
+            if self.command == "GET":
+                return self._account_payload(200, {"items": inbox.list(
+                    None if role == "admin" else username)})
+            if not ((role == "admin" and self.command in {"DELETE", "PUT"})
+                    or (role in account_roles.SCOPED and self.command == "POST")):
+                return self._account_payload(405, {"error": "Method not allowed"})
+
+            body, error = self._account_request_json()
+            if error:
+                return self._account_payload(error[0], {"error": error[1]})
+            if role == "admin":
+                item_id = body.get("id")
+                if not isinstance(item_id, str) or not re.fullmatch("[a-f0-9]{32}", item_id):
+                    return self._account_payload(400, {"error": "Invalid request ID"})
+                if self.command == "PUT":
+                    status = body.get("status")
+                    if set(body) != {"id", "status"} or status not in ("approved", "declined"):
+                        return self._account_payload(400, {"error": "Expected approved or declined."})
+                    result = inbox.review(item_id, status, username or "owner")
+                    if result == "missing":
+                        return self._account_payload(404, {"error": "Request not found"})
+                    if result == "reviewed":
+                        return self._account_payload(409, {"error": "Request already reviewed"})
+                    return self._account_payload(200, {"ok": True, "status": status})
+                if set(body) != {"id"}:
+                    return self._account_payload(400, {"error": "Expected a request ID"})
+                if not inbox.remove(item_id):
+                    return self._account_payload(404, {"error": "Request not found"})
+                return self._account_payload(200, {"ok": True})
+            title, platform = body.get("title"), body.get("platform")
+            if (set(body) != {"title", "platform"}
+                    or not isinstance(title, str) or not 1 <= len(title.strip()) <= 160
+                    or not title.isprintable() or not isinstance(platform, str)
+                    or not any(platform == p.slug for p in PLATFORMS)):
+                return self._account_payload(400, {"error": "Expected a title and valid platform slug"})
+            item = inbox.add(username, title.strip(), platform)
+            if item is None:
+                return self._account_payload(409, {"error": "Duplicate request or inbox full"})
+            return self._account_payload(201, {"item": item})
+
+        def _account_request_json(self):
+            """Read a small same-origin JSON mutation body."""
+            # Not a browser-simple request. No cross-origin CORS is offered.
+            self.close_connection = True
+            lengths = self.headers.get_all("Content-Length", [])
+            try:
+                length = int(lengths[0]) if len(lengths) == 1 else 0
+            except ValueError:
+                length = 0
+            if not 0 < length <= 2048 or self.headers.get("Transfer-Encoding"):
+                return None, (400, "Invalid request body size")
+            if (self.headers.get("X-ROMarr-Request") != "1"
+                    or self.headers.get_content_type() != "application/json"
+                    or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
+                return None, (403, "Request was not same-origin JSON")
+            try:
+                body = json.loads(self.rfile.read(length))
+            except (UnicodeError, ValueError, RecursionError):
+                body = None
+            if not isinstance(body, dict):
+                return None, (400, "Expected a JSON object")
+            return body, None
+
+        def _account_key_route(self, role, username, inbox):
+            """Operate on personal keys from an interactive OIDC account."""
+            policy = (account_roles.oidc_policy(service.oidc, service.oidc_roles)
+                      if service.oidc_roles is not None else "")
+            policy = account_roles.key_policy(policy, service.auth.api_key)
+            if not policy or getattr(self, "_using_account_key", False):
+                return self._account_payload(403, {"error": "Sign in through OIDC to manage an API key."})
+            if self.command == "GET":
+                return self._account_payload(200, {"items": inbox.keys(
+                    None if role == "admin" else username, policy)})
+            if self.command not in {"POST", "DELETE"}:
+                return self._account_payload(405, {"error": "Method not allowed"})
+            body, error = self._account_request_json()
+            if error:
+                return self._account_payload(error[0], {"error": error[1]})
+            if self.command == "POST":
+                if not username or body:
+                    return self._account_payload(400, {"error": "Sign in to an account and send an empty object."})
+                authenticated_policy = getattr(self, "_account_session_key_policy", "")
+                if authenticated_policy != policy:
+                    return self._account_payload(403, {"error": "Sign in again to create an API key."})
+                key = inbox.create_key(username, role, authenticated_policy)
+                if key is None:
+                    return self._account_payload(409, {"error": "Revoke an existing key first."})
+                return self._account_payload(201, key)
+            key_id = body.get("id")
+            if set(body) != {"id"} or not isinstance(key_id, str) or not re.fullmatch(r"[a-f0-9]{32}", key_id):
+                return self._account_payload(400, {"error": "Invalid key ID"})
+            if not inbox.revoke_key(key_id, None if role == "admin" else username):
+                return self._account_payload(404, {"error": "Key not found"})
+            return self._account_payload(200, {"ok": True})
+
         def _authorised(self) -> bool:
+            if service.account_inbox is not None:
+                return self._account_identity()[0] == "admin"
             # Single sign-on first, when configured. `self.client_address` is
             # the socket peer -- the only trustworthy source. Reading it from
             # X-Forwarded-For would let anybody claim to be the proxy, which
@@ -12937,6 +16390,15 @@ def make_handler(service: ROMarr):
             downloads end up answering strangers.
             """
             path = urlparse(self.path).path
+            is_upload = path.startswith("/api/v1/manualimport/upload/")
+            if is_upload:
+                self.close_connection = True
+                if not service.auth.enabled:
+                    return self._json(403, {"error": "Browser uploads require ROMarr authentication."})
+                upload_action = path.rsplit("/", 1)[-1]
+                if (manual_upload.METHODS.get(upload_action) != self.command
+                        or path != "/api/v1/manualimport/upload/" + upload_action):
+                    return self._json(405, {"error": "This upload route does not accept this method."})
             # A dot-segment path can satisfy an open prefix such as /assets/
             # here and then be resolved to somewhere else entirely by the
             # library server it is relayed to (GHSA-rqvw-wx7h-5xq2). Nothing
@@ -12964,7 +16426,10 @@ def make_handler(service: ROMarr):
                     # aborts the connection so the caller never sees the 429 --
                     # which is precisely the caller who most needs to be told to
                     # slow down, and who will otherwise retry immediately.
-                    self._drain()
+                    if is_upload:
+                        self.close_connection = True
+                    else:
+                        self._drain()
                     self.send_response(429)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Retry-After", str(retry))
@@ -12973,6 +16438,34 @@ def make_handler(service: ROMarr):
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     return self.wfile.write(body)
+            if path == "/api/v1/widget":
+                # Dashboards send a header, never a credential in a logged URL.
+                # Require it independently of the browser's auth mode.
+                key = self.headers.get("X-Api-Key", "")
+                if key.isascii() and service.auth.check_key(key):
+                    return self._guard(handler)
+                self.close_connection = True
+                return self._json(401, {"error": "Send a valid X-Api-Key header"})
+            if service.account_inbox is not None:
+                role, username = self._account_identity()
+                pair = (self.command, path)
+                if service.oidc_roles is not None and self.command == "GET" and path in {"/oidc/login", "/oidc/callback"}:
+                    return self._guard(handler)
+                if path in (account_roles.ACCOUNT, account_roles.INBOX, account_roles.LIBRARY,
+                            account_roles.DOWNLOAD, account_roles.KEYS, "/api/v1/account-platforms"):
+                    if role == "admin" or pair in account_roles.SCOPED.get(role, ()):
+                        return self._guard(lambda: self._account_route(path, role, username))
+                elif role == "admin" or pair in account_roles.PUBLIC:
+                    if pair[0] == "GET" and path in {"/", "/login"} and role in account_roles.SCOPED:
+                        return self._send(200, account_roles.render_portal(PLATFORMS, role,
+                                                           api_keys=(service.oidc_roles is not None
+                                                                     and not getattr(self, "_using_account_key", False))).encode(),
+                                          "text/html; charset=utf-8", [("Cache-Control", "no-store")])
+                    return self._guard(handler)
+                # Opt-in role deployments do not inherit any public wildcard
+                # or legacy integration exemptions, including the portal proxy.
+                self.close_connection = True
+                return self._account_payload(403 if role else 401, {"error": "Access denied"})
             if (path in self.OPEN_PATHS
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
@@ -12981,7 +16474,10 @@ def make_handler(service: ROMarr):
                     or path.startswith("/api/v1/netplay/public/")
                     or self._authorised()):
                 return self._guard(handler)
-            self._drain()
+            if is_upload:
+                self.close_connection = True
+            else:
+                self._drain()
             return self._json(401, {
                 "error": "unauthorised",
                 "detail": "Send your key as the X-Api-Key header, as "
@@ -12996,6 +16492,8 @@ def make_handler(service: ROMarr):
             if urlparse(self.path).path == "/api/v1/mcp":
                 from . import mcp
                 # MCP always checks an explicit API header, even with REST auth disabled.
+                if service.account_inbox is not None:
+                    return self._gate(lambda: mcp.http(self, service))
                 return self._guard(lambda: mcp.http(self, service))
             return self._gate(self._post)
 
@@ -13023,6 +16521,19 @@ def make_handler(service: ROMarr):
                 from .cloud_routes import get as cloud_get
                 code, payload = cloud_get(service, route.path,
                                           {k: v[0] for k, v in query.items()})
+                return self._json(code, payload)
+            if route.path == "/api/v1/plugins/builtin":
+                from .handheld_routes import builtin_catalogue
+                return self._json(200, builtin_catalogue(service))
+            if route.path == "/api/v1/targets" or route.path.startswith("/api/v1/targets/"):
+                from .targets_routes import get_route as targets_get
+                code, payload = targets_get(service, route.path,
+                                            {k: v[0] for k, v in query.items()})
+                return self._json(code, payload)
+            if route.path.startswith("/api/v1/handheld/"):
+                from .handheld_routes import get_route as handheld_get
+                code, payload = handheld_get(service, route.path,
+                                             {k: v[0] for k, v in query.items()})
                 return self._json(code, payload)
 
 
@@ -13133,7 +16644,8 @@ def make_handler(service: ROMarr):
                     decade=(query.get("decade") or [""])[0],
                     origin=(query.get("origin") or [""])[0],
                     source=(query.get("source") or [""])[0],
-                    sort=(query.get("sort") or [""])[0]))
+                    sort=(query.get("sort") or [""])[0],
+                    tag=(query.get("tag") or [""])[0]))
             if route.path == "/api/v1/wanted/missing":
                 return self._json(200, {"items": service.store.missing()})
             if route.path == "/api/v1/queue/import-plan":
@@ -13143,15 +16655,31 @@ def make_handler(service: ROMarr):
                 if not term or len(term) > 200:
                     return self._json(400, {"error": "q is required"})
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
+            if route.path == "/api/v1/game/trending-mods":
+                return self._json(200, service.trending_mods((query.get("title") or [""])[0]))
             if route.path == "/api/v1/game/time-to-beat":
                 return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
             if route.path == "/api/v1/lancache/prefill":
                 return self._json(200, service.lancache_prefill_status())
+            if route.path == "/api/v1/lancache/check":
+                return self._json(200, service.lancache_check())
             if route.path == "/api/v1/i18n":
                 return self._json(200, i18n.payload(
                     (query.get("lang") or [""])[0],
                     service.store.settings.get(i18n.SETTING_KEY, ""),
                     self.headers.get("Accept-Language", "")))
+            if route.path == "/api/v1/game/manual":
+                return self._manual_response(service.manual_status, {k: v[0] for k, v in query.items()})
+            if route.path == "/api/v1/game/manual/search":
+                return self._manual_response(service.search_manuals, {k: v[0] for k, v in query.items()})
+            if route.path == "/api/v1/game/manual/pdf":
+                return self._manual_response(service.manual_pdf, {k: v[0] for k, v in query.items()}, binary=True)
+            if route.path == "/api/v1/game/retroachievements":
+                return self._json(200, service.retroachievements_check(
+                    (query.get("platform") or [""])[0],
+                    (query.get("id") or [""])[0],
+                    (query.get("source") or [""])[0],
+                    (query.get("library_id") or [""])[0]))
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],
@@ -13200,6 +16728,8 @@ def make_handler(service: ROMarr):
                     query=(query.get("q") or [""])[0],
                     page=_int("page", 1), limit=_int("limit", 40),
                     provider=(query.get("provider") or [""])[0]))
+            if route.path == "/api/v1/themes":
+                return self._json(200, ui_themes.listing(service.store.settings))
             if route.path == "/api/v1/discover/saved":
                 return self._json(200, {"items": discover_saved.listing(service.store.settings),
                                         "max": discover_saved.MAX_SAVED})
@@ -13297,7 +16827,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/readiness":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     plat = (query.get("platform") or [""])[0].strip()
                     result = mgr.system_readiness(plat) if plat else mgr.list_systems()
                     return self._json(200, result)
@@ -13355,7 +16885,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/backup":
                 include = query.get("secrets", ["0"])[0] in ("1", "true", "yes")
                 return self._json(200, make_backup(service.store.settings,
-                                                   include_secrets=include))
+                                                   include_secrets=include,
+                                                   cipher=service.store.state_crypto))
             if route.path == "/api/v1/export":
                 what = (query.get("what", ["library"])[0] or "library").lower()
                 rows = {
@@ -13369,6 +16900,8 @@ def make_handler(service: ROMarr):
                     return self._send(200, to_csv(rows).encode(),
                                       "text/csv; charset=utf-8")
                 return self._json(200, {"items": rows})
+            if route.path == "/api/v1/capabilities":
+                return self._json(200, self._capability_directory(query))
             if route.path == "/api/v1/hub/catalogue":
                 catalogue = hub.plugins()
                 items = catalogue.get("items") or []
@@ -13403,14 +16936,27 @@ def make_handler(service: ROMarr):
                 for cfg in service.store.list_items("connections"):
                     items.append({k: ("********" if k in secrets and v else v)
                                   for k, v in cfg.items()})
-                return self._json(200, {"items": items})
+                return self._json(200, {"items": items, "local_script": {
+                    "enabled": service.custom_script is not None and service.auth.enabled,
+                    "message": service.custom_script_message,
+                }})
             if route.path == "/api/v1/connection/schema":
                 # Both shapes: the provider cards read the flat list, and
                 # the generic editor reads per-type field definitions. A
                 # webhook URL IS the credential for most of these, so it is
-                # a secret field.
+                # a secret field. Add-on types from built-in connector
+                # plugins (romarr/connectors) appear only while switched on;
+                # `addons` lists every one of them for the plugin switches.
+                settings = service.store.settings
                 types = {}
-                for name, spec in NOTIFIERS.items():
+                listed = {}
+                for name, spec in notify_all_types().items():
+                    plugin = spec.get("plugin")
+                    if plugin and not builtin_plugins.enabled(settings, plugin):
+                        continue
+                    listed[name] = spec
+                    labels = spec.get("field_labels") or {}
+                    helps = spec.get("field_help") or {}
                     types[name] = {
                         "label": spec["label"], "protocol": "notification",
                         "fields": [
@@ -13419,27 +16965,31 @@ def make_handler(service: ROMarr):
                             {"name": "enable", "label": "Enable",
                              "type": "bool", "default": True},
                         ] + [
-                            {"name": f, "label": FIELD_LABELS.get(f, f.replace("_", " ").title()),
+                            {"name": f, "label": labels.get(f) or FIELD_LABELS.get(
+                                f, f.replace("_", " ").title()),
                              "type": ("secret" if f in ("url", "token",
                                                         "password", "key", "secret")
                                       else "text"),
                              "default": "",
-                             "help": (spec["help"] if f == "url" else
-                                      FIELD_HELP.get(f, ""))}
+                             "help": (helps.get(f) or (spec["help"] if f == "url" else
+                                      FIELD_HELP.get(f, "")))}
                             for f in spec["fields"]
                         ] + [
                             {"name": "events", "label": "Events", "type": "list",
+                             "default": list(spec.get("default_events") or []),
                              "help": "grab, import, upgrade, failure, "
                                      "bad-dump, update. Empty means all."},
                         ],
                     }
                 return self._json(200, {"types": types, "list": [
                     {"name": name, "label": spec["label"],
-                     "fields": list(spec["fields"]), "help": spec["help"]}
-                    for name, spec in NOTIFIERS.items()]})
+                     "fields": list(spec["fields"]), "help": spec["help"],
+                     "category": spec.get("category", ""),
+                     "plugin": spec.get("plugin", "")}
+                    for name, spec in listed.items()],
+                    "addons": builtin_plugins.connector_catalogue(settings)})
             if route.path == "/api/v1/tag":
-                return self._json(200, {
-                    "tags": service.store.settings.get("_tags") or {}})
+                return self._json(200, {"tags": service.store.item_tags()})
             if route.path in ("/api/v1/update/prs", "/api/v1/update/releases"):
                 try:
                     if route.path.endswith("/prs"):
@@ -13523,6 +17073,8 @@ def make_handler(service: ROMarr):
                     sub_path=(query.get("path") or [""])[0],
                     method="GET",
                 )
+            if route.path == "/api/v1/manualimport/upload/status":
+                return self._upload("status", query)
             if route.path == "/api/v1/manualimport":
                 try:
                     offset = int(query.get("offset", ["0"])[0])
@@ -13613,7 +17165,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, {"providers": [
                     {"name": name, "label": spec["label"],
                      "fields": list(spec["fields"]), "help": spec["help"]}
-                    for name, spec in METADATA_PROVIDERS.items()]})
+                    for name, spec in METADATA_PROVIDERS.items()],
+                    "launchbox": service.launchbox_catalog.status() if service._launchbox_enabled() else None})
             if route.path == "/api/v1/metadata/lookup":
                 # A caller holding a verified dump's hashes (and its DAT name)
                 # passes them, and hash-aware providers such as ScreenScraper
@@ -13640,9 +17193,31 @@ def make_handler(service: ROMarr):
                     {"name": name, "label": spec["label"],
                      "filename": spec["filename"]}
                     for name, spec in FRONTEND_FORMATS.items()]})
+            if route.path == "/api/v1/frontend/portable":
+                def arg(name, default=""):
+                    return query.get(name, [default])[0]
+                platform = arg("platform")
+                try:
+                    if arg("inspect") == "1":
+                        core = portable_exports.core_profile(platform)
+                        return self._json(200, {"core": core.get("id", ""),
+                                                "name": core.get("name", "")})
+                    result = portable_exports.render(
+                        service.portable_frontend_rows(platform), arg("format"), platform,
+                        source=arg("path_from"), target=arg("path_to"),
+                        core_path=arg("core_path"), steam=arg("steam", "flatpak"))
+                except (ValueError, OSError) as exc:
+                    return self._json(400, {"error": str(exc)})
+                if arg("preview") == "1":
+                    return self._json(200, {"filename": result.filename, "games": result.count,
+                                            "excluded": result.excluded})
+                return self._send(200, result.data, result.content_type, (
+                    ("Content-Disposition", f'attachment; filename="{result.filename}"'),
+                    ("Cache-Control", "no-store"),
+                ))
             if route.path == "/api/v1/frontend/export":
                 name = (query.get("format", ["launchbox"])[0] or "").lower()
-                spec = FRONTEND_FORMATS.get(name)
+                spec = FRONTEND_FORMATS.get("gamelist" if name == "esde" else name)
                 if spec is None:
                     return self._json(400, {
                         "error": "unknown format",
@@ -13668,9 +17243,15 @@ def make_handler(service: ROMarr):
                 })
             if route.path == "/api/v1/library/schema":
                 return self._json(200, {"types": LIBRARY_TYPES})
+            if route.path == "/api/v1/library/scrape/status":
+                return self._json(200, service.scrape_library_status())
             if route.path == "/api/v1/backlog":
                 try:
+                    never = (query.get("never_played") or [""])[0] == "1"
+                    if never:
+                        service.play_journal()
                     data = service.backlog_store().list_entries(
+                        never_played=never,
                         status=(query.get("status") or [""])[0],
                         platform=(query.get("platform") or [""])[0],
                         q=(query.get("q") or [""])[0],
@@ -13688,6 +17269,7 @@ def make_handler(service: ROMarr):
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
                 return self._json(200, {"game_key": key, "entries": journal.entries(key),
+                                        "play_time": journal.summary(key),
                                         "screenshots": journal.screenshots(key)})
             if route.path == "/api/v1/backlog/screenshot":
                 try:
@@ -13719,8 +17301,14 @@ def make_handler(service: ROMarr):
                             "year": getattr(g, "year", 0),
                             "genres": getattr(g, "genres", ()),
                         })
+                    never = (query.get("never_played") or [""])[0] == "1"
+                    if never:
+                        # Keep filter comparison on the same platform slugs as
+                        # game detail and journal, not library display labels.
+                        for row, game in zip(shelf_rows, shelf_games):
+                            row["platform"] = service._slug_of(game)
                     res = service.backlog_store().spin_roulette(
-                        shelf_rows,
+                        shelf_rows, played_keys=service.play_journal().played_keys() if never else None,
                         platform=(query.get("platform") or [""])[0],
                         genre=(query.get("genre") or [""])[0],
                         status=(query.get("status") or [""])[0],
@@ -13757,6 +17345,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
                 return self._json(200, service.switch_updates(cached_only=True))
+            if route.path == "/api/v1/switch/nsz":
+                return self._json(200, service.switch_nsz_status())
             if route.path == "/api/v1/file-reports":
                 return self._json(200, service.report_manager().list())
             if route.path == "/api/v1/setup/status":
@@ -13765,6 +17355,10 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.safe_settings())
             if route.path == "/api/v1/system/status":
                 return self._json(200, service.status())
+            if route.path == "/api/v1/widget":
+                return self._send(200, json.dumps(service.widget_status()).encode(),
+                                  "application/json",
+                                  (("Cache-Control", "private, no-store"),))
             if route.path == "/api/v1/system/counts":
                 return self._json(200, service.counts())
             if route.path == "/api/v1/system/apikey":
@@ -13799,6 +17393,33 @@ def make_handler(service: ROMarr):
                         service._ext_dl_mgr = mgr
                 return self._json(200, mgr.get_status(
                     query.get("job_id", [""])[0]))
+            if route.path == "/api/v1/peer/saves":
+                # Peer-facing save sync: list this ROMarr's saves, or send one.
+                # Only for a linked ROMarr the operator allowed to keep saves here.
+                peer = service.federation.authenticate(
+                    self.headers.get("X-Peer-Id", ""),
+                    self.headers.get("X-Peer-Token", ""))
+                if peer is None:
+                    return self._json(401, {"error": "unknown peer"})
+                if not peer.share_saves:
+                    return self._json(403, {"error": "save sync is not allowed for you here"})
+                from . import save_sync
+                folders = service.save_folders()
+                if (query.get("download") or [""])[0] == "1":
+                    try:
+                        data = folders.read(str((query.get("path") or [""])[0]))
+                    except (ValueError, OSError):
+                        return self._json(404, {"error": "no such save"})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("X-Save-Sha256", save_sync.sha256_bytes(data))
+                    self.end_headers()
+                    return self.wfile.write(data)
+                return self._json(200, {"version": 1, "origin": service.federation.name,
+                                        "items": save_sync.serve_list(folders)})
+            if route.path == "/api/v1/saves":
+                return self._json(200, service.save_sync_status())
             if route.path == "/api/v1/peer/shelf":
                 # Peer-facing. Authenticated by peer id + token, never by
                 # the operator's session -- a peer is not a user here.
@@ -13807,61 +17428,63 @@ def make_handler(service: ROMarr):
                     self.headers.get("X-Peer-Token", ""))
                 if peer is None:
                     return self._json(401, {"error": "unknown peer"})
-                if (query.get("download") or [""])[0] == "1":
-                    title = (query.get("title") or [""])[0]
-                    plat = (query.get("platform") or [""])[0]
+                arg = lambda name: (query.get(name) or [""])[0]  # noqa: E731
+                if arg("stats") == "1":
+                    # The leaderboard (#585): a few counts, only when this
+                    # server has chosen to share them with friends.
+                    card, why = service.peer_stats(peer)
+                    if why:
+                        return self._json(403, {"error": why})
+                    return self._json(200, {"stats": card, "origin": service.federation.name})
+                if arg("emulators") == "1":
+                    rows, why = service.peer_emulators(peer)
+                    if why:
+                        return self._json(403, {"error": why})
+                    return self._json(200, {"items": rows, "origin": service.federation.name})
+                wants_file = arg("download") == "1" or arg("checksum") == "1"
+                if arg("manifest") == "1" or (wants_file and (arg("file") or arg("emulator") or arg("bios"))):
+                    # The whole-game protocol: a manifest names every file of
+                    # one game (or one emulator package), and each file is
+                    # then fetched and checked by naming a member of that
+                    # manifest -- never by a path the caller chose.
+                    if arg("emulator"):
+                        folder, members, err = service.peer_emulator_set(peer, arg("emulator"))
+                        plat_slug = ""
+                    elif arg("bios"):
+                        folder, members, err = service.peer_bios_set(peer, arg("bios"), arg("platform"))
+                        plat_slug = ""
+                    else:
+                        folder, members, plat_slug, err = service.peer_resolve_set(
+                            peer, arg("title"), arg("platform"), arg("sha1"))
+                    if err:
+                        code = 403 if ("not enabled" in err or "has not shared" in err) else 404
+                        return self._json(code, {"error": err})
+                    if arg("manifest") == "1":
+                        files = []
+                        for rel, fpath in members:
+                            info = fpath.stat()
+                            files.append({"path": rel, "size": info.st_size})
+                        return self._json(200, {"version": 1, "folder": folder,
+                                                "platform": plat_slug, "files": files,
+                                                "bytes": sum(f["size"] for f in files)})
+                    member = next((fp for rel, fp in members if rel == arg("file")), None)
+                    if member is None:
+                        return self._json(404, {"error": "that file is not part of this game"})
+                    if arg("checksum") == "1":
+                        return self._json(200, {"path": arg("file"),
+                                                "size": member.stat().st_size,
+                                                "sha256": service.peer_hashes().sha256(member)})
+                    return self._send_peer_file(member, plat_slug)
+                if arg("download") == "1":
                     fpath, plat_slug, err = service.peer_resolve_file(
-                        peer, title, plat, (query.get("sha1") or [""])[0])
+                        peer, arg("title"), arg("platform"), arg("sha1"))
                     if fpath is None:
                         code = 403 if "not enabled" in err else 404
                         return self._json(code, {"error": err})
-                    size = fpath.stat().st_size
-                    start, end = 0, size - 1
-                    status = 200
-                    rng = self.headers.get("Range", "")
-                    if rng.startswith("bytes=") and size > 0:
-                        part = rng[6:].split(",", 1)[0].strip()
-                        a, sep, b = part.partition("-")
-                        if sep:
-                            try:
-                                if not a and b:
-                                    suffix = int(b)
-                                    if suffix > 0:
-                                        start = max(0, size - suffix)
-                                        end = size - 1
-                                        status = 206
-                                elif a:
-                                    start = int(a)
-                                    end = min(int(b), size - 1) if b else size - 1
-                                    if 0 <= start <= end < size:
-                                        status = 206
-                                    else:
-                                        start, end = 0, size - 1
-                            except ValueError:
-                                start, end = 0, size - 1
-                    length = max(0, end - start + 1) if size > 0 else 0
-                    self.send_response(status)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Accept-Ranges", "bytes")
-                    self.send_header("Content-Length", str(length))
-                    if status == 206:
-                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                    safe_disp = fpath.name.replace('"', "_").replace("\r", "").replace("\n", "")
-                    self.send_header("Content-Disposition", f'attachment; filename="{safe_disp}"')
-                    self.send_header("X-ROMarr-Filename", safe_disp)
-                    self.send_header("X-ROMarr-Platform", plat_slug)
-                    self.end_headers()
-                    with fpath.open("rb") as handle:
-                        if start:
-                            handle.seek(start)
-                        remaining = length
-                        while remaining > 0:
-                            chunk = handle.read(min(262144, remaining))
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            remaining -= len(chunk)
-                    return
+                    if fpath.is_dir():
+                        return self._json(409, {"error": "this game is a folder of files; "
+                                                         "update ROMarr on your side to copy it"})
+                    return self._send_peer_file(fpath, plat_slug)
                 try:
                     offset = max(0, int((query.get("offset") or ["0"])[0] or 0))
                     limit = max(1, min(int((query.get("limit") or [str(SHELF_PAGE)])[0]
@@ -13898,10 +17521,21 @@ def make_handler(service: ROMarr):
                     limit=int((query.get("limit") or ["200"])[0] or 200),
                     refresh=(query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/peer":
+                folder = service.shared_emulators_dir()
                 return self._json(200, {
                     "name": service.federation.name,
                     "url": service.federation.url,
+                    "emulators_folder": str(folder or ""),
+                    "emulators_folder_setting": str(
+                        service.store.settings.get("emulators_share_path") or ""),
+                    "bios_folder": str(service.bios_folder() or ""),
+                    "bios_folder_setting": str(service.store.settings.get("bios_share_path") or ""),
+                    "emulator_source": str(service.store.settings.get("emulator_source_peer") or ""),
+                    "ready_to_play": service.ready_to_play_enabled(),
                     "peers": service.federation.status()})
+            if route.path == "/api/v1/friends/emulators":
+                return self._json(200, service.friend_emulators(
+                    (query.get("peer_id") or [""])[0]))
             if route.path == "/api/v1/ecosystem":
                 from .ecosystem import as_dict
                 return self._json(200, {"categories": as_dict()})
@@ -13914,6 +17548,28 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.library_rename_state())
             if route.path == "/api/v1/stats":
                 return self._json(200, service.stats())
+            if route.path == "/api/v1/stats/summary":
+                return self._json(200, service.stats_summary())
+            if route.path == "/api/v1/stats/card.svg":
+                theme = (query.get("theme") or ["dark"])[0]
+                return self._send(200, service.stats_card_svg(theme).encode("utf-8"),
+                                  "image/svg+xml", headers=(
+                                      ("Content-Disposition", 'attachment; filename="romarr-stats.svg"'),
+                                      ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")))
+            if route.path == "/api/v1/leaderboard":
+                return self._json(200, service.leaderboard((query.get("sort") or ["completed"])[0]))
+            if route.path == "/api/v1/system/storage":
+                return self._json(200, service.storage_status())
+            if route.path == "/api/v1/switch/dbi":
+                return self._json(200, service.dbi_status())
+            if route.path == "/api/v1/game/art.svg":
+                arg = lambda name, default="": (query.get(name) or [default])[0]  # noqa: E731
+                try:
+                    svg = service.game_art_svg(arg("platform"), arg("title"), arg("layout", "grid"))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._send(200, svg.encode("utf-8"), "image/svg+xml", headers=(
+                    ("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'"),))
             if route.path == "/api/v1/integration/info":
                 return self._json(200, {
                     "name": "Cartridge (ROMarr)",
@@ -14103,6 +17759,12 @@ def make_handler(service: ROMarr):
                     present=missing not in ("1", "true", "yes")))
             if route.path == "/api/queue":
                 return self._json(200, [asdict(i) for i in service.queue])
+            if route.path == "/api/v1/release/linked":
+                game = (query.get("game") or [""])[0].strip()
+                if not game:
+                    return self._json(400, {"error": "game is required", "items": []})
+                return self._json(200, service.linked_candidates(
+                    game, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/release":
                 game = (query.get("game") or [""])[0].strip()
                 if not game:
@@ -14344,7 +18006,7 @@ def make_handler(service: ROMarr):
             except ValueError:
                 return self._json(400, {"error": "invalid library WebSocket request"})
             origin = f"{parts.scheme}://{parts.netloc}"
-            credentials = service._portal_targets().get(origin)
+            credentials, session = service._portal_auth_context(origin)
             if credentials is None:
                 return self._json(403, {"error": "not a configured library origin"})
             if not portal_socket.CONNECTIONS.acquire(blocking=False):
@@ -14358,8 +18020,10 @@ def make_handler(service: ROMarr):
                         headers["Authorization"] = f"Basic {basic}"
                     elif credentials.get("api_key"):
                         api_key = credentials["api_key"]
-                        headers.update({"Authorization": f"Bearer {api_key}", "X-Api-Key": api_key})
-                    session = getattr(service, "_portal_sessions", {}).get(origin)
+                        if credentials.get("type") == "jellyemu":
+                            headers.update(jellyfin_auth_headers(api_key))
+                        else:
+                            headers.update({"Authorization": f"Bearer {api_key}", "X-Api-Key": api_key})
                     if session is not None:
                         cookie = get_cookie_header(
                             session.cookies, requests.Request("GET", origin + sub_path).prepare())
@@ -14390,7 +18054,64 @@ def make_handler(service: ROMarr):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
             query = parse_qs(route.query)
+            if route.path in ("/api/v1/manualimport/upload/start",
+                              "/api/v1/manualimport/upload/finish",
+                              "/api/v1/manualimport/upload/discard"):
+                return self._upload(route.path.rsplit("/", 1)[-1], query)
             length = int(self.headers.get("Content-Length") or 0)
+            if route.path == "/api/v1/device-pairing/qr":
+                from .device_pairing import qr_invitation
+                if not 0 < length <= 1024 or self.headers.get("Transfer-Encoding"):
+                    self.close_connection = True
+                    return self._json(400, {"error": "Enter an HTTPS server address."})
+                try:
+                    value = json.loads(self.rfile.read(length))
+                    if not isinstance(value, dict) or set(value) != {"address"}:
+                        raise ValueError
+                    pairing = qr_invitation(value["address"])
+                except (ValueError, RecursionError):
+                    return self._json(400, {"error": "Enter an HTTPS server address."})
+                return self._send(200, json.dumps(pairing).encode(), "application/json",
+                                  [("Cache-Control", "no-store")])
+            if route.path == "/api/v1/collection/arcade-rebuild" and not 0 < length <= 16384:
+                self.close_connection = True
+                return self._json(413, {"error": "Arcade rebuild request exceeds the allowed size."})
+            if route.path == "/api/v1/manualimport/patch":
+                if not 0 < length <= 8192:
+                    self.close_connection = True
+                    return self._json(413, {"error": "Patch review request exceeds 8 KiB."})
+                try:
+                    return self._json(200, service.manual_patch(json.loads(self.rfile.read(length))))
+                except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+                    return self._json(400, {"error": "Invalid patch review JSON."})
+                except rom_patches.PatchError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except (FileExistsError, BlockingIOError) as exc:
+                    return self._json(409, {"error": str(exc)})
+                except OSError:
+                    return self._json(400, {"error": "Patch, ROM or destination could not be accessed safely."})
+            if route.path == "/api/v1/game/patch":
+                if not 0 < length <= rom_patches.MAX_BODY:
+                    self.close_connection = True
+                    return self._json(413, {"error": "Patch upload exceeds 16 MiB."})
+                try:
+                    patch_body = json.loads(self.rfile.read(length))
+                    return self._json(200, service.patch_game(patch_body))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    return self._json(400, {"error": "Invalid patch request JSON."})
+                except rom_patches.PatchError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except FileExistsError:
+                    return self._json(409, {"error": "A variant with this name already exists; nothing was overwritten."})
+                except BlockingIOError:
+                    return self._json(409, {"error": "Another patch is already being applied."})
+                except FileNotFoundError:
+                    return self._json(404, {"error": "The patch or base ROM is not available on disk."})
+                except OSError:
+                    return self._json(500, {"error": "Could not read or write the ROM library."})
+            if route.path == "/api/v1/backlog/browser-play" and not 0 < length <= 4096:
+                self.close_connection = True
+                return self._json(413, {"error": "Play event exceeds the allowed size."})
             if route.path.startswith("/api/v1/update/lxc/") and not 0 < length <= 4096:
                 return self._json(413, {"error": "Invalid LXC update request size"})
             if route.path.startswith("/api/v1/soundtracks/") and (length < 0 or length > 65536):
@@ -14405,6 +18126,11 @@ def make_handler(service: ROMarr):
                 return self._chat_post(route.path, length)
             if route.path.startswith("/api/v1/cloud/"):
                 return self._cloud_post(route.path, length)
+            if (route.path == "/api/v1/plugins/builtin/toggle"
+                    or route.path.startswith("/api/v1/handheld/")):
+                return self._handheld_post(route.path, length)
+            if route.path.startswith("/api/v1/targets/"):
+                return self._targets_post(route.path, length)
 
 
 
@@ -14467,6 +18193,36 @@ def make_handler(service: ROMarr):
 
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})
+            if route.path == "/api/v1/themes":
+                # One route, like saved Discover filters: {"theme"} saves or
+                # replaces a theme of your own, {"theme", "check": true} only
+                # validates it (the editor's live readability check),
+                # {"theme", "fix": true} returns it with unreadable text
+                # colours moved to their nearest readable shade (nothing is
+                # saved), and {"id", "delete": true} removes one.
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                try:
+                    if body.get("delete"):
+                        themes = ui_themes.delete(service.store.settings, body.get("id"))
+                        service.store.update_settings({ui_themes.SETTING_KEY: themes})
+                        return self._json(200, {"custom": themes})
+                    if body.get("fix"):
+                        fixed, changed = ui_themes.autofix(body.get("theme"))
+                        return self._json(200, {"ok": True, "theme": fixed,
+                                                "changed": changed})
+                    if body.get("check"):
+                        return self._json(200, {"ok": True,
+                                                "theme": ui_themes.normalize(body.get("theme"))})
+                    themes = ui_themes.save(service.store.settings, body.get("theme"))
+                except KeyError:
+                    return self._json(404, {"error": "no theme of yours has that id"})
+                except ui_themes.ThemeError as exc:
+                    return self._json(400, {"error": exc.problems[0], "problems": exc.problems})
+                service.store.update_settings({ui_themes.SETTING_KEY: themes})
+                saved = next(t for t in themes if t["id"] == body["theme"]["id"])
+                return self._json(200, {"saved": dict(saved, source="custom", plain=False),
+                                        "custom": themes})
             if route.path == "/api/v1/discover/saved":
                 # One route for save and delete so the spec stays one path:
                 # {"name", "filter"} saves or replaces, {"name", "delete": true}
@@ -14651,7 +18407,10 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": str(exc)})
             if route.path == "/api/v1/restore":
                 try:
-                    settings, warning = read_backup(body)
+                    if service.store.state_crypto is None:
+                        settings, warning = read_backup(body)
+                    else:
+                        settings, warning = read_backup(body, cipher=service.store.state_crypto)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 with service._metadata_lock:
@@ -14683,6 +18442,9 @@ def make_handler(service: ROMarr):
                     region_mode=body.get("region_mode") or None,
                     exclude=body.get("exclude")
                     if body.get("exclude") is not None else None))
+            if route.path == "/api/v1/collection/arcade-rebuild":
+                result = service.collection_arcade_rebuild(body)
+                return self._json(200 if result.get("ok") else 400, result)
             if route.path == "/api/v1/collection/source/plan":
                 return self._json(200, service._collection_source_plan(
                     str(body.get("client_id") or ""),
@@ -14776,8 +18538,11 @@ def make_handler(service: ROMarr):
                 service.auth.totp = _Totp(secret="", backup=[])
                 return self._json(200, {"ok": True, "enabled": False})
             if route.path == "/api/v1/connection":
+                from .custom_script import KIND
                 secrets = {"url", "urls", "token", "password", "key", "secret"}
                 cfg = dict(body or {})
+                if str(cfg.get("type") or "").lower() == KIND:
+                    return self._json(400, {"error": "Custom Script is configured only on the host."})
                 if cfg.get("id"):
                     old_cfg = service.store.get_item("connections",
                                                      str(cfg["id"])) or {}
@@ -14802,6 +18567,7 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False,
                                             "message": "unknown provider"})
                 cfg = dict(body or {})
+                moby_saved = False
                 if cfg.get("id"):
                     old_cfg = service.store.get_item("metadata_providers",
                                                      str(cfg["id"])) or {}
@@ -14811,13 +18577,23 @@ def make_handler(service: ROMarr):
                         # that is stored rather than on an empty one.
                         if cfg.get(key, "") in ("********", ""):
                             cfg[key] = old_cfg.get(key, "")
+                            if key == "api_key" and old_cfg.get("type") == "mobygames":
+                                moby_saved = spec is _MP.get("mobygames")
                     # Identity fields that are not secret (ScreenScraper's
                     # dev_id, a username) come back too when the request left
                     # them out; a value the form sent is kept as sent.
                     for key, value in old_cfg.items():
                         cfg.setdefault(key, value)
                 try:
-                    info = (spec["lookup"](cfg, "Chrono Trigger", {"platform": "snes"})
+                    context = {"platform": "snes"}
+                    if moby_saved:
+                        context["moby_configured"] = True
+                    if cfg.get("type") == "launchbox":
+                        context["launchbox_catalog"] = service.launchbox_catalog
+                        if not service.launchbox_catalog.status()["available"]:
+                            return self._json(200, {"ok": False, "message":
+                                "Enable LaunchBox and wait for the first background index to finish."})
+                    info = (spec["lookup"](cfg, "Chrono Trigger", context)
                             if spec.get("context") else
                             spec["lookup"](cfg, "Chrono Trigger"))
                 except Exception as exc:
@@ -14827,7 +18603,8 @@ def make_handler(service: ROMarr):
                 found = bool(getattr(info, "found", False))
                 return self._json(200, {
                     "ok": found,
-                    "message": ("found Chrono Trigger -- the key works"
+                    "message": (("Found Chrono Trigger in the local LaunchBox index."
+                                 if cfg.get("type") == "launchbox" else "found Chrono Trigger -- the key works")
                                 if found else
                                 "the provider answered but found nothing -- "
                                 "check the key")})
@@ -14933,15 +18710,38 @@ def make_handler(service: ROMarr):
                     return self._json(400, {
                         "error": "unknown scope or access",
                         "scopes": list(SCOPES), "access": list(ACCESS)})
-                peer.scope, peer.access = scope, access
+                lan_url = peer.lan_url
+                if body.get("lan_url") is not None:
+                    from .federation import ensure_scheme
+                    raw_lan = str(body.get("lan_url") or "").strip()
+                    lan_url = ensure_scheme(raw_lan) if raw_lan else ""
+                    if raw_lan and not lan_url:
+                        return self._json(400, {"error": "the home-network address should look "
+                                                         "like http://192.168.1.20:6868"})
+                peer.scope, peer.access, peer.lan_url = scope, access, lan_url
                 if body.get("platforms") is not None:
                     peer.platforms = tuple(body.get("platforms") or ())
+                if body.get("libraries") is not None:
+                    peer.libraries = tuple(str(name).strip() for name in
+                                           (body.get("libraries") or ()) if str(name).strip())
+                if body.get("share_emulators") is not None:
+                    peer.share_emulators = bool(body.get("share_emulators"))
+                if body.get("share_saves") is not None:
+                    peer.share_saves = bool(body.get("share_saves"))
+                if body.get("sync_saves") is not None:
+                    peer.sync_saves = bool(body.get("sync_saves"))
                 if body.get("delegate_users") is not None:
                     peer.delegate_users = bool(body.get("delegate_users"))
                 service.save_peers()
+                service.forget_peer_projection(peer.peer_id)
                 return self._json(200, {"peer_id": peer.peer_id,
                                         "scope": peer.scope,
-                                        "access": peer.access})
+                                        "access": peer.access,
+                                        "libraries": list(peer.libraries),
+                                        "share_emulators": peer.share_emulators,
+                                        "share_saves": peer.share_saves,
+                                        "sync_saves": peer.sync_saves,
+                                        "lan_url": peer.lan_url})
             if route.path == "/api/v1/peer/netplay":
                 # A peer proposing a session. The answer is about bytes.
                 peer = service.federation.authenticate(
@@ -15128,6 +18928,32 @@ def make_handler(service: ROMarr):
                     str(body.get("platform") or ""),
                     dry_run=bool(body.get("dry_run", True)),
                     limit=int(body.get("limit") or 500)))
+            if route.path == "/api/v1/friends/transfers/retry":
+                return self._json(200, service.friend_transfer_retry(str(body.get("id") or "")))
+            if route.path == "/api/v1/friends/emulators/install":
+                peer_id = str(body.get("peer_id") or "")
+                if body.get("all"):
+                    return self._json(200, service.friend_install_emulators(peer_id))
+                return self._json(200, service.friend_install_emulator(
+                    peer_id, str(body.get("entry") or "")))
+            if route.path == "/api/v1/friends/emulators/source":
+                if body.get("ready_to_play") is not None:
+                    service.store.settings["ready_to_play_after_transfer"] = bool(body.get("ready_to_play"))
+                    service.store.save()
+                if body.get("peer_id") is None:
+                    return self._json(200, {"ok": True, "ready_to_play": service.ready_to_play_enabled()})
+                return self._json(200, {**service.set_emulator_source(str(body.get("peer_id") or "")),
+                                        "ready_to_play": service.ready_to_play_enabled()})
+            if route.path == "/api/v1/saves/settings":
+                return self._json(200, service.save_sync_configure(body if isinstance(body, dict) else {}))
+            if route.path == "/api/v1/saves/sync":
+                return self._json(200, service.save_sync_start())
+            if route.path == "/api/v1/saves/restore":
+                return self._json(200, service.save_sync_restore(str(body.get("id") or "")))
+            if route.path == "/api/v1/peer/emulators-folder":
+                return self._json(200, service.set_emulators_share_path(str(body.get("path") or "")))
+            if route.path == "/api/v1/peer/bios-folder":
+                return self._json(200, service.set_bios_folder(str(body.get("path") or "")))
             if route.path == "/api/v1/friends/transfers/cancel":
                 return self._json(200, service.friend_transfers_cancel(
                     str(body.get("id") or ""),
@@ -15163,6 +18989,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/queue/clear":
                 return self._json(200, service.clear_queue(
                     str(body.get("state") or "")))
+            if route.path == "/api/v1/game/manual":
+                return self._manual_response(service.set_manual, body)
             if route.path == "/api/v1/game/meta":
                 platform = str(body.get("platform") or "")
                 game = str(body.get("game") or "")
@@ -15275,6 +19103,31 @@ def make_handler(service: ROMarr):
                     return self._json(200, service.switch_ignore(body))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/dbi/start":
+                try:
+                    return self._json(200, service.dbi_start(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/dbi/stop":
+                return self._json(200, service.dbi_stop())
+            if route.path in ("/api/v1/switch/package", "/api/v1/switch/package/run"):
+                try:
+                    if route.path == "/api/v1/switch/package":
+                        return self._json(200, service.switch_package_info(body))
+                    return self._json(202, service.switch_package_run(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/nsz/convert":
+                try:
+                    return self._json(202, service.switch_nsz_convert(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
             if route.path in ("/api/v1/file-reports/submit", "/api/v1/file-reports/quarantine",
                               "/api/v1/file-reports/restore", "/api/v1/support/github"):
                 if not isinstance(body, dict):
@@ -15297,8 +19150,22 @@ def make_handler(service: ROMarr):
                 except OSError:
                     return self._json(400, {"error": "File unavailable or operation not permitted; no existing destination was overwritten"})
             if route.path == "/api/v1/setup/complete":
-                return self._json(200, service.finish_setup_guide(
-                    str(body.get("mode") or "organize")))
+                if ("profile" in body and not isinstance(body["profile"], str)
+                        or "automatic_downloads" in body and type(body["automatic_downloads"]) is not bool):
+                    return self._json(400, {"error": "Invalid installation profile settings."})
+                try:
+                    result = service.finish_setup_guide(
+                        str(body.get("mode") or "organize"), profile=body.get("profile"),
+                        automatic_downloads=body.get("automatic_downloads"))
+                except PermissionError as exc:
+                    return self._json(409, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except OSError:
+                    return self._json(503, {"error": "Installation profile could not be saved."})
+                if "profile" not in body and "automatic_downloads" not in body:
+                    result = {"ok": True}
+                return self._json(200, result)
             if route.path == "/api/v1/setup/dats":
                 result = service.setup_dats(str(body.get("directory") or ""))
                 return self._json(200 if result.get("ok") else 400, result)
@@ -15338,13 +19205,13 @@ def make_handler(service: ROMarr):
                 # holding it in the page where any script can read it.
                 supplied = str(body.get("apikey") or "")
                 password = str(body.get("password") or "")
-                if not (service.auth.check_key(supplied)
-                        or service.auth.check_password(password)):
+                valid_key = service.auth.check_key(supplied)
+                if not (valid_key or service.auth.check_password(password)):
                     return self._json(401, {"error": "unauthorised"})
                 # The second factor gates the session, not the API key: a key
                 # is already a high-entropy secret and a script cannot be
                 # prompted. What 2FA protects is the interactive login.
-                if service.auth.totp.enabled and not supplied:
+                if service.auth.totp.enabled and not valid_key:
                     if not service.auth.totp.verify(body.get("totp")):
                         return self._json(401, {"error": "unauthorised",
                                                 "detail": "two-factor code "
@@ -15356,10 +19223,32 @@ def make_handler(service: ROMarr):
                 # may not be saved yet. Answer for that connection -- not for
                 # whatever happens to be stored -- or a brand-new webhook can
                 # never be tested before it is saved.
-                spec = NOTIFIERS.get(str(body.get("type")).lower())
+                from .custom_script import KIND, TEST_EVENT
+                kind = str(body.get("type")).lower()
+                if kind == KIND:
+                    from ipaddress import ip_address
+                    key = self.headers.get("X-Api-Key") or ""
+                    # Use an explicit owner credential, not a query token, ordinary
+                    # session or ForwardAuth identity. Future user roles must not
+                    # inherit host hook administration from the logged-in gate.
+                    if (not service.auth.enabled or not ip_address(self.client_address[0]).is_loopback
+                            or self.headers.get("Forwarded") or self.headers.get("X-Forwarded-For")
+                            or not key.isascii() or not service.auth.check_key(key)):
+                        return self._json(403, {"error": "A local administrator API key header is required."})
+                    if set(body) != {"type"}:
+                        return self._json(400, {"error": "A local script test takes no options."})
+                    if service.custom_script is None:
+                        return self._json(200, {"ok": False, "message": service.custom_script_message})
+                    ok, detail = service.custom_script.submit(TEST_EVENT, test=True)
+                    return self._json(200, {"ok": ok, "message": detail})
+                spec = notify_spec_for(kind)
                 if spec is None:
                     return self._json(200, {"ok": False,
                                             "message": "unknown connection type"})
+                if spec.get("plugin") and not builtin_plugins.enabled(
+                        service.store.settings, spec["plugin"]):
+                    return self._json(200, {"ok": False, "message":
+                                            f"Turn on the {spec['label']} plugin first."})
                 cfg = dict(body)
                 if cfg.get("id"):
                     old_cfg = service.store.get_item("connections",
@@ -15375,13 +19264,32 @@ def make_handler(service: ROMarr):
                 got = service.notify(Message(
                     "grab", "ROMarr test notification",
                     body="If you can read this, the connection works.",
-                    reasons=("+50 this is a test",)))
+                    reasons=("+50 this is a test",)), include_custom_script=False)
                 return self._json(200, {"results": got})
             if route.path == "/api/v1/tag":
-                merged = service.tag(str(body.get("id") or ""),
-                                     add=body.get("add"),
-                                     remove=body.get("remove"))
-                return self._json(200, {"tags": merged})
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "A tag edit must be an object."})
+                bulk = "ids" in body
+                item_id = body.get("id")
+                ids = body.get("ids") if bulk else (
+                    [str(item_id)] if type(item_id) in (str, int) else [])
+                if (not isinstance(ids, list) or not 1 <= len(ids) <= 500
+                        or any(not isinstance(key, str) or not key.strip()
+                               or len(key) > 2048 for key in ids)
+                        or (bulk and "id" in body)):
+                    return self._json(400, {"error": "Choose one id or up to 500 ids."})
+                add, remove = (body.get(name) for name in ("add", "remove"))
+                for values in (add, remove):
+                    if values is not None and (not isinstance(values, list)
+                            or len(values) > 64 or any(not isinstance(value, str)
+                            or not 1 <= len(value) <= 64 or not normalise_tag(value)
+                            for value in values)):
+                        return self._json(400, {"error": "Tags must be a list of labels (1–64 characters each)."})
+                try:
+                    merged = service.store.update_item_tags(ids, add, remove)
+                except OSError:
+                    return self._json(500, {"error": "Tags could not be saved to disk."})
+                return self._json(200, {"tags": merged if bulk else merged[ids[0]]})
             if route.path == "/api/v1/hub/catalog/preset":
                 raw_presets = body.get("presets") if isinstance(body, dict) else None
                 if raw_presets is None and isinstance(body, dict) and body.get("preset"):
@@ -15464,6 +19372,9 @@ def make_handler(service: ROMarr):
                 if result.get("ok"):
                     service.reload_clients()
                 return self._json(200 if result.get("ok") else 400, result)
+            if route.path == "/api/v1/release/push":
+                code, result = service.push_release(body)
+                return self._json(code, result)
             if route.path == "/api/v1/arcade-punks/grab":
                 payload = body if isinstance(body, dict) else {}
                 fields = {k: payload.get(k, "") for k in ("url", "game", "platform")}
@@ -15502,6 +19413,8 @@ def make_handler(service: ROMarr):
                         rom_id=str(payload.get("rom_id") or ""),
                         source_id=str(payload.get("source_id") or ""))
                 return self._json(200 if result.get("ok") else 400, result)
+            if route.path == "/api/v1/capabilities/activate":
+                return self._capability_activate(body if isinstance(body, dict) else {})
             if route.path == "/api/v1/hub/plugin":
                 slug = (body.get("slug") or "").strip()
                 action = (body.get("action") or "").strip()
@@ -15677,6 +19590,19 @@ def make_handler(service: ROMarr):
                     saved = service.store.put_item("libraries", incoming)
                     service.reload_libraries()
                 return self._json(200, redact_library(saved))
+            if route.path == "/api/v1/library/scrape":
+                library_id = str(body.get("library") or "")
+                options = {"platform": str(body.get("platform") or ""),
+                           "style": str(body.get("style") or "")}
+                try:
+                    if body.get("apply"):
+                        return self._json(200, service.scrape_library_start(
+                            library_id, limit=int(body.get("limit") or 0), **options))
+                    return self._json(200, service.scrape_library_preview(library_id, **options))
+                except (TypeError, ValueError) as err:
+                    return self._json(400, {"error": str(err)})
+                except RuntimeError as err:
+                    return self._json(409, {"error": str(err)})
             if route.path == "/api/v1/library/test":
                 existing = (service.store.get_item("libraries", body.get("id"))
                             if body.get("id") else None)
@@ -15704,6 +19630,25 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False, "error": str(err)})
                 except RuntimeError as err:
                     return self._json(409, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/browser-play":
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "Expected a browser play event."})
+                if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+                    return self._json(403, {"error": "Play events must come from ROMarr."})
+                action = body.get("action")
+                if action == "begin":
+                    if not service._play_time_enabled():
+                        return self._json(200, {"tracked": False})
+                    match = service._browser_play_game(body.get("target", ""), body.get("rom_id", ""))
+                    token = service.play_time.open_browser(*match) if match else ""
+                    return self._json(200, {"tracked": bool(token), **({"token": token} if token else {})})
+                token = body.get("token")
+                if action not in ("pulse", "end") or not isinstance(token, str) or not re.fullmatch(
+                        r"[A-Za-z0-9_-]{32}", token):
+                    return self._json(400, {"error": "Unknown play event or invalid lease."})
+                ok = service.play_time.browser_event(
+                    token, closed=action == "end", credit=body.get("credit") is True)
+                return self._json(200, {"tracked": ok})
             if route.path in ("/api/v1/backlog/journal", "/api/v1/backlog/journal/delete",
                               "/api/v1/backlog/screenshot", "/api/v1/backlog/screenshot/delete"):
                 if not isinstance(body, dict):
@@ -15753,7 +19698,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/emulators/auto-install":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     slug = str(body.get("id") or "").strip().lower()
                     if not slug:
                         raise ValueError("Emulator id is required")
@@ -15795,7 +19740,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/setup":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     prefer = body.get("prefer_standalone")
                     result = mgr.setup_system(
                         str(body.get("platform") or ""),
@@ -15820,7 +19765,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/autofind":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     extra = body.get("folders") if isinstance(body.get("folders"), list) else []
                     return self._json(200, mgr.auto_find(extra_folders=[str(x) for x in extra]))
                 except (ValueError, OSError) as err:
@@ -15841,16 +19786,32 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/launch":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     prefer = body.get("prefer_standalone")
                     fs = body.get("fullscreen")
+                    from . import discord_presence
+                    launch_platform = str(body.get("platform") or "")
+                    launch_rom = str(body.get("rom_path") or "")
+                    dry = bool(body.get("dry_run", False))
+                    identity = service._native_play_game(launch_platform, launch_rom) if not dry else None
+
+                    def observe(proc):
+                        try:
+                            if identity:
+                                service.play_time.watch_native(*identity, proc)
+                        finally:
+                            discord_presence.on_launch(
+                                service.store.settings, Path(launch_rom).stem,
+                                getattr(resolve(launch_platform), "name", launch_platform), proc)
+
                     result = mgr.launch_game(
-                        str(body.get("platform") or ""),
-                        str(body.get("rom_path") or ""),
+                        launch_platform,
+                        launch_rom,
                         prefer_standalone=bool(prefer) if prefer is not None else None,
                         fullscreen=bool(fs) if fs is not None else None,
-                        dry_run=bool(body.get("dry_run", False)),
+                        dry_run=dry,
                         allowed_roots=[service.store.path.parent],
+                        on_launch=observe,
                     )
                     return self._json(200, result)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
@@ -15900,7 +19861,14 @@ def make_handler(service: ROMarr):
                 try:
                     from .local_agent import LocalAgent
                     agent = LocalAgent(service.store.path.parent)
-                    result = agent.execute_action(str(body.get("action") or ""), body.get("payload") or {})
+                    payload = body.get("payload") or {}
+                    action = str(body.get("action") or "")
+                    identity = None
+                    if isinstance(payload, dict) and action.strip().lower() == "launch_rom" and not payload.get("dry_run"):
+                        identity = service._native_play_game(str(payload.get("platform") or ""),
+                                                             str(payload.get("rom_path") or ""))
+                    hook = (lambda proc: service.play_time.watch_native(*identity, proc)) if identity else None
+                    result = agent.execute_action(action, payload, on_launch=hook)
                     return self._json(200, result)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
                     return self._json(400, {"error": str(err)})
@@ -16152,9 +20120,49 @@ def make_handler(service: ROMarr):
                 return self._json(200 if removed else 404, {"deleted": removed})
             return self._json(404, {"error": "not found"})
 
+        def _peer_save_put(self, query, length: int):
+            """A linked ROMarr storing one save here (save sync).
+
+            The body is the file itself. Refused before it is read when the
+            peer is unknown, not allowed, or the file is too large.
+            """
+            from . import save_sync
+            peer = service.federation.authenticate(
+                self.headers.get("X-Peer-Id", ""),
+                self.headers.get("X-Peer-Token", ""))
+            if peer is None or not peer.share_saves:
+                self._refuse_body(length)
+                return self._json(401 if peer is None else 403,
+                                  {"error": "unknown peer" if peer is None
+                                   else "save sync is not allowed for you here"})
+            if length < 0 or length > save_sync.MAX_SAVE_BYTES:
+                self._refuse_body(length)
+                return self._json(413, {"error": "that save is too large"})
+            data = self.rfile.read(length) if length else b""
+            if len(data) != length:
+                # The sender stopped early: a cut-off save is never stored.
+                return self._json(400, {"error": "the save arrived incomplete"})
+            try:
+                mtime = float((query.get("mtime") or ["0"])[0] or 0)
+            except ValueError:
+                mtime = 0.0
+            try:
+                result = save_sync.serve_put(
+                    service.save_folders(), str((query.get("path") or [""])[0]), data,
+                    mtime=mtime, claimed_sha=self.headers.get("X-Save-Sha256", ""),
+                    expected_sha=self.headers.get("X-Save-Expected", ""),
+                    label=peer.name or "linked ROMarr")
+            except save_sync.SaveConflict as err:
+                return self._json(409, {"error": str(err)})
+            except (ValueError, OSError) as err:
+                return self._json(400, {"error": str(err)})
+            return self._json(200, result)
+
         def _put(self):
             route = urlparse(self.path)
             query_put = parse_qs(route.query)
+            if route.path == "/api/v1/manualimport/upload/chunk":
+                return self._upload("chunk", query_put)
             length = int(self.headers.get("Content-Length") or 0)
             if route.path == "/api/v1/portal/proxy":
                 raw_body = self.rfile.read(min(length, 25 * 1024 * 1024)) if length > 0 else b""
@@ -16168,6 +20176,8 @@ def make_handler(service: ROMarr):
                 raw_body = self.rfile.read(min(length, 25 * 1024 * 1024)) if length > 0 else b""
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="PUT", body=raw_body)
+            if route.path == "/api/v1/peer/saves":
+                return self._peer_save_put(query_put, length)
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
             except json.JSONDecodeError:
@@ -16186,13 +20196,25 @@ def make_handler(service: ROMarr):
                     body["_github_token"] = ""
                 elif "_github_token" in body and body["_github_token"] in ("", "********"):
                     body.pop("_github_token")
+                # And for the Nexus Mods key.
+                if body.pop("clear_nexus_mods_api_key", False):
+                    body[nexus_mods.SETTING_KEY] = ""
+                elif body.get(nexus_mods.SETTING_KEY, None) in ("", "********"):
+                    body.pop(nexus_mods.SETTING_KEY, None)
                 # Serialize public settings writes with the updater launch.
                 try:
                     with service._lock:
                         body = service.restore_masked_items(dict(body))
                         if "update_channel" in body and service._installed_update_channel():
                             body.pop("update_channel")
-                        updated = service.store.update_settings(body)
+                        try:
+                            updated = service.store.update_settings(body)
+                        except OSError:
+                            return self._json(503, {"error": ("Could not save settings to the state database; retry after it is available."
+                                                              if service.store.database is not None
+                                                              else "Could not save encrypted settings; check state storage.")})
+                        if "redis_url" in body or "redis_password" in body:
+                            service.configure_shared_cache()
                         if "flaresolverr_url" in body:
                             hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))
                         if "_github_token" in body:
@@ -16325,9 +20347,17 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         signal.signal(signal.SIGTERM, _terminate)
     except (ValueError, AttributeError, OSError):   # not the main thread, or no SIGTERM
         pass
-    service.discord_bot.start()
+    advertisement = None
     try:
+        if lan_discovery.enabled(bind_env):
+            advertisement = lan_discovery.advertise(
+                bind_env, httpd.server_address, scheme=scheme,
+                authenticated=service.auth.enabled and service.claimed,
+                tls_requested=bool(cert or key))
+        service.discord_bot.start()
         httpd.serve_forever()
     finally:
+        if advertisement is not None:
+            advertisement.close()
         service.discord_bot.stop()
         httpd.server_close()

@@ -6,6 +6,8 @@
 
 The [optional Discord bot](DISCORD.md) runs in ROMarr and can search enabled ROM Hub plugins. Set up its server, role and credentials to enable Discord commands and activity posts.
 
+To browse every plugin next to ROMarr's built-in features, with search, filters and one-step install, open **Hub → All Capabilities**. See [Everything ROMarr can do](CAPABILITIES.md).
+
 ## Is ROM Hub already installed?
 
 | ROMarr installation | Availability |
@@ -42,8 +44,8 @@ or a move to a supported repository. Local-only plugins stay under
 4. Open **Settings → Download Clients → Add** and choose **ROM Hub**. Set a writable save/staging directory as ROMarr sees it, such as `/downloads/rom-hub` in Docker. Test and save.
 5. Return to Plugins to see which sources are ready for search.
 
-MiNERVA Archive uses qBittorrent or Standalone BitTorrent (MDM in CLI mode)
-for exact-file selection. See [using MiNERVA to fill a set](COLLECTIONS.md#can-request-missing-use-minerva).
+MiNERVA Archive uses qBittorrent, Standalone BitTorrent (MDM in CLI mode),
+TorBox or Real-Debrid for exact-file selection. See [using MiNERVA to fill a set](COLLECTIONS.md#can-request-missing-use-minerva).
 6. Use **Interactive Search** with a title and platform. Plugin results can be grabbed through the ROM Hub client and then go through normal import and verification.
 
 A metadata-only plugin does not become a game search source. Other capabilities, including assets and cores, belong to ROM Hub and may require its CLI; installing them does not automatically configure an emulator or frontend. For a plugin marked **key needed**, follow that plugin's repository instructions for credentials/configuration.
@@ -232,3 +234,25 @@ Your saved platform choices and library folders stay the same.
 Plugin submitters can host their plugin on **any** public Git host (GitHub, GitLab, Codeberg, Gitea, Forgejo, `git.romarr.app`, `git.moveweight.com`, or `git.blizzhackers.net`) and submit it via [ROM Hub Plugin Submission](https://github.com/BlizzHacker/rom-hub/issues/new?template=plugin_submission.yml).
 
 If you encounter a private Git repository, need help moving or mirroring a plugin off GitHub, or want to reach the maintainer directly, visit **[romarr.app/#plugin-contact](https://romarr.app/#plugin-contact)**, email **[me@romarr.app](mailto:me@romarr.app)**, or join **[Discord](https://discord.gg/ywNFceuAd)**.
+
+### Attach a game manual
+
+Open a game from **Games**, then expand **Manual**. **Find with Game Manuals**
+uses only the installed, enabled Game Manuals plugin. Select a result to save
+the linked Archive.org PDF when the plugin offers one, or its browser reader
+otherwise. Alternatively paste a public HTTPS link ending in **.pdf**.
+External files open in their own tab; ROMarr does not proxy their contents.
+
+For an existing file, place a PDF of at most 32 MiB beside the ROM with the same
+basename (for example, **Super Metroid.sfc** and **Super Metroid.pdf**) or with
+**-manual.pdf** or **.manual.pdf** appended to the ROM stem. Select **Attach
+nearby PDF**. The PDF stays where it is and opens in your browser's PDF viewer
+when available. Detaching removes only the reference, not the file.
+
+A nearby PDF can also download under the destination frontend's expected
+filename. Put the ES-DE export under
+**<game media directory>/<system>/manuals/**, mirroring any ROM subfolders.
+Put the RetroBat export under **roms/<system>/manuals/**. These exports are
+downloads, not automatic writes into a frontend's media directory. See the
+[ES-DE media guide](https://docs.es-de.org/userguide/#manually-copying-game-media-files)
+and [RetroBat media guide](https://wiki.retrobat.org/navigation/scraping-and-metadata).

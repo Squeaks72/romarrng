@@ -111,6 +111,10 @@ class RuntimeSetupManager:
         self.tools_dir = self.data_dir / "tools"
         self.emulator_hub = emulator_hub or emulators.EmulatorHub(self.data_dir)
         self.core_hub = core_hub or libretro.CoreHub(self.data_dir)
+        #: Optional: takes a missing emulator from a linked ROMarr (your own
+        #: server's emulators folder) before anything is fetched from the
+        #: internet. Returns an install result, or None to fall through.
+        self.peer_installer: Callable[[str], dict[str, Any] | None] | None = None
 
     def find_emulator_binary(self, slug: str) -> Path | None:
         """Locate an installed portable emulator binary, auto-found binary, or PATH."""
@@ -526,6 +530,13 @@ class RuntimeSetupManager:
         existing = self.find_emulator_binary(canonical_slug)
         if existing:
             return {"ok": True, "already_installed": True, "binary": str(existing)}
+        if self.peer_installer is not None:
+            try:
+                linked = self.peer_installer(canonical_slug)
+            except Exception:  # noqa: BLE001 -- a linked server is a shortcut, never a blocker
+                linked = None
+            if linked and linked.get("ok"):
+                return linked
         release: dict[str, Any] = {}
         try:
             release = self.emulator_hub.release(canonical_slug)
@@ -767,8 +778,13 @@ class RuntimeSetupManager:
         fullscreen: bool | None = None,
         dry_run: bool = False,
         allowed_roots: list[Path] | None = None,
+        on_launch=None,
     ) -> dict[str, Any]:
-        """Launch a ROM file locally using its preconfigured emulator."""
+        """Launch a ROM file locally using its preconfigured emulator.
+
+        `on_launch`, when given, receives the started process (used for
+        Discord Rich Presence); its failure never affects the launch.
+        """
         info = self.build_launch_command(
             platform_slug,
             rom_path,
@@ -780,4 +796,9 @@ class RuntimeSetupManager:
             return {"ok": True, "launched": False, "dry_run": True, **info}
 
         proc = subprocess.Popen(info["command"], cwd=info["cwd"], shell=False)
+        if on_launch is not None:
+            try:
+                on_launch(proc)
+            except Exception:  # noqa: BLE001 - extras never fail a launch
+                pass
         return {"ok": True, "launched": True, "dry_run": False, "pid": proc.pid, **info}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from email.message import Message
 import importlib.util
+import json
 from io import BytesIO
 from pathlib import Path
 import subprocess
@@ -53,6 +54,37 @@ def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatc
     assert "private-token-example" not in public
     assert {p.name for p in args.public.iterdir()} == {"summary.json", "cases.json", "manifest.json"}
     assert ci.read(args.public / "summary.json")["tested_base"] == BASE
+
+
+def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypatch):
+    prepared(args, monkeypatch)
+    args.root.mkdir()
+    tests = args.root / "tests"
+    tests.mkdir()
+    (tests / "test_sample.py").write_text("class TestSuite:\n    def test_visible(self): pass\n")
+    subprocess.run(["git", "init", "-q", args.root], check=True)
+    subprocess.run(["git", "-C", args.root, "add", "tests"], check=True)
+    subprocess.run(["git", "-C", args.root, "-c", "user.name=Test",
+                    "-c", "user.email=test@example.invalid", "commit", "-qm", "Public base"], check=True)
+    base = subprocess.check_output(["git", "-C", args.root, "rev-parse", "HEAD"], text=True).strip()
+    target = dict(head=HEAD, base=base)
+    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref))
+    monkeypatch.setattr(ci, "live", lambda *a: target)
+    junit(args, '<testcase classname="tests.test_sample.TestSuite" name="test_visible[private-value]">'
+                '<failure>private traceback</failure></testcase>'
+                '<testcase classname="tests.test_sample" name="test_private"><error/></testcase>',
+          tests=2, failures=1, errors=1)
+
+    ci.finalize(args)
+
+    summary = ci.read(args.public / "summary.json")
+    assert summary["failed_cases"] == [
+        {"id": 1, "test": "tests/test_sample.py::TestSuite::test_visible"},
+        {"id": 2, "test": None},
+    ]
+    public = "".join(path.read_text() for path in args.public.iterdir())
+    assert not any(value in public for value in ("private-value", "private traceback", "test_private"))
+    assert not ci.gate(args)
 
 
 @pytest.mark.parametrize("changed", ["head", "base"])
@@ -240,7 +272,8 @@ def test_tokens_are_absent_from_actual_pytest_process(args, monkeypatch):
     monkeypatch.setattr(ci, "clean", lambda *a: True)
     ci.run(args)
     assert ci.read(args.private / "run.json")["test"] == "PASS"
-    counts, cases = ci.collect(args.private / "junit.xml")
+    counts, cases, failures = ci.collect(args.private / "junit.xml")
+    assert not failures
     assert counts["passed"] == 1 and cases == [{"id": 1, "outcome": "passed"}]
 
 
@@ -266,3 +299,148 @@ def test_windows_desktop_workflow_sanitizes_native_proof_artifact():
     assert "Get-Content -LiteralPath $evidence\n" not in text, "Raw smoke-proof JSON should not be dumped to workflow logs"
     assert "Get-ChildItem -LiteralPath $proof -Filter '*error*'" not in text, "Raw error/traceback dumps should not be spewed to workflow logs"
 
+
+
+def _quota_spent(request_url="https://api.github.com/x"):
+    headers = Message()
+    headers["X-RateLimit-Remaining"] = "0"
+    return HTTPError(request_url, 403, "rate limit", headers, None)
+
+
+def test_rate_limited_finalization_reports_passed_tests_but_rejects_source(args, monkeypatch, capsys):
+    live = ci.live
+    prepared(args, monkeypatch)
+    monkeypatch.setattr(ci, "live", live)
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "true")
+
+    def rate_limit(request, *, timeout):
+        error = _quota_spent(request.full_url)
+        error.headers["X-RateLimit-Reset"] = "1797106454"
+        raise error
+
+    monkeypatch.setattr(ci, "urlopen", rate_limit)
+    ci.finalize(args)
+
+    summary = ci.read(args.public / "summary.json")
+    assert summary["test"] == "PASS"
+    assert summary["source"] == "STALE_OR_UNVERIFIED"
+    assert not ci.gate(args)
+    diagnostic = capsys.readouterr().err
+    assert "Test outcome: PASS. GitHub rate-limited source verification." in diagnostic
+    assert "CI metadata rate limit resets at Unix time 1797106454" in diagnostic
+
+
+def test_a_spent_quota_reads_a_branch_over_git():
+    """Busy CI spending the token's hourly quota must not fail a push to main."""
+    def fetch(path):
+        raise _quota_spent()
+
+    seen = []
+    target = ci.live("", "refs/heads/main", fetch=fetch,
+                     remote=lambda ref: seen.append(ref) or HEAD)
+    assert target == {"head": HEAD, "base": HEAD}
+    assert seen == ["refs/heads/main"]
+
+
+def test_a_spent_quota_never_falls_back_for_a_pull_request():
+    def fetch(path):
+        raise _quota_spent()
+
+    with pytest.raises(HTTPError):
+        ci.live("188", "", fetch=fetch, remote=lambda ref: HEAD)
+
+
+@pytest.mark.parametrize("code", [403, 404, 500])
+def test_other_api_errors_still_fail_closed(code):
+    def fetch(path):
+        raise HTTPError("https://api.github.com/x", code, "denied", Message(), None)
+
+    with pytest.raises(HTTPError):
+        ci.live("", "refs/heads/main", fetch=fetch, remote=lambda ref: HEAD)
+
+
+def test_ls_remote_prefers_the_peeled_commit_of_an_annotated_tag(monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return f"{BASE}\trefs/tags/v1.25.0\n{HEAD}\trefs/tags/v1.25.0^{{}}\n"
+
+    monkeypatch.setattr(ci.subprocess, "check_output", run)
+    assert ci.ls_remote("refs/tags/v1.25.0") == HEAD
+    assert calls[0][:4] == ["git", "ls-remote", "--", "https://github.com/BlizzHacker/romarr"]
+
+
+def test_ls_remote_rejects_a_missing_ref(monkeypatch):
+    monkeypatch.setattr(ci.subprocess, "check_output", lambda *a, **k: "")
+    with pytest.raises(KeyError):
+        ci.ls_remote("refs/heads/main")
+
+
+class _Response:
+    """A minimal urlopen() response carrying a JSON body."""
+
+    def __init__(self, body):
+        self._body = json.dumps(body).encode()
+
+    def read(self, *args):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_a_spent_token_quota_retries_the_same_read_anonymously(monkeypatch):
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(request.get_header("Authorization"))
+        if len(seen) == 1:
+            raise _quota_spent()
+        return _Response({"sha": HEAD})
+
+    monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
+    monkeypatch.setattr(ci, "urlopen", urlopen)
+    monkeypatch.setattr(ci, "sleep", lambda s: None)
+    assert ci.api("commits/refs/heads/main") == {"sha": HEAD}
+    assert seen == ["Bearer t0ken", None]
+
+
+def test_an_anonymous_quota_spent_too_still_fails_closed(monkeypatch):
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request.get_header("Authorization"))
+        raise _quota_spent()
+
+    monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
+    monkeypatch.setattr(ci, "urlopen", urlopen)
+    monkeypatch.setattr(ci, "sleep", lambda s: None)
+    with pytest.raises(HTTPError):
+        ci.api("pulls/188")
+    assert calls == ["Bearer t0ken", None]
+
+
+def test_a_quota_refusal_on_the_last_attempt_still_gets_an_anonymous_read(monkeypatch):
+    """After two 503s, the token quota refusal must not hide behind a URLError."""
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request.get_header("Authorization"))
+        if len(calls) <= 2:
+            raise HTTPError("https://api.github.com/x", 503, "busy", Message(), None)
+        raise _quota_spent()
+
+    monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
+    monkeypatch.setattr(ci, "urlopen", urlopen)
+    monkeypatch.setattr(ci, "sleep", lambda s: None)
+    with pytest.raises(HTTPError) as refused:
+        ci.api("commits/refs/heads/main")
+    assert refused.value.code == 403
+    assert calls == ["Bearer t0ken", "Bearer t0ken", "Bearer t0ken", None]

@@ -111,6 +111,8 @@ Forks and code reuse are welcome; independent projects should use their own bran
 | Connect an AI assistant | **Hub → Library Shell → AI agents (MCP)** | Your server URL and API key. [Claude, Codex, Hermes and Antigravity setup](docs/MCP.md). |
 | Chat with your own model about your library | **Hub → Chat Agent** | Ollama, an OpenAI-compatible endpoint or an Anthropic key. Searches, explains refusals and finds set gaps; asks before grabbing or changing Wanted. [How it works](docs/CHAT-AGENT.md). |
 | Discord bot | **Hub → Plugins** | Optional slash commands for library and plugin search, Wishlist requests, and AI chat. Can post GG Requestz and import activity. [Set up Discord](docs/DISCORD.md). |
+| Put your RomM library on a handheld | **Hub → Handheld Sync** | A built-in plugin, off by default: hardlinked folders for KNULLI, ROCKNIX, muOS, OnionOS, MinUI and more, pushed over SFTP, plus collection tools and audits. The RetroBridge workflow, rewritten for ROMarr. [Guide](docs/HANDHELD-SYNC.md). |
+| Send games to an emulator, frontend, FPGA console or flash cart | **Hub → Send to devices** | Built-in plugins, off by default, one per device: games laid out the way it expects, BIOS, saves and its settings files merged in. Never deletes. [Guide](docs/SEND-TO.md). |
 | Back up, offload, mount or import from cloud storage | **Settings → Cloud & File Hosts** | Google Drive, OneDrive, Dropbox, MEGA, S3 and 70+ more through rclone, or the built-in Google Drive and OneDrive. Also Rapidgator and 1fichier premium accounts and MultiUp mirrors for downloads. [Guide](docs/CLOUD-STORAGE.md). |
 | Reclaim space taken by exact duplicates | **Stats → Audit** | A local library; review the preview before moving duplicates to quarantine. Restore is available. |
 | Add another game source | **Hub → Plugins** | ROM Hub, included in the Windows app and amd64/arm64 Docker images. [Details](docs/PLUGINS.md). |
@@ -245,7 +247,7 @@ Open **http://localhost:6868** on that computer, or **http://YOUR-SERVER-IP:6868
 
 Already have a download client? Its completed files must be visible to ROMarr. If the client reports `/downloads`, both containers should use that path for the same files. A client in a different container is reached by its Docker service name on a shared network, or by its host's address; `localhost` inside ROMarr means ROMarr itself. [Path examples and troubleshooting](docs/GETTING-STARTED.md#paths-that-need-to-agree).
 
-The image includes archive tools. **ROM Hub is included on amd64/arm64; it is unavailable in the armv7 image.** [Image tags, permissions, backup and updates](docs/INSTALL.md).
+The image includes archive tools. **ROM Hub and its plugins are included on amd64, arm64 and armv7.** [Image tags, permissions, backup and updates](docs/INSTALL.md).
 
 ## Get your first result
 
@@ -253,20 +255,23 @@ The image includes archive tools. **ROM Hub is included on amd64/arm64; it is un
 
 **Want automatic downloads?** Add a library, a download client and a search source in **Setup Guide**. Use **Interactive Search** for your first game so you can inspect the results before grabbing one. Follow it through **Queue** and **History**. [Walkthrough](docs/GETTING-STARTED.md#find-and-download-a-game).
 
-**Want plugins?** Open **Hub → Plugins**, choose a plugin, click **Install**, and add a **ROM Hub** download client for searchable plugins. ROM Hub is the plugin host; each plugin adds a particular source or capability. [Available examples and exact steps](docs/PLUGINS.md).
+**Want plugins?** Open **Hub → Plugins**, choose a plugin, click **Install**, and add a **ROM Hub** download client for searchable plugins. ROM Hub is the plugin host; each plugin adds a particular source or capability. [Available examples and exact steps](docs/PLUGINS.md). To see every feature and plugin in one list, open **Hub → All Capabilities**. [Capability directory](docs/CAPABILITIES.md).
 
 ## What else is included?
 
-- Wanted lists and scheduled searches, with the reason shown when a release is rejected.
-- Prowlarr, Torznab/Newznab and torrent RSS sources; external or standalone download clients (including built-in NNTP Usenet and companion [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) CLI/Remote BitTorrent—with exact single-file selection on release grabs—& multi-connection HTTP).
-- DAT collection comparison, region/1G1R selection, and staged acquisition from an existing qBittorrent set torrent.
+- Wanted lists and scheduled searches, with the reason shown when a release is rejected. A word in a game's own name, such as the "Crack" in *A Crack in Time*, no longer marks a console dump as a PC crack.
+- Prowlarr, Torznab/Newznab and torrent RSS sources; external or standalone download clients (including built-in NNTP Usenet and companion [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) CLI/Remote BitTorrent—with exact single-file selection on release grabs—& multi-connection HTTP). TorBox and Real-Debrid can also take one game out of a MiNERVA collection torrent.
+- DAT collection comparison, region/1G1R selection that follows your region order (an untagged Europe dump reads as English, as No-Intro names it), and staged acquisition from an existing qBittorrent set torrent.
 - Exact duplicate audit, quarantine and restore; a preview comes before any move.
 - Preview-first renaming for DAT-verified single files already in a library, with a saved restore journal.
-- Multiple library destinations, notifications, import lists and frontend exports.
+- Multiple library destinations, with the Libraries page showing which library takes every platform without its own rule; notifications, import lists and frontend exports. A zip left beside the ROM it unpacked to counts as one game in a folder library. Libraries on a NAS see less traffic: ROMarr remembers file hashes across restarts, skips the after-import check when nothing on that platform is wanted, and leaves a download waiting for review alone until its files change.
+- 43 add-on connection types as built-in plugins: Matrix, Teams, Signal, email, Plex, Jellyfin, Kodi, Home Assistant, MQTT, Uptime Kuma, Loki, PagerDuty and more. [All connections](docs/connections/README.md).
 - Browse connected storefronts and ROMs, report devices, and find giveaways. [Owned games and launcher guide](docs/OWNED-GAMES.md).
 - Game pages, a wishlist that saves games without searching, and monitoring you can switch on or off later. [Monitoring guide](docs/MONITORING.md).
 - Game soundtracks found by title or picked from your music folder, uploaded into RomM's Jukebox with exact undo. [Soundtracks guide](docs/SOUNDTRACKS.md).
 - A Switch Updates & DLC report; new updates and DLC are filed inside their game's folder where RomM finds them; plus NTSC/PAL and preferred-format release preferences. [Switch guide](docs/SWITCH-INVENTORY.md).
+- NSZ to NSP conversion built in (no keys needed, every NCA verified), on demand from the Switch page or on import, plus NSP/XCI compression with your own keys through nsz. [NSZ tools](docs/SWITCH-NSZ.md).
+- Switch package tools that replace Switch Army Knife: XCI/XCZ/NSP/NSZ conversions (NSP to XCI with your own keys), merging a game with its updates and DLC, splitting and joining for FAT32, firmware extraction and verification. [Switch package tools](docs/SWITCH-TOOLS.md).
 - Base game, update and DLC handling for PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360 and PC: search tells packs, updates and DLC apart, requests can ask for the update and DLC too, and imports file `<Title>/`, `update/` and `dlc/` the way RomM reads them. [Updates and DLC guide](docs/UPDATES-AND-DLC.md).
 - ZIP, 7z, RAR and compressed TAR downloads, read without extracting unsafe paths.
 - PS4, PS5 and PS Vita search/import formats, with [explicit playback and installation limits](docs/MODERN-CONSOLES.md).
@@ -301,7 +306,9 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 | Safely rename existing library files | [Preview, selection and rollback guide](docs/EXISTING-LIBRARY-RENAME.md) |
 | Installation, Windows, backups, updates and environment variables | [Install guide](docs/INSTALL.md) |
 | Update channels, Nightly requirements and PR previews | [Update channels guide](docs/UPDATE-CHANNELS.md) |
+| Everything ROMarr can do, in one searchable list | [Capability directory](docs/CAPABILITIES.md) |
 | Plugin availability and installation | [ROM Hub guide](docs/PLUGINS.md) |
+| Homepage and Homarr dashboard setup | [Dashboard widgets](docs/DASHBOARD-WIDGETS.md) |
 | API, library routing, players and browser downloads | [Feature reference](docs/FEATURES.md) |
 | Current work and requested features | [Roadmap](ROADMAP.md) |
 | Test evidence and known validation gaps | [Proof notes](docs/PROOF.md) — dated records, not a guarantee for every integration |
@@ -339,9 +346,13 @@ Bug reports, documentation fixes and integration field reports are welcome. Read
 
 Source plugins live in [ROM Hub](https://github.com/BlizzHacker/rom-hub); see its [contribution guide](https://github.com/BlizzHacker/rom-hub/blob/master/CONTRIBUTING.md). ROMarr's API schema is available at `/api/v1/openapi.json` on your own install.
 
+Help translate the interface on [Hosted Weblate](https://hosted.weblate.org/projects/romarr/interface/). See the [translation guide](docs/TRANSLATING.md) for locale rules and review.
+
 ### Acknowledgements
 
 Thanks to the library, emulator and preservation projects ROMarr works with, and to [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Questarr](https://github.com/Doezer/Questarr) and [gamarr](https://github.com/JeremiahM37/gamarr) for ideas and familiar workflows.
+
+NSZ to NSP conversion is built in and needs no keys; its file layouts follow [nsz](https://github.com/nicoboss/nsz) by Nico Bosshard and Blake Warner (MIT), with no nsz code included. Compressing to NSZ with your own `prod.keys` runs nsz itself when you install it: see [Switch NSZ tools](docs/SWITCH-NSZ.md).
 
 Batch decompression and opt-in Switch NSZ/XCZ compression hand files to [Compressatorium](https://github.com/pacnpal/compressatorium) by pacnpal over its HTTP API, through the preinstalled [Compressatorium plugin](https://git.romarr.app/romarr/rom-hub-compressatorium); no Compressatorium code is included.
 

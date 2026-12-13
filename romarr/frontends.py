@@ -204,18 +204,15 @@ def to_launchbox(rows: list[dict]) -> str:
         ET.SubElement(game, "ID").text = str(row.get("id") or "")
         if row.get("region"):
             ET.SubElement(game, "Region").text = str(row["region"])
-        if row.get("notes"):
-            ET.SubElement(game, "Notes").text = str(row["notes"])
-        # ROMarr knows something LaunchBox has no field for: whether the file
-        # verified against a DAT. It goes in Notes rather than being dropped,
-        # because it is the most useful thing in the row.
+        # The portable LaunchBox Notes field retains these even when a
+        # particular importer does not offer a native tag collection.
+        notes = [str(row["notes"])] if row.get("notes") else []
         if row.get("verified"):
-            existing = game.find("Notes")
-            note = f"ROMarr: {row['verified']}"
-            if existing is None:
-                ET.SubElement(game, "Notes").text = note
-            else:
-                existing.text = f"{existing.text}\n{note}"
+            notes.append(f"ROMarr: {row['verified']}")
+        if row.get("tags"):
+            notes.append("ROMarr tags: " + ", ".join(row["tags"]))
+        if notes:
+            ET.SubElement(game, "Notes").text = "\n".join(notes)
         written += 1
     log.info("LaunchBox export: %d of %d rows had a path", written, len(rows))
     return _pretty(root)
@@ -237,10 +234,17 @@ def to_gamelist(rows: list[dict]) -> str:
         game = ET.SubElement(root, "game")
         ET.SubElement(game, "path").text = f"./{name.lstrip('./')}"
         ET.SubElement(game, "name").text = str(row.get("title") or name)
-        if row.get("desc"):
-            ET.SubElement(game, "desc").text = str(row["desc"])
-        if row.get("region"):
-            ET.SubElement(game, "region").text = str(row["region"])
+        # Optional elements, in EmulationStation's own order. Media paths
+        # are only written when a row carries them (a scraped folder
+        # library, #542); ES-DE finds its media by file name instead.
+        for tag in ("desc", "image", "thumbnail", "marquee", "releasedate",
+                    "developer", "genre", "region"):
+            value = str(row.get(tag) or "")
+            if tag == "desc" and row.get("tags"):
+                label = "ROMarr tags: " + ", ".join(row["tags"])
+                value = f"{value}\n{label}" if value else label
+            if value:
+                ET.SubElement(game, tag).text = value
     return _pretty(root)
 
 
@@ -262,6 +266,7 @@ def to_playnite(rows: list[dict]) -> str:
                 "id": str(row.get("id") or ""),
                 "verified": str(row.get("verified") or ""),
                 **({"libraryKey": str(row["library_key"])} if row.get("library_key") else {}),
+                **({"tags": list(row["tags"])} if row.get("tags") else {}),
             }
             for row in rows if row.get("path")
         ],

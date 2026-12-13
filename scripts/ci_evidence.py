@@ -2,13 +2,14 @@
 """Record exact-source pytest evidence without publishing test inputs or logs.
 
 Independent implementation inspired by TenchiMisaki/romarr-ci-controller.
-Raw output stays in the private directory; only allowlisted aggregate facts
-and anonymous case outcomes enter the public artifact. This is an evidence
+Raw output stays in the private directory. Public evidence includes aggregate facts,
+anonymous case outcomes, and failure names verified against the public base. This is an evidence
 quality guard, not a sandbox against malicious code on the same runner.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import importlib.util
 import json
@@ -66,8 +67,12 @@ def api(path):
     token = os.environ.get("GH_TOKEN")
     if token and not public_pr:
         headers["Authorization"] = "Bearer " + token
-    request = Request("https://api.github.com/repos/" + REPOSITORY + "/" + path, headers=headers)
-    for attempt, delay in enumerate((2, 4, 0), start=1):
+    url = "https://api.github.com/repos/" + REPOSITORY + "/" + path
+    request = Request(url, headers=headers)
+    delays = (2, 4, 0)
+    attempt = 0
+    while attempt < len(delays):
+        delay = delays[attempt]
         try:
             with urlopen(request, timeout=15) as response:
                 return json.load(response)
@@ -76,6 +81,20 @@ def api(path):
                 reset = error.headers.get("X-RateLimit-Reset", "")
                 if reset.isascii() and reset.isdecimal() and len(reset) <= 12:
                     print(f"CI metadata rate limit resets at Unix time {reset}", file=sys.stderr)
+                if "Authorization" in request.headers:
+                    # The workflow token's hourly quota is shared by every job in
+                    # the repository. These endpoints are public, and an
+                    # anonymous read has its own quota, so the same live lookup
+                    # is made once more without the token instead of failing CI.
+                    error.close()
+                    print("CI metadata token quota spent; retrying the read anonymously",
+                          file=sys.stderr)
+                    headers.pop("Authorization", None)
+                    request = Request(url, headers=headers)
+                    # The anonymous read is its own attempt: it does not use up
+                    # one of the three, so a quota refusal on the last one still
+                    # gets the anonymous try and its HTTPError is what surfaces.
+                    continue
             if not delay or error.code not in (500, 502, 503, 504):
                 raise
             retry_after = error.headers.get("Retry-After")
@@ -84,12 +103,40 @@ def api(path):
                     or int(retry_after) > delay):
                 raise
             error.close()
+        attempt += 1
         print(f"CI metadata API unavailable (attempt {attempt}/3); retrying in {delay}s",
               file=sys.stderr)
         sleep(delay)
+    raise URLError("CI metadata API unavailable")
 
 
-def live(pr, ref, fetch=api):
+def rate_limited(error):
+    """Whether an API refusal is only the hourly quota being spent."""
+    return (isinstance(error, HTTPError) and error.code in (403, 429)
+            and error.headers is not None
+            and error.headers.get("X-RateLimit-Remaining") == "0")
+
+
+def ls_remote(ref):
+    """Resolve one branch or tag of the official repository over Git.
+
+    `git ls-remote` reads the same refs as the REST API but is not counted
+    against the workflow token's hourly API quota. When busy CI spends that
+    quota, a push to main still verifies its source instead of failing.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    output = subprocess.check_output(
+        ["git", "ls-remote", "--", "https://github.com/" + REPOSITORY, ref, ref + "^{}"],
+        env=env, stderr=subprocess.DEVNULL, text=True, timeout=30)
+    found = {}
+    for line in output.splitlines():
+        value, _, name = line.partition("\t")
+        found[name] = value
+    # An annotated tag points at a tag object; its peeled line is the commit.
+    return sha(found.get(ref + "^{}") or found[ref])
+
+
+def live(pr, ref, fetch=api, remote=ls_remote):
     """Resolve official base identity and immutable PR head/base, or one ref."""
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
@@ -101,7 +148,15 @@ def live(pr, ref, fetch=api):
         return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
     if not re.fullmatch(r"refs/(heads|tags)/[A-Za-z0-9._/-]+", ref) or ".." in ref:
         raise ValueError("invalid source ref")
-    commit = sha(fetch("commits/" + ref)["sha"])
+    try:
+        commit = sha(fetch("commits/" + ref)["sha"])
+    except HTTPError as error:
+        # Only a spent quota falls back, and only for a branch or tag: a pull
+        # request's open state and base identity still need the API.
+        if not rate_limited(error):
+            raise
+        print("CI metadata API quota spent; reading the ref over Git", file=sys.stderr)
+        commit = remote(ref)
     return {"head": commit, "base": commit}
 
 
@@ -133,7 +188,40 @@ def test_env():
             and not k.startswith(("GIT_", "ACTIONS_"))}
 
 
-def collect(path):
+def public_test_name(case, root, base):
+    """Resolve a JUnit case to a test definition already present on the public base."""
+    parts = case.get("classname", "").split(".")
+    name = case.get("name", "").split("[", 1)[0]
+    if (root is None or len(parts) < 2 or parts[0] != "tests"
+            or not all(re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,127}", part) for part in parts)
+            or not re.fullmatch(r"test_[A-Za-z_0-9]{1,123}", name)):
+        return None
+
+    class_name = parts[-1] if not parts[-1].startswith("test_") else None
+    module = parts[:-1] if class_name else parts
+    if len(module) < 2 or not module[-1].startswith("test_"):
+        return None
+    path = "/".join(module) + ".py"
+    try:
+        data = subprocess.check_output(
+            ["git", "-C", str(root), "show", f"{sha(base)}:{path}"],
+            stderr=subprocess.DEVNULL, timeout=5)
+        declarations = ast.parse(data).body
+    except (OSError, SyntaxError, ValueError, subprocess.SubprocessError):
+        return None
+    if class_name:
+        declarations = [item for item in declarations
+                        if isinstance(item, ast.ClassDef) and item.name == class_name]
+        if len(declarations) != 1:
+            return None
+        declarations = declarations[0].body
+    if not any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
+               for item in declarations):
+        return None
+    return "::".join(part for part in (path, class_name, name) if part)
+
+
+def collect(path, checkout=None, base=None):
     """Reconcile declared JUnit totals with every serialized anonymous case."""
     if path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError("oversized JUnit")
@@ -143,6 +231,7 @@ def collect(path):
         raise ValueError("invalid JUnit structure")
     counts = dict.fromkeys(STATES, 0)
     cases = []
+    failures = []
     for suite in suites:
         if suite.tag != "testsuite" or suite.find("testsuite") is not None:
             raise ValueError("invalid nested suite")
@@ -155,6 +244,9 @@ def collect(path):
             state = outcomes[0] if outcomes else "passed"
             actual[state] += 1
             cases.append({"id": len(cases) + 1, "outcome": state})
+            if state in ("failed", "error") and len(failures) < 25:
+                name = public_test_name(case, checkout, base)
+                failures.append({"id": len(cases), "test": name})
         expected = {key: int(suite.attrib[key]) for key in ("tests", "failures", "errors", "skipped")}
         if (min(expected.values()) < 0 or expected["tests"] != sum(actual.values())
                 or expected["failures"] != actual["failed"] or expected["errors"] != actual["error"]
@@ -164,7 +256,7 @@ def collect(path):
             counts[state] += actual[state]
     if not cases:
         raise ValueError("no test cases")
-    return counts, cases
+    return counts, cases, failures
 
 
 def pin(args):
@@ -208,6 +300,7 @@ def finalize(args):
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}
+    failures = []
     try:
         result = read(args.private / "run.json")
         if (result["environment"] not in ("PASS", "FAIL")
@@ -215,7 +308,7 @@ def finalize(args):
                 or (result["exit"] is not None and type(result["exit"]) is not int)):
             raise ValueError("invalid run status")
         summary.update({key: result[key] for key in ("environment", "test", "exit")})
-        counts, cases = collect(args.private / "junit.xml")
+        counts, cases, failures = collect(args.private / "junit.xml", args.root, target["base"])
         summary.update(counts=counts, collection="PASS")
         if summary["exit"] == 0 and (counts["failed"] or counts["error"]):
             summary["test"] = "FAIL"
@@ -226,6 +319,14 @@ def finalize(args):
         observed = live(target["pr"], target["ref"])
         if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
             summary["source"] = "UNCHANGED"
+            if failures:
+                summary["failed_cases"] = failures
+    except HTTPError as error:
+        if rate_limited(error):
+            print(
+                f"Test outcome: {summary['test']}. GitHub rate-limited source verification.",
+                file=sys.stderr,
+            )
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)

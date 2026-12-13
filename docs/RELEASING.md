@@ -44,6 +44,39 @@ Jobs using the release environment wait for a reviewer only when that environmen
 A prerelease tag (`-alpha.N`, `-beta.N`, `-rc.N`) validates and then stops.
 Nothing in the pipeline uploads to, replaces or deletes a GitHub release asset.
 
+## Alpha, beta and rc builds (RomM-style)
+
+ROMarr's stages follow RomM's: one release moves through `vX.Y.Z-alpha.N`,
+then `vX.Y.Z-beta.N`, then (when needed) `vX.Y.Z-rc.N`, then `vX.Y.Z`.
+
+| Stage | Who it is for | Docker tags | GitHub release | Stores, winget, Homebrew, Helm, NAS |
+|---|---|---|---|---|
+| alpha | early testers | `alpha`, `X.Y.Z-alpha.N` | pre-release | no |
+| beta | wider testing | `beta`, `X.Y.Z-beta.N` | pre-release | no |
+| rc | last check | `rc`, `X.Y.Z-rc.N` | pre-release | no |
+| stable | everyone | `latest`, `stable`, `X.Y.Z`, `X.Y`, `X` | latest | yes |
+| nightly | developers | `nightly` (every push to `main`) | none | no |
+
+Each Docker tag also has a `-browser` variant. ROMarr's in-app update
+channels (Stable, RC, Beta, Alpha, Nightly) read the same tags; see
+[UPDATE-CHANNELS.md](UPDATE-CHANNELS.md).
+
+To cut one: once the release PR has raised the version on `main`, open
+**Actions → prerelease → Run workflow** and pick alpha, beta or rc. It works
+out the next tag (`python3 scripts/release/release_cli.py next --stage beta`
+shows it locally), refuses to go backwards (no alpha after a beta of the same
+version, nothing for a version already released), checks that every check on
+the commit passed, and publishes the GitHub pre-release with `RELEASE_PAT` so
+the Docker, Windows and signing workflows start. A pre-release tag only needs
+its numeric core to match the desktop project and Android build, so the same
+`main` commit can carry alpha, beta and the final release.
+
+Stable releases are cut by hand exactly as above. To give Play testers betas
+as well, that would need a separate Play track and a change to `PLAY_TRACK`
+handling; today every store gets stable releases only.
+
+ROMarr also tracks RomM's own releases; see [ROMM-COMPATIBILITY.md](ROMM-COMPATIBILITY.md).
+
 ## One-time setup (the owner does this)
 
 Grant access in the relevant store, then add secrets under
@@ -185,23 +218,24 @@ App Store Connect has accepted only Xcode 26 builds since 28 April 2026.
 gh workflow run release-pipeline.yml -f tag=vX.Y.Z -f dry_run=true
 ```
 
-A dry run publishes nothing. The publishing jobs still wait for the `release`
-environment approval, because that is where their secrets live. With no secrets set
-each of them reports that it skipped. With secrets set, the same run makes **read-only** checks
-and so proves the credentials before a real release:
+A dry run checks the release without publishing packages or updating release
+alert issues. Store checks still use their configured credentials in the `release`
+environment. The Homebrew job reads the public tap and compares the rendered formula:
 
 | Job | A dry run proves |
 |---|---|
 | `packaging-pr` | The bump for that tag renders and passes every checksum check; the patch is attached as `packaging-patch`. No branch or PR. |
-| `render-packaging` | If the packaging PR has not merged, the same files are rendered in place and checked against the release. |
+| `render-packaging` | Packaging is rendered if needed and checked against the release using the same checkout as the rehearsal scripts. |
 | `android-build` | The tag builds, and the bundle names the right package and version. |
 | `play` | Play accepts the signed bundle for the track (`fastlane supply --validate_only`). |
 | `msstore` | The Entra app can read the product. The MSIX matches `SHA256SUMS.txt`. Nothing is submitted. |
 | `winget` | `komac submit --dry-run` accepts the manifests. |
-| `homebrew` | The formula is valid and the diff against the tap is shown. Nothing is pushed. |
+| `homebrew` | The formula names the release, passes Ruby syntax validation when Ruby is available, and is compared with the public tap. This check requires no token. |
 
 A change to the pipeline itself also runs the jobs that need no secrets, against
-the latest release, on its pull request.
+the latest release, on its pull request. Rehearsals use the tested commit's
+packaging files, including any new channel manifests added in the PR. Only a
+real release waits for packaging to merge into the default branch.
 
 ## Rehearsal record
 
@@ -212,9 +246,7 @@ Dry runs on `main` for `v1.18.0`, with no publishing secrets set:
 | [46332390795](https://github.com/BlizzHacker/romarr/actions/runs/46332390795) | `validate`, `android-build`, `packaging-pr` and `render-packaging` passed; Google Play, winget and Homebrew printed their "secret(s) not set" skip. `msstore` failed: a folded multi-line `run:` broke its secret check. Fixed in #348. |
 | [46334341199](https://github.com/BlizzHacker/romarr/actions/runs/46334341199) | Every job green: the four unprivileged jobs passed and all four publishing jobs, Microsoft Store included, skipped cleanly. |
 
-These runs prove the unprivileged jobs and the skip paths. The upload, submission,
-pull-request and push steps have not run against the live services: that needs the
-secrets above, then a `dry_run=true` dispatch to check the credentials.
+These historical runs exercised the credential-free jobs and the skip paths. A live Homebrew update requires a tap token with write access.
 
 ## Re-running
 
