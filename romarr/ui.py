@@ -1765,10 +1765,23 @@ SETTINGS_ICON = (
     '</svg>'
 )
 
-def _nav_html() -> str:
+_DOWNLOAD_ONLY_NAV_GROUPS = frozenset({"Wanted"})
+_DOWNLOAD_ONLY_NAV_PAGES = frozenset({"queue", "blocklist", "indexers", "clients", "cloud"})
+
+
+def _nav_html(*, downloads_enabled: bool = True) -> str:
     """Render native category disclosures, subgroups, and canonical route links."""
     out = []
-    for group, items in NAV:
+    for group, raw_items in NAV:
+        if not downloads_enabled and group in _DOWNLOAD_ONLY_NAV_GROUPS:
+            continue
+        items = (
+            raw_items
+            if downloads_enabled
+            else [row for row in raw_items if row[0] not in _DOWNLOAD_ONLY_NAV_PAGES]
+        )
+        if not items:
+            continue
         ident = group.lower()
         first_page = items[0][0]
         open_attr = ' open' if group == 'Library' else ''
@@ -2250,6 +2263,17 @@ function gameHref(platform,id,title,source="",libraryId=""){
   const route="#game/"+encodeURIComponent(platform||"")+"/"+encodeURIComponent(id?String(id):"~"+title)+"/"+encodeURIComponent(source);
   return libraryId?route+"/"+encodeURIComponent(libraryId)+"/"+encodeURIComponent(id?title||"":""):route;
 }
+async function refreshDownloadPolicy(){
+  const policy=$('#page')?.dataset;
+  if(policy?.downloadPluginRequired!=='1') return;
+  const version=pageVersion;
+  const status=await j('/api/v1/system/status').catch(()=>null);
+  if(version!==pageVersion) return;
+  if(typeof status?.downloads_enabled==='boolean'&&status.downloads_enabled!==(policy.downloadsEnabled!=='0')){
+    location.reload();
+  }
+}
+
 function go(pageSpec){
   const parts=String(pageSpec).split("/");
   let page=parts[0];
@@ -2284,6 +2308,16 @@ function go(pageSpec){
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
+  const _dlBlockedPages=new Set(['search','missing','lists','queue','blocklist','indexers','clients','cloud']);
+  if(page==='hub') refreshDownloadPolicy();
+  if($('#page')?.dataset.downloadsEnabled==='0'&&_dlBlockedPages.has(page)){
+    $('#page').innerHTML='<div class="card"><h3>Download Plugin Required</h3>'
+      +'<p class="help">Built-in downloading is disabled in this App Store build. '
+      +'ROMarr operates as a local library organizer, DAT checksum verifier, metadata manager, and remote server controller.</p>'
+      +'<p class="help">Install an external download plugin under <a href="#hub">Plugins</a> or connect to your self-hosted ROMarr server to manage remote transfers.</p>'
+      +'</div>';
+    return;
+  }
   (RENDER[page]||RENDER.library)();
 }
 addEventListener('hashchange',()=>{
@@ -2454,6 +2488,7 @@ const pluginDashboard=async(slug,onBack)=>{
     const r=await fetch('/api/v1/hub/plugin',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug,action:d.enabled?'disable':'enable'})}).then(r=>r.json()).catch(()=>({}));
     toast(r.ok?(d.enabled?'Disabled ':'Enabled ')+d.name:(r.err||r.error||'Could not change it'));
+    if(r.ok) refreshDownloadPolicy();
     reopen();
   };
   const sync=$('#pd-sync');
@@ -2788,7 +2823,8 @@ RENDER.hub=async()=>{
     const visibleStarters=starters.filter(([slug])=>
       items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
     );
-    const starterBar=visibleStarters.length?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
+    const dlOn=($('#page')?.dataset.downloadsEnabled!=='0');
+    const starterBar=(dlOn&&visibleStarters.length)?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
       +'<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">'
       +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Recommended Zero-Key Starter Sources</span>'
       +'<span class="dim" style="font-size:11px">One-click install, no API key needed</span></div>'
@@ -2819,17 +2855,18 @@ RENDER.hub=async()=>{
       +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
       +'<p class="help" style="margin:4px 0 0">Install game, mod, guide, and community plugins. ROMarr verifies and imports into your library.</p></div>'
       +'<div class="row" style="gap:8px;flex-wrap:wrap">'
-      +'<button class="btn" id="hub-connect">Set up downloads</button>'
-      +'<button class="btn ghost" id="hub-search">Interactive Search</button>'
+      +(dlOn?'<button class="btn" id="hub-connect">Set up downloads</button>'
+        +'<button class="btn ghost" id="hub-search">Interactive Search</button>':'')
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Docs</a>'
       +'</div></div>'
+      +(dlOn?'':'<div class="panel-note" role="status" style="margin-top:8px"><b>Local Library Mode:</b> Built-in downloading is not included in this build. Install an external download plugin or connect to your self-hosted ROMarr server to enable remote transfers.</div>')
       +starterBar+'</div>'
       +acqNote+browserNote
       +'<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">'
       +'<h3 style="margin:0">Plugin Catalog <span class="pill" style="margin-left:6px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +'</div>'
       +pluginSources(d)
-      +(d.runtime===false?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
+      +((d.runtime===false||!dlOn)?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
         +'<p class="help">Add the maintained unofficial catalog to browse more plugins. Adding the catalog does not install or run plugins. Review each plugin before installing it.</p>'
         +'<button class="mini" type="button" id="hub-add-unofficial">Add unofficial catalog</button>'
         +(unofficialOnly?'<button class="mini" type="button" id="hub-all-catalogues">Show all catalogs</button>':'')
@@ -2953,8 +2990,8 @@ RENDER.hub=async()=>{
       +'entry and hands you a link to review and submit yourself.</div></div>'
       +'</div></details>';
 
-    $('#hub-connect').onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());
-    $('#hub-search').onclick=()=>go('search');
+    {const hc=$('#hub-connect'); if(hc) hc.onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());}
+    {const hsb=$('#hub-search'); if(hsb) hsb.onclick=()=>go('search');}
     const unofficial=$('#hub-add-unofficial');
     if(unofficial)unofficial.onclick=async()=>{
       unofficial.disabled=true;
@@ -3403,6 +3440,7 @@ RENDER.hub=async()=>{
           +(e&&e.message?e.message:'ROMarr did not answer.');
       }
       hs=await j('/api/v1/hub/status').catch(()=>hs);
+      if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
@@ -3420,7 +3458,10 @@ RENDER.hub=async()=>{
           headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
         const d=await r.json();
         if(!r.ok||!d.ok)actionError=d.error||d.reason||d.err||d.out||'The plugin could not be installed.';
-        else toast('Plugin installed. Check its instructions for any account setup.');
+        else{
+          toast('Plugin installed. Check its instructions for any account setup.');
+          refreshDownloadPolicy();
+        }
       }catch(e){actionError='Could not reach ROMarr. Please try again.';}
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       render(await load());
@@ -3661,11 +3702,11 @@ RENDER.library=async()=>{
       <span id="lib-tag-count" class="help" aria-live="polite">0 selected</span>
     </form></details>`;
   const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
-    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.name)}"> Select</label>`:''}
+    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.identified_title||g.name)}"> Select</label>`:''}
     <div class="tile"
-      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
+      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.identified_title||g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
-    <div class="nm">${esc(g.name)}</div>
+    <div class="nm">${esc(g.identified_title||g.name)}</div>
     <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
     ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
@@ -3807,7 +3848,7 @@ function shelfEditor(g, meta){
   m.className='modal';
   const opt=(v,label)=>`<option value="${v}"${(meta.status||'')===v?' selected':''}>${label}</option>`;
   m.innerHTML=`<div class="box">
-    <h3>${esc(g.name)}</h3>
+    <h3>${esc(g.identified_title||g.name)}</h3>
     <div class="sub">${esc(g.platform||'')} &mdash; the shelf: what you are
       doing with this game, and what you thought of it.</div>
     <div class="field"><label>Status</label>
@@ -4509,11 +4550,12 @@ RENDER.game=async()=>{
     return;
   }
   const w=d.wanted,it=d.item||{};
+  const label=it.identified_title||d.title;
   const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
-  $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
-    ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
+  $('#page').innerHTML=`<div class="card"><h2>${esc(label)}</h2><p class="help">${details}</p>
+    ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
     ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
@@ -5642,7 +5684,11 @@ async function discoverPlatform(){
       saving.add(g.title); draw();
       const r=await j('/api/v1/wanted/add',{method:'POST',
         headers:{'content-type':'application/json'},
-        body:JSON.stringify({game:g.title,platform:DISC.platform,monitored:search,search})})
+        // The catalogue already named this game: send what it knows, so the
+        // import is filed under it rather than guessed from a release name.
+        body:JSON.stringify({game:g.title,platform:DISC.platform,monitored:search,search,
+          identity:{title:g.title,summary:g.summary||'',rating:g.rating||0,
+            genres:g.genres||[],source:g.source||''}})})
         .catch(()=>({ok:false,error:'Could not save'}));
       saving.delete(g.title);
       refreshCounts();
@@ -7549,7 +7595,17 @@ RENDER.portal=async()=>{
 // Chat Agent: provider setup and a streaming chat with ROMarr's own tools.
 // Replies stream as NDJSON; tool calls and their results render inline, and
 // actions that change something wait for the Confirm button here.
-let CHAT_BUSY=false;
+let CHAT_BUSY=false, CHAT_REVISION=0, CHAT_REFRESH_ASSISTANT=null;
+function chatSync(busy,source,version){
+  CHAT_BUSY=busy;
+  if(!busy) CHAT_REVISION++;
+  const send=$('#chat-send'), clear=$('#chat-clear');
+  if(send) send.disabled=busy;
+  if(clear) clear.disabled=busy;
+  if(!busy&&CHAT_REFRESH_ASSISTANT)
+    CHAT_REFRESH_ASSISTANT(source==='assistant'&&chatCurrent(version));
+  window.dispatchEvent(new CustomEvent('romarr:chat-sync',{detail:{busy,source}}));
+}
 const chatCurrent=v=>activePage==='assistant'&&pageVersion===v;
 const chatJson=s=>{try{return JSON.stringify(JSON.parse(s),null,2);}catch(_){return String(s||'');}};
 function chatToolHtml(name,args,result,ok){
@@ -7581,13 +7637,61 @@ function chatToolFailed(content){
     return !!(o&&typeof o==='object'&&(o.error||o.declined||o.cancelled));}
   catch(_){return /"(error|declined|cancelled)"\s*:\s*(true|"[^"])/.test(String(content||''));}
 }
-function chatRenderHistory(messages,pending,version){
-  const log=$('#chat-log'); if(!log) return; log.innerHTML='';
+
+const CHAT_FEATURE_PROMPTS=[
+  ['Plugins and ROM Hub','What ROM Hub plugins are installed or enabled here, if visible? Explain what the Plugins page can do without changing anything.'],
+  ['Library and imports','What can I do with Libraries and Manual Import? Explain where to preview an import without starting it.'],
+  ['Downloads and status','Where can I check download clients, the queue, and system health? Do not run any actions.']
+];
+function chatFeatureGuide(){
+  return '<details class="chat-feature-guide"><summary>Explore ROMarr features</summary>'
+    +'<p class="help">Choose a starter question, then review and send it yourself. Some details depend on what chat can read on this server.</p>'
+    +'<div class="cd-chips">'+CHAT_FEATURE_PROMPTS.map(([label],i)=>'<button type="button" class="btn ghost" data-chat-feature="'+i+'">'+label+'</button>').join('')+'</div>'
+    +'<p class="help"><a href="#hub">Plugins</a> · <a href="#libraries">Libraries</a> · <a href="#manualimport">Manual Import</a> · <a href="#status">System Status</a></p></details>';
+}
+function wireChatFeatureGuide(root,input){
+  if(!root||!input)return;
+  root.innerHTML=chatFeatureGuide();
+  root.querySelectorAll('[data-chat-feature]').forEach(button=>{
+    button.onclick=()=>{
+      const choice=CHAT_FEATURE_PROMPTS[Number(button.dataset.chatFeature)];
+      if(choice&&!input.value.trim())input.value=choice[1];
+      input.focus();
+    };
+  });
+}
+
+function chatRenderHistory(messages,pending,version,preserveErrors=false){
+  const log=$('#chat-log'); if(!log) return;
+  // Only the server's accepted-turn ID can associate a local warning
+  // with a saved prompt. Prompt text may be repeated or never saved.
+  const errors=new Map(), unmatched=[];
+  const detach=(row,nodes)=>nodes.forEach(error=>{
+    const label=document.createElement('b');
+    label.textContent='Earlier message failed: '+(row.firstChild?.textContent||'')+' ';
+    error.prepend(label); unmatched.push(error);
+  });
+  if(preserveErrors){
+    unmatched.push(...log.querySelectorAll(':scope > .chat-local-error'));
+    log.querySelectorAll('.chat-user').forEach(row=>{
+      const nodes=[...row.querySelectorAll('.chat-local-error')];
+      if(!nodes.length) return;
+      if(row.dataset.turnId) errors.set(row.dataset.turnId,{row,nodes});
+      else detach(row,nodes);
+    });
+  }
+  log.innerHTML='';
   const results={};
   messages.forEach(m=>{if(m.role==='tool')results[m.tool_call_id]=m;});
   messages.forEach(m=>{
-    if(m.role==='user') chatAppend(esc(m.content),'chat-user');
-    else if(m.role==='assistant'){
+    if(m.role==='user'){
+      const row=chatAppend(esc(m.content),'chat-user');
+      if(m.turn_id){
+        row.dataset.turnId=m.turn_id;
+        const match=errors.get(m.turn_id);
+        if(match){row.append(...match.nodes); errors.delete(m.turn_id);}
+      }
+    }else if(m.role==='assistant'){
       if(m.content) chatAppend(mdLite(m.content),'chat-bot chat-md');
       (m.tool_calls||[]).forEach(c=>{const r=results[c.id];
         chatAppend(chatToolHtml(c.name,c.arguments,r?r.content:undefined,r?!chatToolFailed(r.content):false),'chat-bot');});
@@ -7595,10 +7699,21 @@ function chatRenderHistory(messages,pending,version){
   });
   (pending||[]).forEach(ev=>chatConfirmCard(ev,version));
   if(!messages.length) chatAppend('<span class="help">Ask about your library: “what is missing from my SNES set?”, “find Chrono Trigger for snes”, “why was that release refused?”.</span>','chat-bot');
+  errors.forEach(({row,nodes})=>detach(row,nodes));
+  log.append(...unmatched);
+  log.scrollTop=log.scrollHeight;
 }
-async function chatSend(url,payload,version){
-  if(CHAT_BUSY) return; CHAT_BUSY=true;
-  const send=$('#chat-send'); if(send) send.disabled=true;
+function chatLocalError(message,turn){
+  const html=`<div class="panel-note panel-warn">${esc(message)}</div>`;
+  if(!turn){chatAppend('<b>Earlier chat action failed</b>'+html,'chat-bot chat-local-error');return;}
+  const error=document.createElement('div');
+  error.className='chat-local-error'; error.innerHTML=html;
+  turn.appendChild(error);
+  const log=$('#chat-log'); if(log) log.scrollTop=log.scrollHeight;
+}
+async function chatSend(url,payload,version,turn){
+  if(CHAT_BUSY) return;
+  chatSync(true,'assistant',version);
   let bot=null, tools={};
   const textNode=()=>{if(!bot) bot=chatAppend('','chat-bot'); return bot;};
   try{
@@ -7607,22 +7722,30 @@ async function chatSend(url,payload,version){
     const reader=r.body.getReader(), dec=new TextDecoder(); let buf='';
     for(;;){
       const {value,done}=await reader.read(); if(done) break;
-      if(!chatCurrent(version)){reader.cancel();return;}
+      // Let the server finish and persist the conversation after navigation.
+      if(!chatCurrent(version)) continue;
       buf+=dec.decode(value,{stream:true}); let nl;
       while((nl=buf.indexOf('\n'))>=0){
         const line=buf.slice(0,nl).trim(); buf=buf.slice(nl+1); if(!line) continue;
         let ev; try{ev=JSON.parse(line);}catch(_){continue;}
-        if(ev.type==='text'){const n=textNode(); n.classList.add('chat-md'); n.dataset.raw=(n.dataset.raw||'')+ev.delta; n.innerHTML=mdLite(n.dataset.raw);}
+        if(ev.type==='turn'&&turn&&typeof ev.id==='string') turn.dataset.turnId=ev.id;
+        else if(ev.type==='text'){const n=textNode(); n.classList.add('chat-md'); n.dataset.raw=(n.dataset.raw||'')+ev.delta; n.innerHTML=mdLite(n.dataset.raw);}
         else if(ev.type==='tool_call'){bot=null; tools[ev.id]=chatAppend(chatToolHtml(ev.name,ev.arguments),'chat-bot');}
         else if(ev.type==='tool_result'){const n=tools[ev.id]; if(n) n.innerHTML=chatToolHtml(ev.name,(JSON.parse(n.querySelector('pre').textContent||'{}')),ev.result,ev.ok);}
         else if(ev.type==='confirm'){bot=null; chatConfirmCard(ev,version);}
         else if(ev.type==='notice'){chatAppend(`<span class="help">${esc(ev.message)}</span>`,'chat-bot');}
-        else if(ev.type==='error'){bot=null; chatAppend(`<div class="panel-note panel-warn">${esc(ev.message)}</div>`,'chat-bot');}
+        else if(ev.type==='error'){bot=null; chatLocalError(ev.message,turn);}
       }
       const log=$('#chat-log'); if(log) log.scrollTop=log.scrollHeight;
     }
-  }catch(err){chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot');}
-  finally{CHAT_BUSY=false; const s=$('#chat-send'); if(s) s.disabled=false;}
+  }catch(err){if(chatCurrent(version)){
+    // Transport failures may have no saved user message to attach to.
+    const prompt=typeof payload.message==='string'?payload.message:'';
+    const label=prompt?'Earlier message may not have been saved: '+prompt:'Earlier chat action failed';
+    chatAppend(`<b>${esc(label)}</b><div class="panel-note panel-warn">${esc(err.message||err)}</div>`,
+               'chat-bot chat-local-error');
+  }}
+  finally{chatSync(false,'assistant',version);}
 }
 function chatForm(){
   const v=k=>$('#chat-'+k);
@@ -7632,7 +7755,7 @@ function chatForm(){
     token_budget:Number(v('token_budget').value)};
 }
 RENDER.assistant=async()=>{
-  const version=pageVersion;
+  const version=pageVersion, revision=CHAT_REVISION;
   $('#page').innerHTML='<div class="empty">Loading the chat agent…</div>';
   let cfg,hist;
   try{
@@ -7660,9 +7783,29 @@ RENDER.assistant=async()=>{
   </details>
   <div class="card"><div class="row" style="justify-content:space-between"><b>Chat</b><button class="btn ghost" id="chat-clear">Clear conversation</button></div>
     <div id="chat-log" aria-live="polite"></div>
+    <div id="chat-feature-panel"></div>
     <div class="row" style="gap:8px;margin-top:10px"><textarea id="chat-input" rows="2" maxlength="4000" style="flex:1" placeholder="${hist.enabled?'Ask ROMarr…':'Enable the chat agent above first'}"></textarea><button class="btn" id="chat-send">Send</button></div>
   </div>`;
+  wireChatFeatureGuide($('#chat-feature-panel'),$('#chat-input'));
   chatRenderHistory(hist.messages||[],hist.pending||[],version);
+  let refresh=0, needsHistory=false;
+  CHAT_REFRESH_ASSISTANT=async(onlyPending=false)=>{
+    if(!chatCurrent(version)||(onlyPending&&!needsHistory)) return;
+    // Cross-view history that has not rendered still needs reconciliation,
+    // even if this view starts and finishes a new local turn meanwhile.
+    needsHistory=true;
+    const ticket=++refresh, startedAt=CHAT_REVISION;
+    try{
+      const next=await j('/api/v1/chat/history');
+      if(!CHAT_BUSY&&chatCurrent(version)&&ticket===refresh&&startedAt===CHAT_REVISION){
+        chatRenderHistory(next.messages||[],next.pending||[],version,true);
+        needsHistory=false;
+      }
+    }catch(_){}
+  };
+  $('#chat-send').disabled=CHAT_BUSY;
+  $('#chat-clear').disabled=CHAT_BUSY;
+  if(revision!==CHAT_REVISION&&!CHAT_BUSY) CHAT_REFRESH_ASSISTANT();
   const say=t=>{const m=$('#chat-msg'); if(m) m.textContent=t;};
   const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
   $('#chat-load').onclick=async()=>{say('Asking the provider…');
@@ -7680,10 +7823,19 @@ RENDER.assistant=async()=>{
     if(!chatCurrent(version)) return;
     if(!r.ok){say(d.error||'Could not save.');return;}
     say('Saved.'); go('assistant');};
-  $('#chat-clear').onclick=async()=>{await fetch('/api/v1/chat/history',{method:'DELETE'});
-    if(chatCurrent(version)) chatRenderHistory([],[],version);};
+  $('#chat-clear').onclick=async()=>{
+    if(CHAT_BUSY) return;
+    chatSync(true,'clear',version);
+    try{
+      const r=await fetch('/api/v1/chat/history',{method:'DELETE'});
+      if(!r.ok) throw new Error('Could not clear the conversation.');
+      if(chatCurrent(version)) chatRenderHistory([],[],version);
+    }catch(err){if(chatCurrent(version)) say(err.message);}
+    finally{chatSync(false,'clear',version);}
+  };
   const submit=()=>{const box=$('#chat-input'); const text=box.value.trim(); if(!text||CHAT_BUSY) return;
-    box.value=''; chatAppend(esc(text),'chat-user'); chatSend('/api/v1/chat',{message:text},version);};
+    box.value=''; const turn=chatAppend(esc(text),'chat-user');
+    chatSend('/api/v1/chat',{message:text,track_turn:true},version,turn);};
   $('#chat-send').onclick=submit;
   $('#chat-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submit();}};
 };
@@ -11461,8 +11613,8 @@ RENDER.general=async()=>{
     OIDC signature verification setting: <b>${SETTINGS.oidc_signature_verification_requested===false
       ?'Disabled':'Enabled'}</b> (read-only).
     ${SETTINGS.oidc_signature_verification_requested===false
-      ?' Warning: ROMarr is not checking token signatures. Re-enable verification in your server configuration.'
-      :' Asymmetric signatures require the cryptography package. Without it, eligible HTTPS providers use TLS channel trust instead.'}</div>`
+      ?' Warning: OIDC sign-in is blocked. Set ROMARR_OIDC_VERIFY_SIGNATURE=true in the server environment (it overrides saved settings), then restart or redeploy ROMarr.'
+      :' Asymmetric signatures require the cryptography package. ROMarr rejects tokens it cannot verify.'}</div>`
   +chk('oidc_enabled','Enable OIDC sign-in',SETTINGS.oidc_enabled)
   +fld('oidc_display_name','Button label',SETTINGS.oidc_display_name||'SSO',
        'text','placeholder="Authentik"')
@@ -11731,8 +11883,13 @@ RENDER.status=async()=>{
       c.configured===false?'Not configured':undefined,
       c.protocol?' <span class="pill">'+esc(c.protocol)+'</span>':'')),
     ...((h.libraries||[]).length
-      ? h.libraries.map(l=>row(l.name,l.ok&&l.path_exists&&l.readable!==false,l.path||l.url,undefined,
-        (l.type?' <span class="pill">'+esc(l.type)+'</span>':'')+(l.is_default?' <span class="pill">default</span>':'')))
+      ? h.libraries.map(l=>{
+          const isComp=['komga','kavita','plex','navidrome','ggrequestz','webapp'].includes((l.type||'').toLowerCase());
+          const ok=isComp ? (l.ok&&l.readable!==false) : (l.ok&&l.path_exists&&l.readable!==false);
+          const target=isComp ? (l.url||l.path) : (l.path||l.url);
+          return row(l.name,ok,target,undefined,
+            (l.type?' <span class="pill">'+esc(l.type)+'</span>':'')+(l.is_default?' <span class="pill">default</span>':''));
+        })
       : [row('RomM',h.romm,h.romm_url,h.romm_url?undefined:'Not configured'),
          row('ROM library',h.library,h.library_path)]),
     row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured'),
@@ -12786,9 +12943,12 @@ let CAL={view:'releases',month:'',day:''};
 RENDER.calendar=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='calendar'&&pageVersion===version;
-  const view=ROUTE_ARGS[0]==='giveaways'?'giveaways':CAL.view;
+  const downloadsEnabled=$('#page')?.dataset?.downloadsEnabled!=='0';
+  const requestedView=ROUTE_ARGS[0]==='giveaways'?'giveaways':CAL.view;
+  const view=!downloadsEnabled&&requestedView==='giveaways'?'releases':requestedView;
   const views=[['releases','Anniversaries'],['added','Added'],['updated','Updated'],
-               ['upcoming','Upcoming releases'],['giveaways','Giveaways']];
+               ['upcoming','Upcoming releases'],['giveaways','Giveaways']]
+    .filter(([id])=>downloadsEnabled||id!=='giveaways');
   const tabs='<div class="row" style="margin-bottom:10px;gap:6px;flex-wrap:wrap">'
     +views.map(([id,label])=>'<button class="btn '+(id===view?'':'ghost')
       +'" data-calview="'+id+'" aria-pressed="'+(id===view)+'">'+label+'</button>').join('')+'</div>';
@@ -13495,7 +13655,9 @@ RENDER.collections=async()=>{
   const current=()=>activePage==='collections'&&pageVersion===version;
   const st=await j('/api/v1/collection').catch(()=>({dats:[],batches:[]}));
   if(!current())return;
-  const sourceState=await j('/api/v1/collection/source?all=1').catch(()=>({torrents:[],jobs:[]}));
+  const downloadsEnabled=$('#page')?.dataset?.downloadsEnabled!=='0';
+  const sourceState=downloadsEnabled
+    ? await j('/api/v1/collection/source?all=1').catch(()=>({torrents:[],jobs:[]})) : {};
   if(!current())return;
   const allSources=sourceState.torrents||[];
   const sourceTorrents=allSources.filter(t=>t.game!==false)
@@ -13581,7 +13743,7 @@ RENDER.collections=async()=>{
       :collectionsNoDat())
     +'<div id="cres" style="margin-top:16px"></div></div>'
     +arcadeRebuildCard(st)
-    +'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
+    +(downloadsEnabled?'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
     +'<div class="card" style="margin-top:8px"><h3>Fill a set from a torrent you already have (optional)</h3>'
     +(sourceState.errors||[]).map(error=>'<div class="panel-note panel-warn">'+esc(error)+'</div>').join('')
     +(hiddenSources>0
@@ -13621,8 +13783,8 @@ RENDER.collections=async()=>{
     +'<div id="cbatch"></div></div>'
     +inlineConfig('collection-schedule-settings','Collection schedule',
       fld('collection_batch_interval_minutes','Minutes between automatic set passes',passMinutes,
-        'number','required min="1" max="2147483647" step="1"'));
-  wireInlineConfig('collection-schedule-settings',saved=>{
+        'number','required min="1" max="2147483647" step="1"')):'');
+  if(downloadsEnabled)wireInlineConfig('collection-schedule-settings',saved=>{
     $('#collection-pass-minutes').textContent=String(saved.collection_batch_interval_minutes);
   });
   wireArcadeRebuild(current);
@@ -13695,7 +13857,7 @@ RENDER.collections=async()=>{
       drawBatches();
     });
   };
-  drawBatches();
+  if(downloadsEnabled)drawBatches();
 
   let sourceJobsSeq=0;
   const drawSourceJobs=async()=>{
@@ -13745,7 +13907,7 @@ RENDER.collections=async()=>{
       drawSourceJobs();
     });
   };
-  drawSourceJobs();
+  if(downloadsEnabled)drawSourceJobs();
   const sourceSelect=$('#csrc-torrent');
   const sourcePlanButton=$('#csrc-plan');
   const sourcePlatform=$('#cplat');
@@ -13865,7 +14027,7 @@ RENDER.collections=async()=>{
     const d=await j('/api/v1/collection/plan?'+q).catch(()=>({error:'plan failed'}));
     if(!current()||seq!==cplanSeq)return;
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
-    out.innerHTML=collectionsPlanHtml(d,previewPolicy.platform,passMinutes);
+    out.innerHTML=collectionsPlanHtml(d,previewPolicy.platform,passMinutes,downloadsEnabled);
     wireCollectionPlanRows(out,d.titles);
     const startBtn=$('#cstart');
     if(!startBtn)return;
@@ -13937,7 +14099,7 @@ function collectionsNoDat(){
     +'<p class="help" style="margin:10px 0 0"><a href="'+COLLECTIONS_GUIDE+'" target="_blank" rel="noopener">'
     +'Read the Collections guide</a></p></div>';
 }
-function collectionsPlanHtml(d,platform,passMinutes){
+function collectionsPlanHtml(d,platform,passMinutes,downloadsEnabled=true){
   const c=d.counts;
   const scan=d.library_scan;
   const scanned=scan?(scan.folders||[]).map(f=>{
@@ -13952,7 +14114,9 @@ function collectionsPlanHtml(d,platform,passMinutes){
     +(hint?' title="'+esc(hint)+'"':'')+'>'
     +'<div style="font-size:22px;font-weight:600;color:'+colour+'">'+n+'</div>'
     +'<div class="help" style="margin:0">'+label+'</div></div>';
-  const action=c.missing
+  const action=!downloadsEnabled&&c.missing
+    ? '<p class="help">A download plugin is required to request missing games.</p>'
+    : c.missing
     ?(platform
       ?'<div class="row" style="align-items:center;gap:10px"><button class="btn" id="cstart">Request '+c.missing
        +' missing</button>'
@@ -17970,7 +18134,8 @@ FAVICON_SVG = (
     + '</svg>'
 )
 
-FAVICON_LINK = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+FAVICON_LINK = ('<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+                '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">')
 
 
 def favicon_svg() -> str:
@@ -17994,10 +18159,10 @@ def service_worker() -> str:
     return "self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', event => event.waitUntil(self.clients.claim()));\n"
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def app_icon(size: int) -> bytes:
     """Draw the cartridge brand as a PNG using the standard library."""
-    if size not in (192, 512):
+    if size not in (180, 192, 512):
         raise ValueError("Unsupported app icon size")
     rows = bytearray()
     for y in range(size):
@@ -18144,7 +18309,9 @@ details.adv[open]>summary::before{content:'▾'}
   -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
   border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:0 24px 64px rgba(0,0,0,.5);overflow:hidden}
 #chat-dock.min{height:auto}
-#chat-dock.min .cd-body,#chat-dock.min .cd-foot{display:none}
+#chat-dock.min .cd-body,#chat-dock.min .cd-foot,#chat-dock.min #cd-feature-panel{display:none}
+#cd-feature-panel{padding:0 12px;max-height:36%;overflow:auto}
+.chat-feature-guide{margin:8px 0}.chat-feature-guide summary{cursor:pointer}
 .cd-head{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line-soft);
   background:var(--surface-2)}
 .cd-head b{font-size:13.5px;flex:1}
@@ -18380,7 +18547,8 @@ JS += r"""
       const body=document.getElementById('cd-body');
       const input=document.getElementById('cd-input');
       const sendBtn=document.getElementById('cd-send');
-      let loaded=false, loading=false, busy=false, suppressClick=false;
+      wireChatFeatureGuide(document.getElementById('cd-feature-panel'),input);
+      let loading=false, suppressClick=false;
       const isHidden=()=>{try{return localStorage.getItem(HIDE_KEY)==='1';}catch{return false;}};
       const readPos=()=>{try{const p=JSON.parse(localStorage.getItem(POS_KEY)||'null');return p&&typeof p.left==='number'&&typeof p.top==='number'?p:null;}catch{return null;}};
       const savePos=p=>{try{if(p)localStorage.setItem(POS_KEY,JSON.stringify(p));else localStorage.removeItem(POS_KEY);}catch{}};
@@ -18417,16 +18585,19 @@ JS += r"""
       // Drag-to-move with 6px threshold so normal clicks still open chat cleanly
       let drag=null;
       fabWrap.addEventListener('pointerdown',e=>{
-        if(e.button!==0||(fabHide&&fabHide.contains(e.target))) return;
+        if(!e.isPrimary||e.button!==0||(fabHide&&fabHide.contains(e.target))) return;
+        suppressClick=false;
         const r=fabWrap.getBoundingClientRect();
         drag={id:e.pointerId,sx:e.clientX,sy:e.clientY,ox:r.left,oy:r.top,moved:false};
-        try{fabWrap.setPointerCapture(e.pointerId);}catch{}
       });
-      fabWrap.addEventListener('pointermove',e=>{
+      window.addEventListener('pointermove',e=>{
         if(!drag||e.pointerId!==drag.id) return;
         const dx=e.clientX-drag.sx, dy=e.clientY-drag.sy;
         if(!drag.moved&&Math.hypot(dx,dy)<6) return;
-        drag.moved=true;
+        if(!drag.moved){
+          drag.moved=true;
+          try{fabWrap.setPointerCapture(e.pointerId);}catch{}
+        }
         fabWrap.classList.add('dragging');
         applyPos({left:drag.ox+dx,top:drag.oy+dy});
       });
@@ -18443,8 +18614,9 @@ JS += r"""
           setTimeout(()=>{suppressClick=false;},0);
         }
       };
-      fabWrap.addEventListener('pointerup',endDrag);
-      fabWrap.addEventListener('pointercancel',endDrag);
+      window.addEventListener('pointerup',endDrag);
+      window.addEventListener('pointercancel',endDrag);
+      fabWrap.addEventListener('lostpointercapture',endDrag);
       if(fabHide){
         fabHide.onclick=e=>{
           e.stopPropagation();
@@ -18476,7 +18648,7 @@ JS += r"""
           +'<div class="row" style="margin-top:6px;gap:6px"><button type="button" class="mini accent" data-cdok>Confirm</button>'
           +'<button type="button" class="mini" data-cdno>Cancel</button></div>','bot');
         const answer=approve=>{
-          if(busy||loading) return;
+          if(CHAT_BUSY||loading) return;
           box.querySelectorAll('button').forEach(b=>b.disabled=true);
           streamChat('/api/v1/chat/confirm',{id:ev.id,approve});
         };
@@ -18499,13 +18671,14 @@ JS += r"""
         if(sg) sg.onclick=()=>{dock.hidden=true;syncDockVisibility();go('assistant');};
       };
       const loadDock=async()=>{
-        if(loaded||loading) return;
+        if(CHAT_BUSY||loading) return;
+        const revision=CHAT_REVISION;
         loading=true;
         if(sendBtn) sendBtn.disabled=true;
         body.innerHTML='<div class="help">Connecting to ROMarr AI…</div>';
         try{
           const hist=await j('/api/v1/chat/history');
-          loaded=true;
+          if(CHAT_BUSY||revision!==CHAT_REVISION) return;
           const msgs=hist.messages||[];
           if(!msgs.length){renderWelcome(!!hist.enabled);return;}
           body.innerHTML='';
@@ -18515,11 +18688,14 @@ JS += r"""
           });
           (hist.pending||[]).forEach(addConfirm);
         }catch(_){renderWelcome(false);}
-        finally{loading=false; if(sendBtn&&!busy) sendBtn.disabled=false;}
+        finally{
+          loading=false; sendBtn.disabled=CHAT_BUSY;
+          if(!CHAT_BUSY&&revision!==CHAT_REVISION&&!dock.hidden) loadDock();
+        }
       };
       const streamChat=async(url,payload)=>{
-        if(busy||loading) return;
-        busy=true; if(sendBtn) sendBtn.disabled=true;
+        if(CHAT_BUSY||loading) return;
+        chatSync(true,'dock');
         let bot=null;
         const botNode=()=>{if(!bot) bot=addMsg('','bot md'); return bot;};
         try{
@@ -18540,15 +18716,19 @@ JS += r"""
             body.scrollTop=body.scrollHeight;
           }
         }catch(err){addMsg('<span style="color:var(--bad)">'+esc(err.message||err)+'</span>','bot');}
-        finally{busy=false; if(sendBtn&&!loading) sendBtn.disabled=false;}
+        finally{chatSync(false,'dock');}
       };
       const submitDock=()=>{
         const text=(input.value||'').trim();
-        if(!text||busy||loading) return;
+        if(!text||CHAT_BUSY||loading) return;
         input.value='';
         addMsg(esc(text),'user');
         streamChat('/api/v1/chat',{message:text});
       };
+      window.addEventListener('romarr:chat-sync',e=>{
+        sendBtn.disabled=e.detail.busy||loading;
+        if(!e.detail.busy&&e.detail.source!=='dock'&&!dock.hidden) loadDock();
+      });
       fab.onclick=()=>{if(suppressClick)return;fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
       document.getElementById('cd-min').onclick=()=>dock.classList.toggle('min');
       document.getElementById('cd-close').onclick=()=>{dock.hidden=true;syncDockVisibility();};
@@ -18631,7 +18811,8 @@ from .targets.ui_page import JS as _SEND_TO_JS  # noqa: E402
 JS += _SEND_TO_JS
 
 
-def page() -> str:
+def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
+         download_plugin_required: bool = False) -> str:
     """Render the shared web, desktop and mobile interface."""
     # Installers mark their own backend so packaged guidance is explicit.
     update_method = ""
@@ -18641,6 +18822,13 @@ def page() -> str:
         method = os.environ.get("ROMARR_INSTALL_METHOD")
         if method in ("lxc", "homeassistant", "truenas", "synology-spk", "qnap-qpkg", "asustor-apk"):
             update_method = f' data-romarr-update-method="{method}"'
+    policy_attrs = ""
+    if not downloads_enabled:
+        policy_attrs += ' data-downloads-enabled="0"'
+    if app_store_mode:
+        policy_attrs += ' data-app-store-mode="1"'
+    if download_plugin_required:
+        policy_attrs += ' data-download-plugin-required="1"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>
@@ -18648,7 +18836,7 @@ def page() -> str:
 <input id="sidebar-native-toggle" type="checkbox" aria-label="Toggle navigation" aria-controls="rail">
 <nav id="rail" aria-label="Main navigation"><div id="brand">{BRAND_ICON_SVG}ROM<span>arr</span></div>
 <button id="sidebar-close" type="button" aria-label="Close navigation">×</button>
-<div id="navwrap">{_nav_html()}</div>
+<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled)}</div>
 {_theme_control_html()}</nav>
 <div id="sidebar-scrim" hidden></div>
 <label id="sidebar-native-scrim" for="sidebar-native-toggle" aria-hidden="true"></label>
@@ -18656,7 +18844,7 @@ def page() -> str:
   <div id="top"><label id="sidebar-menu-native" for="sidebar-native-toggle">☰</label>
   <button id="sidebar-menu" type="button" aria-label="Open navigation"
     aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" data-i18n-placeholder="Filter…" autocomplete="off"></div>
-  <div class="page" id="page"{update_method}></div>
+  <div class="page" id="page"{update_method}{policy_attrs}></div>
 </div>
 <div id="chat-dock-fab-wrap"><button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant (drag to move)">✦ AI Chat</button><button id="chat-dock-fab-hide" type="button" aria-label="Hide AI Chat button" title="Hide AI Chat button (restore in Appearance or Quick Launch)">×</button></div>
 <aside id="chat-dock" aria-label="AI Assistant" hidden>
@@ -18667,6 +18855,7 @@ def page() -> str:
     <button type="button" class="mini" id="cd-close" title="Close">×</button>
   </div>
   <div class="cd-body" id="cd-body" aria-live="polite"></div>
+  <div id="cd-feature-panel"></div>
   <div class="cd-foot">
     <textarea id="cd-input" rows="1" maxlength="4000" placeholder="Ask ROMarr AI…"></textarea>
     <button type="button" class="btn" id="cd-send">Send</button>

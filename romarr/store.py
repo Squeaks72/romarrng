@@ -206,6 +206,10 @@ class QueueItem:
     # from the later of this and `at`, so a torrent that sat in the queue
     # past the timeout still gets the whole timeout to start once it leaves.
     waited_at: str = ""
+    # The first negative liveness observation in a continuous collection stall.
+    collection_stall_since: float = 0.0
+    # A verified fresh add replaced the torrent instance this row once owned.
+    collection_ownership_superseded: bool = False
     # When this row finished importing, so finished rows can be cleared from
     # the queue after a set time (#548). Empty on rows imported before this
     # field existed; those age from `at`.
@@ -1151,6 +1155,32 @@ class Store:
         self.save()
         return item
 
+    def enqueue_search_failure(self, item: QueueItem) -> QueueItem:
+        """Record a search that found nothing usable, replacing the last one.
+
+        Every attempt is already an Event in History. The queue says where a
+        game stands now, so a second "no usable release" row for the same
+        request is a duplicate, not news: it replaces the old one.
+        """
+        def same(row: QueueItem) -> bool:
+            return (row.state == "failed" and not row.release
+                    and row.platform == item.platform
+                    and row.game.casefold() == item.game.casefold()
+                    and row.external_request_id == item.external_request_id)
+
+        with self._lock:
+            # In the old row's place, so later rows keep their index and an
+            # action sent from a page drawn before this one hits its row.
+            at = next((i for i, row in enumerate(self.queue) if same(row)), None)
+            if at is None:
+                self.queue.append(item)
+            else:
+                self.queue[at] = item
+                self.queue[at + 1:] = [row for row in self.queue[at + 1:] if not same(row)]
+            self._trim_queue_locked()
+        self.save()
+        return item
+
     def set_queue(self, items) -> None:
         """Replace the whole queue -- what remove, retry and clear do."""
         with self._lock:
@@ -1228,7 +1258,8 @@ class Store:
         self.save()
         return dict(row)
 
-    def set_game_identity(self, platform: str, game: str, identity: dict) -> None:
+    def set_game_identity(self, platform: str, game: str, identity: dict, *,
+                          fill_only: bool = False) -> None:
         """What the metadata providers said a verified import is (#247).
 
         Kept beside the operator's own status, rating and notes, under its
@@ -1238,15 +1269,138 @@ class Store:
         with self._lock:
             table = self.settings.setdefault("game_meta", {})
             row = dict(table.get(key) or {})
-            row.update({"identity": dict(identity), "game": row.get("game") or game,
+            merged = dict(identity)
+            if fill_only:
+                # A catalogue pick fills blanks but cannot replace trusted metadata.
+                current = row.get("identity") or {}
+                merged = {**current, **{k: v for k, v in merged.items()
+                                       if v and not current.get(k)}}
+            row.update({"identity": merged, "game": row.get("game") or game,
                         "platform": row.get("platform") or platform})
             table[key] = row
         self.save()
+
+    def merge_scrape_identity(self, platform: str, title: str, stem: str,
+                              identity: dict, fields: list[str]) -> dict:
+        """Fill requested media without replacing an identity saved during lookup."""
+        with self._lock:
+            table = self.settings.setdefault("game_meta", {})
+            for name in dict.fromkeys((title, stem)):
+                if not name:
+                    continue
+                row = table.get(self._meta_key(platform, name)) or {}
+                current = row.get("identity") or {}
+                if current.get("title") or current.get("cover_url"):
+                    merged = dict(current)
+                    merged.update({field: identity[field] for field in fields
+                                   if identity.get(field) and not current.get(field)})
+                    if merged == current:
+                        return merged
+                    break
+            else:
+                name, merged = title, dict(identity)
+            key = self._meta_key(platform, name)
+            row = dict(table.get(key) or {})
+            row.update({"identity": merged, "game": row.get("game") or name,
+                        "platform": row.get("platform") or platform})
+            table[key] = row
+        self.save()
+        return dict(merged)
+
+    def merge_cover_identity(self, platform: str, keys, identity: dict, *,
+                             allow_title_only: bool = False) -> bool:
+        """Store a looked-up identity for a game, never over a better one.
+
+        For each key: no identity yet, store `identity`; an identity with no
+        cover, add only its `cover_url` (what an earlier lookup or import
+        said stays); an identity with a cover, leave it alone. Checked and
+        written under one lock, so a hash-verified identity that an import
+        stores meanwhile is never replaced by this title guess. One save.
+        Returns whether anything changed.
+        """
+        url = str(identity.get("cover_url") or "")
+        if not url and not (allow_title_only and identity.get("title")):
+            return False
+        changed = False
+        with self._lock:
+            table = self.settings.setdefault("game_meta", {})
+            for game in dict.fromkeys(k for k in keys if k):
+                key = self._meta_key(platform, game)
+                row = dict(table.get(key) or {})
+                current = dict(row.get("identity") or {})
+                if current.get("cover_url") or (current and not url):
+                    continue
+                row["identity"] = {**current, "cover_url": url} if current else dict(identity)
+                row.setdefault("game", game)
+                row.setdefault("platform", platform)
+                table[key] = row
+                changed = True
+        if changed:
+            self.save()
+        return changed
+
+    def cover_budget(self) -> dict:
+        with self._lock:
+            row = self.settings.get("_cover_budget")
+            return dict(row) if isinstance(row, dict) else {}
+
+    def set_cover_budget(self, day: int, spent: int, until: float, *, reserve: bool) -> None:
+        """Reserve before provider I/O; settle exact usage with the batched miss save."""
+        with self._lock:
+            self.settings["_cover_budget"] = {"day": day, "spent": spent, "until": until}
+            if reserve:
+                self.save(raise_on_error=True)
+
+    def cover_lookup(self, platform: str, game: str) -> dict:
+        """When a provider last answered "no cover" for this game, and to what.
+
+        `{"checked": <unix time>, "term": <search term>}`, or `{}` when never.
+        Kept apart from `game_meta`, which holds only what a provider found,
+        so a miss is remembered across restarts without inventing an identity.
+        """
+        with self._lock:
+            row = (self.settings.get("cover_lookups") or {}).get(self._meta_key(platform, game))
+        return dict(row) if isinstance(row, dict) else {}
+
+    def note_cover_miss(self, platform: str, game: str, when: float, term: str,
+                        revision: int = 0) -> None:
+        """Remember a provider's "no cover" in memory; `save` writes it.
+
+        `revision` is the identification logic that missed, so a build that
+        identifies better asks again. Not saved here: a lookup worker can
+        record a miss a second, and each save writes the whole state file.
+        The worker saves once per batch.
+        """
+        with self._lock:
+            table = self.settings.setdefault("cover_lookups", {})
+            table[self._meta_key(platform, game)] = {"checked": round(float(when), 1),
+                                                     "term": str(term or ""),
+                                                     "revision": int(revision)}
+
+    def prune_cover_misses(self, older_than: float) -> int:
+        """Forget misses checked before `older_than`; they would be re-asked anyway."""
+        with self._lock:
+            table = self.settings.get("cover_lookups") or {}
+            stale = [k for k, v in table.items()
+                     if not isinstance(v, dict) or float(v.get("checked") or 0) < older_than]
+            for key in stale:
+                table.pop(key, None)
+        return len(stale)
 
     def game_meta(self, platform: str, game: str) -> dict:
         with self._lock:
             return dict((self.settings.get("game_meta") or {})
                         .get(self._meta_key(platform, game)) or {})
+
+    def game_identities(self) -> dict[str, dict]:
+        """Every stored provider identity, by `_meta_key`, read once.
+
+        For a whole-library pass: one lock and one copy, not one per game.
+        """
+        with self._lock:
+            return {key: dict(row["identity"])
+                    for key, row in (self.settings.get("game_meta") or {}).items()
+                    if isinstance(row, dict) and isinstance(row.get("identity"), dict)}
 
     def roulette(self, statuses=("shelved",), platform: str = "",
                  rng=None) -> dict | None:

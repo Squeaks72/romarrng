@@ -70,6 +70,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/": ("GET", "The web UI."),
     "/manifest.webmanifest": ("GET", "Constant installable app manifest."),
     "/service-worker.js": ("GET", "Online-only app service worker; no request interception or caching."),
+    "/apple-touch-icon.png": ("GET", "ROMarr 180 pixel Apple home screen icon."),
+    "/apple-touch-icon-precomposed.png": ("GET", "Legacy Apple home screen icon alias."),
     "/app-icon-192.png": ("GET", "Constant 192 pixel app icon."),
     "/app-icon-512.png": ("GET", "Constant 512 pixel app icon."),
     "/favicon.ico": ("GET", "The retro cartridge SVG favicon."),
@@ -109,6 +111,11 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/setup/dats": ("POST", "Check and load an optional No-Intro or Redump "
                                     "DAT folder visible to ROMarr. Reports missing "
                                     "folders and unreadable DATs with a useful error."),
+    "/api/v1/library/cover": ("GET", "Box art for a folder-library game, read from art "
+                                     "already scraped to disk (ES-DE, EmulationStation, "
+                                     "RetroBat or Batocera layout). `key` is the opaque "
+                                     "value in a Library card's cover URL, never a path; "
+                                     "404 when that game has no safe image on disk."),
     "/api/v1/game": ("GET", "The library. `totals` splits it into files on "
                             "disk here, entries catalogued but streamed from "
                             "elsewhere, and the sum; `grand_total` is only how "
@@ -137,7 +144,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/game/manual/pdf": ("GET", "Read an attached sibling PDF or download it under the ES-DE or RetroBat naming convention."),
     "/api/v1/game/retroachievements": ("GET", "Check exact local game media against the RetroAchievements catalogue."),
     "/api/v1/game/detail": ("GET", "Read a game, library versions, metadata, wanted entry, queue and history. Use platform and id or title, with an optional library_id to select the exact library."),
-    "/api/v1/wanted/add": ("POST", "Save a game/platform with boolean monitored (default true) and search (default false). Wishlist entries use monitored=false and are skipped by automatic searches. On platforms whose games have updates and DLC (PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360, PC), entries may add parts, a list of base, update and dlc (default: the game)."),
+    "/api/v1/wanted/add": ("POST", "Save a game/platform with boolean monitored (default true) and search (default false). Wishlist entries use monitored=false and are skipped by automatic searches. On platforms whose games have updates and DLC (PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360, PC), entries may add parts, a list of base, update and dlc (default: the game). An optional identity object (title, summary, rating, genres, source) from a catalogue pick is kept so the import is named from it; artwork and the platform's release date are looked up by the server at import."),
     "/api/v1/wanted/preferred-group": ("POST", "Favour releases by one release group for an existing game/platform on Wanted (whole-word match in the release title, +50); an empty group clears it."),
     "/api/v1/hydra/library": ("GET", "Hydra Launcher download sources listed by library.hydra.wiki (name, .json URL, status labels), optionally filtered by ?q=; read once an hour."),
     "/api/v1/wanted/monitor": ("POST", "Set boolean monitored for an existing game/platform; false pauses automatic searches without removing the entry."),
@@ -696,6 +703,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/media/books": ("GET", "Aggregate books, comics, tabletop RPGs, and game manuals across Komga, Jellyfin, and ROMarr."),
     "/api/v1/media/music": ("GET", "Aggregate music albums and playable soundtrack tracks across Plex and Jellyfin."),
     "/api/v1/media/cover": ("GET", "Proxy a cover thumbnail from a configured Komga, Plex, or Jellyfin server."),
+    "/api/v1/media/manual": ("GET", "Serve a discovered local game manual PDF from a configured library root."),
     "/api/v1/media/stream": ("GET", "Proxy a playable audio stream (with Range support) from a configured Plex or Jellyfin server."),
     "/api/v1/library/test": ("POST", "Test one library server."),
     "/api/v1/library/scrape": ("POST", "Box art and metadata for a Folder or RetroBat library (`library` = its id). Without `apply` it previews from disk and spends no provider quota; with `apply` it starts a background run (`limit` games, default 200) that never overwrites existing media or gamelist fields."),
@@ -847,6 +855,19 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "Attach or clear a manual for a game: {platform,id,library_id?,source?,kind:local|link|archive|clear,name?,url?,identifier?}."))
     paths["/api/v1/game/manual/pdf"]["get"]["responses"]["200"]["content"] = {
         "application/pdf": {"schema": {"type": "string", "format": "binary"}}}
+    cover = paths["/api/v1/library/cover"]["get"]
+    cover["parameters"] = [
+        *cover.get("parameters", []),
+        {"name": "key", "in": "query", "required": True,
+         "schema": {"type": "string", "pattern": "^[0-9a-f]{20}$"},
+         "description": "The opaque key from a folder game's `cover` URL."},
+        {"name": "v", "in": "query", "schema": {"type": "string"},
+         "description": "Cache buster: the art's modification time."},
+    ]
+    cover["responses"]["200"]["content"] = {
+        kind: {"schema": {"type": "string", "format": "binary"}}
+        for kind in ("image/png", "image/jpeg", "image/gif", "image/webp")}
+    cover["responses"]["404"] = {"description": "No cover for this key."}
     paths["/api/v1/tag"].update(_operation(
         "/api/v1/tag", "POST", "Add or remove tag labels on one id or up to 500 ids from a Games selection. Use tag_id from a game row; add and remove are arrays of labels."))
     paths["/api/v1/game"]["get"]["parameters"] = [

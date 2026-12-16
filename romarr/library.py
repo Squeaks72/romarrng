@@ -40,7 +40,7 @@ from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_byte
 from .platforms import Platform, resolve, romm_fs_slug
 from .nested_zip import (MAX_OUTER_ZIP_MEMBERS, NestedZipIndex, StagingBudget,
                          check_zip_central_directory)
-from .selection import (_basename, _cue_and_gdi_names, _names_in_sheet,
+from .selection import (_XBOX360_CONTENT_ID, _basename, _cue_and_gdi_names, _layout_member_name, _names_in_sheet,
                         _parent, pick_all_rom_sets, pick_rom_set)
 
 log = logging.getLogger(__name__)
@@ -364,7 +364,7 @@ class _Source:
 
     def rom_sets(self, platform):
         """Select ROM sets from the members this source exposes."""
-        return pick_all_rom_sets(self.names(), platform, read=self.read)
+        return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
 
     def read(self, name: str) -> bytes | None:
         raise NotImplementedError
@@ -372,8 +372,8 @@ class _Source:
     def head(self, name: str, size: int) -> bytes | None:
         """The first `size` bytes of a member, or None when that is not cheap.
 
-        Only a file already on disk answers; an archive member would have to
-        be extracted, so archives fall back to what the names say.
+        Stream-capable sources can answer without extracting a whole member.
+        Tools that would have to extract a member return None.
         """
         return None
 
@@ -449,6 +449,13 @@ class _ZipSource(_Source):
     def read(self, name):
         with self._reader() as archive:
             return archive.read(name)
+
+    def head(self, name, size):
+        try:
+            with self._reader() as archive, archive.open(name) as member:
+                return member.read(size)
+        except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, NotImplementedError):
+            return None
 
     def copy(self, name, destination):
         with self._reader() as archive, archive.open(name) as src, \
@@ -960,18 +967,22 @@ class _NestedZipSource(_Source):
         if platform.media == "digital":
             # A PC installer can span outer and inner ZIPs: setup.exe may
             # depend on .bin files in either container. Preserve one set.
-            return pick_all_rom_sets(self.names(), platform, read=self.read)
+            return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
         groups = {}
         for name in self.names():
             groups.setdefault(self.group_key(name), []).append(name)
         selected = [game for names in groups.values()
-                    for game in pick_all_rom_sets(names, platform, read=self.read)]
+                    for game in pick_all_rom_sets(names, platform, read=self.read, head=self.head)]
         return _complete_nested_zip_sets(selected, self.read)
 
     def read(self, name):
         """Read a small descriptor using the member's original ZIP source."""
         source, leaf = self._member_source(name)
         return source.read(leaf.member) if source else None
+
+    def head(self, name, size):
+        source, leaf = self._member_source(name)
+        return source.head(leaf.member, size) if source else None
 
     def hash(self, name, suffix=""):
         """Reuse streamed ZIP hashing; never materialize a disc image."""
@@ -1060,7 +1071,7 @@ class _DirectorySource(_PathSource):
             groups.setdefault(key, []).append(name)
         selected = []
         for key, names in groups.items():
-            games = pick_all_rom_sets(names, platform, read=self.read)
+            games = pick_all_rom_sets(names, platform, read=self.read, head=self.head)
             if isinstance(key, tuple) and isinstance(key[0], _NestedZipSource):
                 games = _complete_nested_zip_sets(games, self.read)
             selected.extend(games)
@@ -1080,6 +1091,12 @@ class _DirectorySource(_PathSource):
             return None
         source, member = self.members[name]
         return super().read(member) if source is self else source.read(member)
+
+    def head(self, name, size):
+        if name not in self.members:
+            return None
+        source, member = self.members[name]
+        return super().head(member, size) if source is self else source.head(member, size)
 
     def hash(self, name, suffix=""):
         """Hash through the owning source so large members can be streamed."""
@@ -1228,6 +1245,15 @@ class _MixedNestedArchiveSource(_Source):
         if kind == "outer":
             return self.outer.read(real_name)
         return self._inner_sources[key].read(real_name)
+
+    def head(self, name, size):
+        self._build_index()
+        entry = self._index.get(name)
+        if entry is None:
+            return None
+        kind, key, real_name = entry
+        source = self.outer if kind == "outer" else self._inner_sources[key]
+        return source.head(real_name, size)
 
     def copy(self, name: str, destination: Path) -> None:
         self._build_index()
@@ -1912,9 +1938,13 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                                   platform_folders=platform_folders)
 
         if chosen.is_multi_file:
-            name = (_digital_set_name(download) if platform.media == "digital"
-                    else _set_name(chosen.primary))
+            try:
+                name = multi_file_set_name(chosen, download, platform, chosen_sets)
+            except ValueError as exc:
+                return [ImportResult(False, None, str(exc))]
             destination = target_dir / name
+            if chosen.layout_root is not None and not is_real_directory_chain(target_dir, destination):
+                return [ImportResult(False, None, "unsafe layout destination")]
         else:
             destination = target_dir / _import_name(chosen.primary, verdict, rename=rename)
             if bundle_routes is not None:
@@ -2051,14 +2081,15 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             with staging_dir(target_dir) as staging:
                 staged_dir = Path(staging)
                 # Digital installers must retain their internal path layout,
-                # including subdirectories with data/configuration files.
-                # Other multi-file ROMs retain their established flat layout.
+                # including subdirectories with data/configuration files, and
+                # so must console folder layouts (Xbox 360 GoD/XBLA/XEX),
+                # relative to the set's own root. Other multi-file ROMs
+                # retain their established flat layout.
                 written: dict[str, str] = {}
                 folded: dict[str, str] = {}
                 folded_dirs: set[str] = set()
                 for member in chosen.members:
-                    relative = (member.replace("\\", "/") if platform.media == "digital"
-                                else Path(member.replace("\\", "/")).name)
+                    relative = _set_member_path(member, chosen, platform)
                     path = Path(relative)
                     if (not is_safe_name(relative, staged_dir)
                             or path.is_absolute() or ".." in path.parts
@@ -2164,6 +2195,99 @@ def _import_name(primary: str, verdict: Match, *, rename: bool) -> str:
     # Hash normalization can equate .smc/.sfc dumps. A title change must not
     # relabel the physical format, so retain the source file extension.
     return stem + Path(original).suffix
+
+
+def _set_member_path(member: str, chosen, platform) -> str:
+    """Where `member` of a multi-file set lands inside the set's folder.
+
+    Digital installers keep their full path, folder layouts keep the path
+    below their `layout_root`, and everything else is flattened to its name.
+    """
+    normalised = member.replace("\\", "/")
+    if platform.media == "digital":
+        return normalised
+    root = chosen.layout_root
+    if root is None:
+        return Path(normalised).name
+    normalised = _layout_member_name(member)
+    _validate_layout_path(normalised)
+    root = _layout_member_name(root)
+    if not root:
+        return normalised
+    prefix = root + "/"
+    if not normalised.startswith(prefix):
+        raise ValueError(f"set member outside its layout root: {member!r}")
+    return normalised[len(prefix):]
+
+
+_PROFILE_FOLDER = re.compile(r"[0-9a-f]{16}", re.IGNORECASE)
+_TITLE_ID_FOLDER = re.compile(r"[0-9a-f]{8}", re.IGNORECASE)
+
+
+def _validate_layout_path(value: str) -> None:
+    """Require ordinary relative components before deriving a layout name.
+
+    Validate the original components, not a path already collapsed by Path.
+    Also refuse drive prefixes and Windows-trimmed dot/space aliases.
+    """
+    if any(not part or part.endswith((".", " ")) or ":" in part or "\x00" in part
+           for part in value.replace("\\", "/").split("/")):
+        raise ValueError("unsafe layout path")
+
+
+def _layout_set_name(chosen, download: Path) -> str:
+    """The folder name for a set published with its layout.
+
+    The layout root's own name when it has one (`Halo 3/default.xex` becomes
+    `Halo 3/`). Otherwise the download's, because a root at the top of the
+    download -- or an Xbox profile folder such as `Content/0000000000000000`
+    -- has nothing better than an ID or `default` to offer.
+    """
+    root = _layout_member_name(chosen.layout_root or "")
+    if root:
+        _validate_layout_path(root)
+    name = root.rsplit("/", 1)[-1]
+    if name and not _PROFILE_FOLDER.fullmatch(name):
+        return name
+    return _digital_set_name(download)
+
+
+def _layout_set_tag(chosen) -> str:
+    """What tells one layout set from a sibling with the same folder name.
+
+    The TitleID for a content package; the package's own name for a lone
+    package (two XBLA packages can share a folder); otherwise the root's
+    path, which is unique within one download.
+    """
+    parts = _layout_member_name(chosen.primary).split("/")
+    if tuple(chosen.members) == (chosen.primary,) and _XBOX360_CONTENT_ID.fullmatch(parts[-1]):
+        return parts[-1].upper()
+    if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
+        return parts[-3].upper()
+    return _layout_member_name(chosen.layout_root or "").replace("/", " - ") or _set_name(chosen.primary)
+
+
+def multi_file_set_name(chosen, download: Path, platform, siblings=()) -> str:
+    """The folder a multi-file set is published as, for import and preview.
+
+    One function for both, so a preview always shows the folder the import
+    will write. `siblings` are the other sets imported with this one: two
+    layout sets that would share a name (two TitleIDs at the top of one
+    download) each get their TitleID added instead of colliding.
+    """
+    if platform.media == "digital":
+        return _digital_set_name(download)
+    if chosen.layout_root is None:
+        return _set_name(chosen.primary)
+    name = _layout_set_name(chosen, download)
+    if any(other is not chosen and other.layout_root is not None
+           and _layout_set_name(other, download).casefold() == name.casefold()
+           for other in siblings):
+        name = f"{name} [{_layout_set_tag(chosen)}]"
+    _validate_layout_path(name)
+    if "/" in name or "\\" in name:
+        raise ValueError("unsafe layout folder name")
+    return name
 
 
 def _set_name(primary: str) -> str:

@@ -31,6 +31,7 @@ Find games, verify ROMs, and import them into your library.
 [![iOS & macOS TestFlight Beta](https://img.shields.io/badge/iOS_%26_macOS-Join_TestFlight_Beta-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](https://testflight.apple.com/join/a4KFaVjZ)
 [![Android Google Play Beta](https://img.shields.io/badge/Android-Join_Google_Play_Beta-3DDC84?style=for-the-badge&logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers)
 [![Windows Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9PN1VX549NSW)
+[![Chrome Web Store](https://img.shields.io/badge/Chrome-Web_Store_Extension-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/njocldebnlelmbaolckbcagpjmlmeemg)
 [![Android APK](https://img.shields.io/badge/Android-Download_APK-2EA043?style=for-the-badge&logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases/latest)
 
 **If ROMarr saves you time, [give it a ⭐ on GitHub](https://github.com/BlizzHacker/romarr/stargazers).** Stars are how other self-hosters find it.
@@ -155,6 +156,16 @@ ROMarr shares one unified interface across browser deployments, Windows standalo
 | **ROMarr.app Website** | Project landing page synced with real scored search results and live accent swatches | ![ROMarr.app landing page showcase](docs/img/editions/romarr-website-edition.png) |
 | **Sign-In & OIDC SSO** | Built-in password/API-key authentication alongside external SSO providers such as Authentik | ![ROMarr sign-in and OIDC SSO screen](docs/img/editions/romarr-signin-sso.png) |
 
+**OIDC signing:** Sign-in requires a verified ID token. Official amd64/arm64
+Docker images include the verifier for asymmetric tokens. The Alpine arm/v7
+image has no compatible PyPI wheels for that verifier; use an amd64/arm64
+image or a supported source installation with cryptography for RS/ES tokens.
+HS256 verification remains available with a configured client secret. If
+verification was disabled, set ROMARR_OIDC_VERIFY_SIGNATURE=true in the
+server environment (it takes precedence over saved settings). Recreate or
+redeploy a container with that environment change, or restart a source
+installation with it set, then try sign-in again.
+
 ### Vector SVG Branding & Live Color Changer
 
 The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) and stacked lockup dynamically bind to `var(--accent)` so the logo, wordmark, active navigation, and charts shift cleanly together in real time:
@@ -209,7 +220,7 @@ The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) 
 | **macOS, Linux & SteamOS** | Desktop PCs, MacBooks, Steam Deck & Handhelds (Non-Server) | [Standalone Desktop Launcher](docs/INSTALL.md#macos-linux--steamos-standalone-launcher-non-server-users): run `./scripts/start-desktop.sh` |
 | **Android & Handhelds** | Android 7+ on ARM64/x86_64 (Odin, Retroid, phones, tablets) | [Join the beta testers group](https://groups.google.com/g/romarr-testers) (then [opt in](https://play.google.com/apps/testing/org.romarr.android)) or download APK from [Releases](https://github.com/BlizzHacker/romarr/releases). Embedded Chaquopy core, emulator handoff, and [Argosy Launcher](docs/ANDROID.md#argosy-launcher-and-frontend-integration) compatibility. Read [Android setup](docs/ANDROID.md). |
 | **Proxmox LXC** | A Proxmox host | [LXC installer](docs/INSTALL.md#proxmox-lxc) |
-| **Chrome / ChromeOS** | A running ROMarr server | [Install the web app or server-launcher extension](docs/CHROME.md). Online connection required. |
+| **Chrome / ChromeOS** | Standalone or with a ROMarr server | [Install from Chrome Web Store](https://chromewebstore.google.com/detail/njocldebnlelmbaolckbcagpjmlmeemg) or load unpacked from [`desktop/chrome-companion`](docs/CHROME.md#romarr-companion-extension) — scan any page for downloadable archives, media & magnets, crawl same-origin listings, download locally, or send to ROMarr (`POST /api/v1/release/push`). |
 | **Linux/macOS source checkout** | Development or an existing Python host | [Source instructions](docs/INSTALL.md#from-source) |
 | **Home Assistant add-on** | A Home Assistant installation | [Add-on instructions](docs/INSTALL.md#home-assistant); this packaging needs more field testing. |
 | **Package Submissions** | Community Catalogs (TrueNAS, CasaOS, Flathub) | [Submission Directory & Registry Guides](docs/SUBMISSIONS.md) |
@@ -290,6 +301,7 @@ The image includes archive tools. **ROM Hub and its plugins are included on amd6
 - NSZ to NSP conversion built in (no keys needed, every NCA verified), on demand from the Switch page or on import, plus NSP/XCI compression with your own keys through nsz. [NSZ tools](docs/SWITCH-NSZ.md).
 - Switch package tools that replace Switch Army Knife: XCI/XCZ/NSP/NSZ conversions (NSP to XCI with your own keys), merging a game with its updates and DLC, splitting and joining for FAT32, firmware extraction and verification. [Switch package tools](docs/SWITCH-TOOLS.md).
 - Base game, update and DLC handling for PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360 and PC: search tells packs, updates and DLC apart, requests can ask for the update and DLC too, and imports file `<Title>/`, `update/` and `dlc/` the way RomM reads them. [Updates and DLC guide](docs/UPDATES-AND-DLC.md).
+- Xbox 360 games as ISO or in the formats RGH/JTAG consoles and Xenia load from a drive: Games on Demand, Xbox Live Arcade and NXE-install packages (`<TitleID>/00007000/…` with their `.data` parts) and extracted `default.xex` folders. These import as a folder with their layout kept intact; when a download holds an ISO as well, the ISO is imported.
 - ZIP, 7z, RAR and compressed TAR downloads, read without extracting unsafe paths.
 - PS4, PS5 and PS Vita search/import formats, with [explicit playback and installation limits](docs/MODERN-CONSOLES.md).
 
