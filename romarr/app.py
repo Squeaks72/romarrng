@@ -40,7 +40,7 @@ import inspect
 import dataclasses
 import json
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
@@ -88,6 +88,7 @@ from .libraries import (
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
 from . import extras as extras_mod
+from . import disc_sets as disc_sets_mod  # one listing per multi-disc game
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
@@ -215,15 +216,34 @@ DOWNLOAD_PLUGIN_REQUIRED = (
 
 
 def _comparable_version(value: object) -> bool:
-    """Only well-formed, named versions may be ordered against release tags."""
+    """Only bounded, well-formed release versions may be ordered."""
     text = str(value or "").strip()
     if text[:1].lower() == "v":
         text = text[1:]
-    # Local build metadata (+gSHA, +dirty) is not a stable release identity.
-    # Use only the release/pre/post spellings supported by compare_key.
-    return not is_unknown(value) and bool(re.fullmatch(
-        r"\d+(?:\.\d+)*(?:(?:[._-]?(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?\d*)|(?:[._-]?post\.?\d+))*",
-        text, flags=re.IGNORECASE))
+    # Version tags are short ASCII identifiers. Reject oversized or non-ASCII
+    # metadata before parsing, and consume each numeric or suffix token once.
+    if is_unknown(value) or not text or len(text) > 128 or not text.isascii():
+        return False
+    number = re.compile(r"[0-9]+")
+    suffix = re.compile(
+        r"[._-]?(?:post\.?[0-9]+|(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?[0-9]*)",
+        re.IGNORECASE)
+    first = number.match(text)
+    if not first:
+        return False
+    pos = first.end()
+    while pos < len(text) and text[pos] == ".":
+        part = number.match(text, pos + 1)
+        if not part:
+            break
+        pos = part.end()
+    while pos < len(text):
+        part = suffix.match(text, pos)
+        if not part:
+            return False
+        pos = part.end()
+    return True
+
 
 # What ROMarr labels its own downloads with, so its jobs are distinguishable
 # from everything else in a shared client -- the same reason Radarr and Sonarr
@@ -1204,6 +1224,9 @@ class ROMarr:
         self._quarantine_revision = 0
         self._audit_state: dict = {}
         self._audit_thread = None
+        self._audit_stopping = False
+        self._audit_batch: list[dict] = []
+        self._audit_pending: list[tuple] = []
         self._audit_platform_lock = threading.Lock()
         self._audit_platform_thread = None
         self._audit_platform_snapshot = None
@@ -1345,6 +1368,8 @@ class ROMarr:
             socket_path=e.get("WOLF_SOCKET_PATH", ""),
             api_url=e.get("WOLF_API_URL", ""),
             desktop_url=e.get("STEAM_HEADLESS_URL", ""),
+            sunshine_cert_file=e.get("MOONLIGHT_CERT_FILE", ""),
+            wolf_pin_base_url=e.get("WOLF_PIN_BASE_URL", ""),
         ) if moonlight_host else None
 
         # Real RetroArch, as opposed to a custom HTTP server in front of one.
@@ -1810,27 +1835,30 @@ class ROMarr:
             # Derived-from-the-cache chips are a prefix of the truth while
             # the walk runs, and a person looking for a platform the walk
             # has not reached concludes it is unsupported.
-            server_platforms: dict[str, int] = {}
-            for _cfg, backend in self.game_libraries:
-                lister = getattr(backend, "platforms", None)
-                if not callable(lister):
-                    continue
-                try:
-                    for row in lister():
-                        name = row.get("platform") or ""
-                        if name:
-                            server_platforms[name] = (
-                                server_platforms.get(name, 0)
-                                + int(row.get("count") or 0))
-                except Exception as err:      # noqa: BLE001
-                    log.warning("platform list unavailable from %s: %s",
-                                getattr(backend, "name", backend),
-                                err.__class__.__name__)
-            if server_platforms:
-                self._server_platforms = [
-                    {"platform": name, "count": count}
-                    for name, count in sorted(server_platforms.items(),
-                                              key=lambda kv: (-kv[1], kv[0]))]
+            refreshed = self._refresh_server_platforms()
+            if refreshed is None:
+                self._library_scan = {}
+                continue
+            libraries, generation, fallback = refreshed
+
+            def finish_read(library_id: str, read: int) -> None:
+                """A complete walk supersedes that source's last-known totals."""
+                if read >= self.LIBRARY_MAX:
+                    self._library_scan["limit_reached"] = True
+                elif library_id in fallback:
+                    from collections import Counter
+
+                    # Keep the completed walk as the next fallback, even when
+                    # another source leaves the combined shelf incomplete.
+                    source, backend = fallback[library_id]
+                    counts = Counter(g.platform for g in shelf[len(shelf) - read:] if g.platform)
+                    with self._LIBRARY_PUBLISH_LOCK:
+                        if generation == getattr(self, "_library_generation", 0):
+                            self._server_platform_snapshot[source] = (backend, counts)
+                            self._server_platforms = [
+                                row for row in self._server_platforms
+                                if row["library_id"] != library_id]
+
             # Per library, so the Libraries page can say which one is unhappy
             # and why. A joined string was enough for a log line and no use to
             # a row that has to render one server's state.
@@ -1838,9 +1866,8 @@ class ROMarr:
             # Every library is read, and one failing does not lose the others.
             # A single unreachable server used to be indistinguishable from an
             # empty shelf; now it is one named row that did not answer.
-            multiple = len(self.game_libraries) > 1
-            generation = getattr(self, "_library_generation", 0)
-            for cfg, backend in self.game_libraries:
+            multiple = len(libraries) > 1
+            for cfg, backend in libraries:
                 label = cfg.get("name") or getattr(backend, "name", "library")
                 library_id = str(cfg.get("id") or "")
                 reason_key = library_id or label
@@ -1881,8 +1908,7 @@ class ROMarr:
                                 raise read_error
                             if not batch:
                                 break
-                        if read >= self.LIBRARY_MAX:
-                            self._library_scan["limit_reached"] = True
+                        finish_read(library_id, read)
                     except Exception as err:
                         ok = False
                         failures.append(f"{label}: {err.__class__.__name__}")
@@ -1951,8 +1977,7 @@ class ROMarr:
                         self._publish_if_current(generation, shelf, "", partial=True)
                         if len(batch) < self.LIBRARY_PAGE:
                             break
-                    if offset >= self.LIBRARY_MAX:
-                        self._library_scan["limit_reached"] = True
+                    finish_read(library_id, offset)
                     if count_failed:
                         if offset >= self.LIBRARY_MAX:
                             total_unknown = True
@@ -1985,8 +2010,8 @@ class ROMarr:
                 self._library_fingerprint_seen = fingerprint if complete else None
                 log.info("library refreshed: %d games across %d librar%s "
                          "(%s on disk, %s catalogued elsewhere)",
-                         len(shelf), len(self.game_libraries),
-                         "y" if len(self.game_libraries) == 1 else "ies",
+                         len(shelf), len(libraries),
+                         "y" if len(libraries) == 1 else "ies",
                          "?" if on_disk is None else on_disk,
                          "?" if catalogued is None else catalogued)
             else:
@@ -2093,6 +2118,67 @@ class ROMarr:
             message = f"Read {read:,} games in {elapsed}s."
         return status, message
 
+    def _refresh_server_platforms(self) -> tuple[list, int, dict] | None:
+        """List platforms for one configuration, or restart if it changed mid-request."""
+        with self._LIBRARY_PUBLISH_LOCK:
+            libraries = self.game_libraries
+            generation = getattr(self, "_library_generation", 0)
+            previous = getattr(self, "_server_platform_snapshot", {})
+        snapshots = {}
+        fallback = {}
+        rows = []
+        for cfg, backend in libraries:
+            lister = getattr(backend, "platforms", None)
+            if not callable(lister):
+                continue
+            library_id = str(cfg.get("id") or "")
+            source = (library_id, id(backend))
+            try:
+                counts = {}
+                for row in lister():
+                    name = row.get("platform") or ""
+                    if name:
+                        counts[name] = counts.get(name, 0) + int(row.get("count") or 0)
+            except Exception as err:      # noqa: BLE001
+                log.warning("platform list unavailable from %s: %s",
+                            getattr(backend, "name", backend),
+                            err.__class__.__name__)
+                # Retain only if this is the same configured backend object.
+                # A successful empty response and a replacement both clear it.
+                fallback[library_id] = (source, backend)
+                saved = previous.get(source)
+                if saved is None or saved[0] is not backend:
+                    continue
+                counts = saved[1]
+            snapshots[source] = (backend, counts)
+            rows.extend({"library_id": library_id, "platform": name, "count": count}
+                        for name, count in counts.items())
+        with self._LIBRARY_PUBLISH_LOCK:
+            if libraries is not self.game_libraries:
+                return None
+            self._server_platform_snapshot = snapshots
+            self._server_platforms = rows
+        return (libraries, generation, fallback) if libraries else None
+
+    @staticmethod
+    def _library_platform_label(platform: str) -> str:
+        """Group Switch archive slugs with the corresponding catalogue labels."""
+        label = str(platform or "").strip()
+        switch_labels = {
+            "switch": "Nintendo Switch",
+            "switch-2": "Nintendo Switch 2",
+            "nintendo switch": "Nintendo Switch",
+            "nintendo switch 2": "Nintendo Switch 2",
+        }
+        return switch_labels.get(label.casefold(), label)
+
+    @classmethod
+    def _library_platform_key(cls, platform: str) -> str:
+        """Use the catalogue identity for known aliases without rewriting route keys."""
+        label = cls._library_platform_label(platform)
+        known = resolve(label)
+        return known.slug if known is not None else label.casefold()
+
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
@@ -2121,9 +2207,11 @@ class ROMarr:
 
         rows = games
         tags = self.store.item_tags()
-        wanted = str(platform or "").strip().lower()
-        if wanted:
-            rows = [g for g in rows if str(g.platform).lower() == wanted]
+        label = self._library_platform_label
+        if wanted := self._library_platform_key(platform):
+            keys = {name: self._library_platform_key(name)
+                    for name in {g.platform for g in rows}}
+            rows = [g for g in rows if keys[g.platform] == wanted]
         needle = str(q or "").strip().lower()
         if needle:
             rows = [g for g in rows if needle in str(g.name).lower()]
@@ -2152,6 +2240,25 @@ class ROMarr:
             wanted_tag = normalise_tag(tag)
             rows = [g for g in rows if wanted_tag in tags.get(self.game_tag_id(g), ())]
 
+        # A multi-disc game is one listing, shown under its first disc,
+        # whichever of its discs the filters kept. A set whose later disc
+        # has its own status, rating, notes, default version or tags stays
+        # split: hiding that disc would hide what the user wrote on it.
+        disc_sets = self._disc_sets(games)
+        before = len(rows)
+        if disc_sets:
+            leads, seen, split = [], set(), {}
+            for g in rows:
+                discs = disc_sets.get(id(g))
+                if discs is not None and id(discs) not in split:
+                    split[id(discs)] = any(self._has_own_annotations(d, tags) for d in discs[1:])
+                lead = g if discs is None or split[id(discs)] else discs[0]
+                if id(lead) not in seen:
+                    seen.add(id(lead))
+                    leads.append(lead)
+            disc_sets = {key: discs for key, discs in disc_sets.items() if not split.get(id(discs))}
+            rows = leads
+
         # Sorting is over the filtered set, not the page, or "top rated"
         # would mean "the best of the 120 rows you happened to be looking
         # at" -- which is the kind of quiet lie this project exists to avoid.
@@ -2176,6 +2283,9 @@ class ROMarr:
         items = []
         for g in page:
             row = asdict(g)
+            display_platform = label(g.platform)
+            if display_platform != g.platform:
+                row["platform_label"] = display_platform
             tag_id = self.game_tag_id(g)
             row.update(tag_id=tag_id, tags=tags.get(tag_id, []))
             slug = self._slug_of(g).casefold()
@@ -2185,23 +2295,53 @@ class ROMarr:
                 row["also_on"] = also_on
             if not row.get("cover"):
                 row["cover"] = self.folder_cover_url(g)
+            if id(g) in disc_sets:
+                row["discs"] = disc_sets_mod.disc_rows(disc_sets[id(g)])
+                row["set_title"] = disc_sets_mod.set_title(g)
             items.append(row)
+        platforms = getattr(self, "_library_platforms", [])
+        selected_platform = next(
+            (row["platform"] for row in platforms
+             if self._library_platform_key(row["platform"]) == wanted), platform
+        ) if wanted else ""
         return {"items": items,
                 "loading": False,
+                **({"selected_platform": selected_platform} if selected_platform else {}),
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
                 "total": len(rows),
+                # Disc files folded into their game's listing, so `total`
+                # (listings) and the per-file counts can be told apart.
+                "grouped_discs": before - len(rows),
                 "grand_total": len(games),
                 "cached_total": len(games),
                 "totals": self.library_split(),
                 "offset": offset,
-                "platforms": getattr(self, "_library_platforms", []),
+                "platforms": platforms,
                 "facets": getattr(self, "_library_facets", {}),
                 "tag_options": sorted({value for values in tags.values() for value in values}),
                 "libraries": names,
                 "library": self.game_library.name,
                 "age_seconds": int(time.monotonic() - at) if at else None,
                 "error": err}
+
+    def _disc_sets(self, games) -> dict[int, list]:
+        """Each multi-disc game's discs, keyed by `id()` of every disc row.
+
+        Worked out once per published library: grouping 166k rows on every
+        page request would be a regex per row per click.
+        """
+        cached = getattr(self, "_disc_sets_cache", None)
+        if cached is not None and cached[0] is games:
+            return cached[1]
+        with self._DISC_SETS_LOCK:
+            cached = getattr(self, "_disc_sets_cache", None)
+            if cached is not None and cached[0] is games:
+                return cached[1]
+            sets = {id(g): discs for _, discs in disc_sets_mod.group_discs(games or ())
+                    if len(discs) > 1 for g in discs}
+            self._disc_sets_cache = (games, sets)
+            return sets
 
     # -- folder-library covers -------------------------------------------
 
@@ -2586,16 +2726,7 @@ class ROMarr:
             backend = build_library_from_config(build_cfg)
             if backend is not None:
                 built.append((cfg, backend))
-        self.game_libraries = built
-        self._prune_portal_sessions()
 
-        # Keep the single-library attributes pointed at the default, so the
-        # status page, the health check and anything else reading them keep
-        # reporting the library most installs have exactly one of.
-        # The cached error describes a configuration that no longer exists, so
-        # it must not outlive it -- and the refresh is woken rather than left to
-        # finish its interval.
-        cached = getattr(self, "_library_cache", None)
         # Rows from a server that is no longer configured must not answer for
         # its replacement: RomM game ids are only unique per server.
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
@@ -2603,19 +2734,20 @@ class ROMarr:
                           str(cfg.get("name") or ""),
                           tuple(sorted(self.platform_folders(cfg).items())))
                          for cfg, _backend in built)
-        if getattr(self, "_library_identity", identity) != identity:
-            # Refresh passes already reading the old server check this before publishing.
-            self._library_generation = getattr(self, "_library_generation", 0) + 1
-        if cached is not None:
-            # Read and replaced under the publish lock, so neither a background
-            # re-apply of identities nor this reload undoes the other.
-            with self._LIBRARY_PUBLISH_LOCK:
-                current = self._library_cache
-                if getattr(self, "_library_identity", identity) != identity:
-                    self._library_cache = (None, 0.0, "")
-                else:
-                    self._library_cache = (current[0], current[1], "")
-        self._library_identity = identity
+        # Swap backends, generation and cached rows together. Provider calls
+        # run outside this lock and check the snapshot before publishing.
+        with self._LIBRARY_PUBLISH_LOCK:
+            self.game_libraries = built
+            if getattr(self, "_library_identity", identity) != identity:
+                self._library_generation = getattr(self, "_library_generation", 0) + 1
+                self._server_platform_snapshot = {}
+                self._server_platforms = []
+                self._library_cache = (None, 0.0, "")
+            elif getattr(self, "_library_cache", None) is not None:
+                games, at, _ = self._library_cache
+                self._library_cache = (games, at, "")
+            self._library_identity = identity
+        self._prune_portal_sessions()
         if getattr(self, "_refresh_now", None) is not None:
             self._refresh_now.set()
 
@@ -4038,6 +4170,12 @@ class ROMarr:
                 # and a grab would only ever fail. Shown on the plugin's
                 # card instead.
                 continue
+            # The platform the plugin filed this row under (#740). Without
+            # it an "All platforms" search lost the badge that a one-platform
+            # search shows. Normalised to ROMarr's slug; an unknown code is
+            # left empty so inference falls back to the title.
+            reported = resolve(str(row.get("platform") or "")) if row.get("platform") else None
+            hint = reported.slug if reported is not None else ""
             is_minerva = plugin_slug == "minerva-archive"
             magnet = str(row.get("magnet") or "")
             file_path = str(extra.get("path") or "")
@@ -4056,6 +4194,7 @@ class ROMarr:
                     protocol="torrent",
                     indexer=f"hub:{plugin_slug}",
                     info_url=str(row.get("url") or ""),
+                platform_hint=hint,
                     torrent_file_path=file_path,
                     content_kind=collection_content_kind(file_path),
                     file_selection_required=True,
@@ -4074,6 +4213,7 @@ class ROMarr:
                     protocol="torrent",
                     indexer=f"hub:{plugin_slug or 'plugin'}",
                     info_url=str(row.get("url") or ""),
+                platform_hint=hint,
                 ))
                 continue
             out.append(Release(
@@ -4089,6 +4229,7 @@ class ROMarr:
                 protocol="hub",
                 indexer=f"hub:{row.get('plugin') or 'plugin'}",
                 info_url=str(row.get("url") or ""),
+                platform_hint=hint,
             ))
         return out
 
@@ -6479,6 +6620,7 @@ class ROMarr:
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
                 "versions": versions,
+                **self._disc_detail(library, row),
                 "other_platforms": self.other_platforms(name, slug) if name else [],
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
@@ -6486,6 +6628,28 @@ class ROMarr:
                 # The key the default is saved and read under, whichever
                 # row is showing.
                 "preference_title": lookup_title}
+
+    def _has_own_annotations(self, game, tags: dict) -> bool:
+        """Whether the user wrote anything on this exact row: shelf fields or tags."""
+        if tags.get(self.game_tag_id(game)):
+            return True
+        for platform in {str(game.platform or ""), self._slug_of(game)}:
+            meta = self.store.game_meta(platform, game.name)
+            if any(meta.get(f) for f in ("status", "rating", "notes", "preferred_version")):
+                return True
+        return False
+
+    def _disc_detail(self, library, row) -> dict:
+        """The game page's disc list when `row` is one disc of a multi-disc game.
+
+        `library` is the snapshot `row` came from, so a republish between the
+        two reads cannot drop the list.
+        """
+        discs = self._disc_sets(library).get(id(row)) if row is not None else None
+        if not discs:
+            return {}
+        return {"discs": disc_sets_mod.disc_rows(discs, lambda g: g is row),
+                "set_title": disc_sets_mod.set_title(row)}
 
     def _manual_game(self, scope: dict) -> Game:
         """Resolve only one exact library record, never a ranked title match."""
@@ -9805,6 +9969,9 @@ class ROMarr:
     #: Held while a library snapshot is swapped in or invalidated.
     #: Provider calls and identity persistence always run outside this lock.
     _LIBRARY_PUBLISH_LOCK = threading.RLock()
+    #: Builds the multi-disc sets of one library snapshot at a time, so two
+    #: page requests after a publish never both group the whole library.
+    _DISC_SETS_LOCK = threading.Lock()
 
     def _publish_library(self, shelf: list, error: str, *,
                          partial: bool) -> None:
@@ -9822,41 +9989,40 @@ class ROMarr:
         """
         from collections import Counter
 
-        snapshot = sorted(shelf, key=lambda g: (str(g.platform).lower(),
+        label = self._library_platform_label
+        snapshot = sorted(shelf, key=lambda g: (label(g.platform).lower(),
                                                 str(g.name).lower()))
-        platforms = Counter(str(g.platform) or "unknown" for g in snapshot)
-        # The same tally split the way the headline is split. A platform chip
-        # reading "Browser 94,415" invited exactly the wrong conclusion --
-        # every one of those is a row for something that is not here, and the
-        # chip looked identical to "Nintendo DS 8,112", which is 8,112 files
-        # on a disk. The split comes from the walked rows rather than the
-        # server because no library server offers a per-platform breakdown of
-        # it; that makes it a prefix while the walk runs, which is why
-        # `cached` travels alongside and the UI says so.
-        on_disk = Counter(str(g.platform) or "unknown" for g in snapshot
-                          if (g.origin or "local") != "cloud")
-        cached_platforms = [
-            {"platform": name, "count": count,
-             "on_disk": on_disk.get(name, 0),
-             "catalogued": count - on_disk.get(name, 0)}
-            for name, count in sorted(platforms.items(),
-                                      key=lambda kv: (-kv[1], kv[0]))]
-        # Prefer the server's own list: it is complete from the first
-        # second, where the cached one grows a platform at a time and hides
-        # everything the walk has not reached yet. `cached` rides along so
-        # the UI can show how much of each platform is browsable now.
-        authoritative = getattr(self, "_server_platforms", None)
-        if authoritative:
-            have = {p["platform"]: p for p in cached_platforms}
-            self._library_platforms = [
-                {**row,
-                 "cached": have.get(row["platform"], {}).get("count", 0),
-                 "on_disk": have.get(row["platform"], {}).get("on_disk", 0),
-                 "catalogued": have.get(row["platform"], {}).get("catalogued", 0)}
-                for row in authoritative]
-        else:
-            self._library_platforms = [{**p, "cached": p["count"]}
-                                       for p in cached_platforms]
+        # Keep source identity in both tallies: a folder library contributes
+        # rows in addition to a server's authoritative count, not inside it.
+        authoritative = getattr(self, "_server_platforms", None) or ()
+        keys = {name: self._library_platform_key(name) or "unknown"
+                for name in {g.platform for g in snapshot}
+                | {row["platform"] for row in authoritative}}
+        labels = {}
+        server_counts = Counter()
+        for row in authoritative:
+            raw = row["platform"]
+            key = keys[raw]
+            labels.setdefault(key, label(raw) or "unknown")
+            server_counts[key, row.get("library_id") or ""] += row["count"]
+        cached_counts, cached, on_disk = Counter(), Counter(), Counter()
+        for game in snapshot:
+            key = keys[game.platform]
+            labels.setdefault(key, label(game.platform) or "unknown")
+            cached_counts[key, game.library_id or ""] += 1
+            cached[key] += 1
+            if (game.origin or "local") != "cloud":
+                on_disk[key] += 1
+        totals = Counter()
+        for key, source in cached_counts.keys() | server_counts.keys():
+            totals[key] += max(cached_counts[key, source], server_counts[key, source])
+        self._library_platforms = sorted(
+            ({"platform": labels[key], "count": total,
+              "cached": cached[key], "on_disk": on_disk[key],
+              "catalogued": cached[key] - on_disk[key]}
+             for key, total in totals.items()),
+            key=lambda row: (-row["count"], row["platform"]),
+        )
 
         # Every other axis worth cutting a 166k-game shelf on, counted once
         # per publish rather than per request. Genre and year only exist for
@@ -11270,11 +11436,10 @@ class ROMarr:
         """One request to a friend's server, as a server rather than a user.
 
         Their address may have been typed without a scheme, so every candidate
-        `url_candidates` offers is tried in order (https first, then http for
-        a scheme-less address) and the first that answers wins. A
-        `MissingSchema` -- the old failure -- cannot happen, because a
-        scheme-less address now produces two absolute URLs instead of one
-        un-sendable string.
+        `url_candidates` offers is tried in order (HTTPS first, with HTTP
+        fallback only for a LAN address) and the first that answers wins.
+        A scheme-less public address is HTTPS-only; an explicit scheme is
+        honored, so the `MissingSchema` failure cannot happen.
         """
         import requests as _rq
         from .federation import url_candidates
@@ -11296,9 +11461,8 @@ class ROMarr:
                                        json=payload,
                                        timeout=(3, timeout) if base in lan else timeout)
             except _rq.RequestException as err:
-                # This candidate did not answer. Try the next scheme before
-                # giving up -- an https-only guess that hits a plain-http LAN
-                # box is exactly the case this loop exists for.
+                # This candidate did not answer. Try another authorized
+                # address; public scheme-less peers cannot downgrade to HTTP.
                 last_err = f"could not reach {peer.name}: {err}"
                 continue
             if response.status_code == 401:
@@ -12863,11 +13027,22 @@ class ROMarr:
                         | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
                         | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
         }
-        return (path for path in root.rglob("*")
-                if path.suffix.lower() in extensions
-                and not any(part.startswith(".romarr-import-")
-                            for part in path.relative_to(root).parts[:-1])
-                and not path.is_symlink() and path.is_file())
+        def raise_walk_error(err: OSError) -> None:
+            # Path.rglob can silently skip an unreadable subtree. An audit
+            # must not mistake a partial listing for a complete inventory.
+            raise err
+
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return
+        for folder, dirs, names in os.walk(root, onerror=raise_walk_error):
+            dirs[:] = [name for name in dirs if not name.startswith(".romarr-import-")]
+            parent = Path(folder)
+            for name in names:
+                path = parent / name
+                if path.suffix.lower() in extensions and stat.S_ISREG(path.lstat().st_mode):
+                    yield path
 
     def audit_platforms(self) -> list[dict[str, str]]:
         """List platforms with at least one file eligible for this audit."""
@@ -12915,12 +13090,75 @@ class ROMarr:
                 self._audit_platform_thread.start()
         return {"status": "running", "platforms": []}
 
-    def audit_library(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
-        """Start an audit while excluding concurrent library mutations."""
-        with self._audit_quarantine_lock:
-            return self._start_library_audit(platform_slug, deep_chd=deep_chd)
+    def _audit_status_locked(self) -> dict:
+        status = dict(self._audit_state) or {"status": "never run"}
+        if self._audit_batch:
+            status["batch"] = [dict(row) for row in self._audit_batch]
+        return status
 
-    def _start_library_audit(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
+    def audit_status(self) -> dict:
+        with self._audit_quarantine_lock:
+            return self._audit_status_locked()
+
+    def clear_pending_audits(self) -> dict:
+        """Stop after the current platform; never interrupt a hash or index write."""
+        with self._audit_quarantine_lock:
+            self._audit_pending.clear()
+            for row in self._audit_batch:
+                if row["status"] == "queued":
+                    row["status"] = "cancelled"
+            return self._audit_status_locked()
+
+    def audit_library(self, platform_slug: str, *, deep_chd: bool = False,
+                      platforms=None, parallel_iso: bool = False) -> dict:
+        """Start a single audit or an explicitly requested serial batch."""
+        with self._audit_quarantine_lock:
+            if self._audit_thread is not None and self._audit_thread.is_alive():
+                return {**self._audit_status_locked(), "error": "an audit is already running"}
+            if platforms is None:
+                resolved = resolve(platform_slug)
+                if resolved is None:
+                    return {"error": f"unknown platform: {platform_slug!r}"}
+                selected = [resolved]
+            else:
+                if (platform_slug or not isinstance(platforms, list)
+                        or not 1 <= len(platforms) <= 20):
+                    return {"error": "provide a list of 1 to 20 audit platforms"}
+                selected = [resolve(value) if isinstance(value, str) and len(value) <= 100
+                            else None for value in platforms]
+                if any(item is None for item in selected):
+                    return {"error": "unknown audit platform"}
+                if len({item.slug for item in selected}) != len(selected):
+                    return {"error": "each audit platform can be selected only once"}
+            if (type(parallel_iso) is not bool or
+                    (parallel_iso and (platforms is not None or selected[0].slug != "ps2"))):
+                return {"error": "Two readers are only available for a single PS2 audit."}
+            if self.dats is None:
+                return {"error": "no DATs loaded -- set the DAT directory under "
+                                 "Settings -> Media Management first"}
+            library = self.library.resolve()
+            folders = self.platform_folders() or {}
+            roots = [platform_dir(library, item, platform_folders=folders).resolve()
+                     for item in selected]
+            if len(set(roots)) != len(roots) or any(
+                    parent in child.parents for parent in roots for child in roots):
+                return {"error": "audit platforms must use distinct, non-overlapping folders"}
+            self._audit_batch = ([{"platform": item.slug, "status": "queued"}
+                                  for item in selected] if len(selected) > 1 else [])
+            self._audit_pending = [(row, deep_chd, library, root, self.dats)
+                                    for row, root in zip(self._audit_batch[1:], roots[1:])]
+            started = self._start_library_audit(
+                selected[0].slug, deep_chd=deep_chd, parallel_iso=parallel_iso,
+                batch_row=self._audit_batch[0] if self._audit_batch else None)
+            if "status" not in started:
+                self._audit_batch.clear()
+                self._audit_pending.clear()
+                return started
+            return self._audit_status_locked()
+
+    def _start_library_audit(self, platform_slug: str, *, deep_chd: bool = False,
+                             batch_row: dict | None = None,
+                             parallel_iso: bool = False) -> dict:
         """Verify what is already on the shelf, one platform at a time.
 
         The import path verifies files at the border; this walks files that
@@ -12936,9 +13174,6 @@ class ROMarr:
         """
         import threading as _threading
 
-        if self._audit_thread is not None and self._audit_thread.is_alive():
-            return {"error": "an audit is already running",
-                    **self._audit_state}
         platform = resolve(platform_slug)
         if platform is None:
             return {"error": f"unknown platform: {platform_slug!r}"}
@@ -12953,13 +13188,18 @@ class ROMarr:
         self._audit_scope = (audit_id, library_root, root.resolve())
         state = {"status": "running", "platform": platform.slug,
                  "audit_id": audit_id, "deep_chd": bool(deep_chd),
-                 "scanned": 0, "total": 0, "current": "", "bytes_done": 0,
+                 "scanned": 0, "attempted": 0, "skipped": 0, "total": 0,
+                 "current": "", "bytes_done": 0,
                  "verified": 0, "bad": 0, "unknown": 0, "unavailable": 0,
                  "shared_tracks": 0,
                  "bad_files": [], "unknown_files": [], "duplicates": [], "archive_skipped": 0,
                  "started": datetime.now(timezone.utc).isoformat()}
+        if parallel_iso:
+            state["parallel_iso"] = True
         self._audit_state = state
         dats = self.dats
+        if batch_row is not None:
+            batch_row["status"] = "running"
 
         def run():
             from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
@@ -12970,6 +13210,7 @@ class ROMarr:
             from .compressatorium import (DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS,
                                           verify_dolphin_image_detailed)
             from .library_doctor import _parse_cue_tracks, _parse_gdi_tracks, _parse_m3u_tracks
+            from .hashes import Entry
             from .quarantine import raw_sha1
             disc_client = self._disc_match_client(platform.slug)
             dolphin_cache = getattr(self, "_dolphin_audit_cache", None)
@@ -13004,23 +13245,79 @@ class ROMarr:
                     except OSError:
                         pass
                     sheet_tracks_by_dir[parent] = owned
+                if not owned:
+                    return False
                 try:
                     return os.path.normcase(str(fpath.resolve())) in owned
                 except OSError:
                     return False
             verified_archives = {}
-            # Replace this platform's hashes rather than accumulating them,
-            # so a re-audit after a cleanup does not leave netplay offering
-            # dumps that are no longer on disk.
-            self.hashes.clear_platform(platform.slug)
+            index_entries: list[Entry] = []
             try:
-                files = sorted(self._audit_files(root, platform))[:50_000]
-            except OSError as err:
-                state.update(status="failed", error=str(err))
-                return
+                root_before = root.stat()
+            except FileNotFoundError:
+                root_before = None
+            # Keep deterministic aggregation and duplicate ownership, even
+            # when two opt-in loose ISO reads finish out of order.
+            files = sorted(self._audit_files(root, platform))
             state["total"] = len(files)
             inspect_archive = not platform.archive_is_the_rom or platform.slug in CHIP_ARCHIVES
-            for path in files:
+
+            def read_iso(path):
+                st = path.lstat()
+                if not stat.S_ISREG(st.st_mode):
+                    raise OSError("not a regular file")
+                start = archive_file_stamp(st)
+                variants = file_hash_variants(path)
+                if archive_file_stamp(path.lstat()) != start:
+                    raise OSError("ISO changed during audit")
+                return start, variants
+
+            def start_iso_read(path):
+                result = Future()
+
+                def complete():
+                    try:
+                        if self._audit_stopping:
+                            raise OSError("ROMarr is shutting down")
+                        hashed = read_iso(path)
+                    except BaseException as err:
+                        result.set_exception(err)
+                    else:
+                        result.set_result(hashed)
+
+                # ThreadPoolExecutor workers are joined during interpreter
+                # shutdown, even when their coordinator is a daemon. Keep
+                # this read-only work subordinate to the daemon audit instead.
+                worker = _threading.Thread(target=complete, name="romarr-iso", daemon=True)
+                worker.start()
+                return worker, result
+
+            def reads():
+                i = 0
+                while i < len(files) and not (parallel_iso and self._audit_stopping):
+                    path = files[i]
+                    if (parallel_iso and i + 1 < len(files)
+                            and path.suffix.lower() == ".iso"
+                            and files[i + 1].suffix.lower() == ".iso"):
+                        other = files[i + 1]
+                        left_worker, left = start_iso_read(path)
+                        try:
+                            right_worker, right = start_iso_read(other)
+                            try:
+                                yield path, left
+                                yield other, right
+                            finally:
+                                right_worker.join()
+                        finally:
+                            left_worker.join()
+                        i += 2
+                    else:
+                        yield path, None
+                        i += 1
+
+            for path, read in reads():
+                state["attempted"] += 1
                 state["current"] = path.name
                 suffix = path.suffix.lower()
                 archive = suffix in ZIP_ARCHIVES or suffix in EXTERNAL_ARCHIVES
@@ -13031,8 +13328,17 @@ class ROMarr:
                 disc_sha = ""
                 digest = None
                 try:
-                    st_before = path.stat()
+                    # Drain both futures before scheduling the next pair; a
+                    # missing or replaced file still counts as incomplete.
+                    prepared = read.result() if read is not None else None
+                    st_before = path.lstat()
+                    if not stat.S_ISREG(st_before.st_mode):
+                        state["skipped"] += 1
+                        continue
                     before = archive_file_stamp(st_before)
+                    if prepared is not None and prepared[0] != before:
+                        state["skipped"] += 1
+                        continue
                     if archive and inspect_archive:
                         digest = hash_file(path)
                         verdict = dats.lookup(**digest) if platform.archive_is_the_rom else Match(UNKNOWN)
@@ -13057,7 +13363,8 @@ class ROMarr:
                             digest = {}
                             verdict = Match(UNKNOWN, detail="CHD container (not verifiable without decompression)")
                     else:
-                        verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
+                        variants = prepared[1] if prepared is not None else file_hash_variants(path)
+                        verdict, digest = lookup_hash_variants(dats, variants)
                         if (verdict.status != VERIFIED and platform.slug in DOLPHIN_PLATFORMS
                                 and suffix in DOLPHIN_CONTAINERS):
                             dkey = (str(path), st_before.st_size, st_before.st_mtime_ns, id(dats))
@@ -13074,10 +13381,24 @@ class ROMarr:
                                     verdict = Match(UNKNOWN, detail=dreason)
                                     is_unavailable = dreason in ("tool missing", "timeout", "read error")
                                 dolphin_cache[dkey] = (verdict, is_unavailable, disc_sha)
-                    after = archive_file_stamp(path.stat())
+                    after = archive_file_stamp(path.lstat())
+                    if before != after:
+                        state["skipped"] += 1
+                        continue
+                    sha = (digest or {}).get("sha1", "")
+                    # Reuse the single-pass SHA-1 when no copier header was
+                    # stripped. Check the stamp after any second read as well.
+                    raw_size = st_before.st_size
+                    if (archive and sha) or is_chd or (
+                            sha and header_size(suffix, raw_size) == 0):
+                        raw_sha = sha
+                    else:
+                        raw_sha = raw_sha1(path)
+                    if after != archive_file_stamp(path.lstat()):
+                        state["skipped"] += 1
+                        continue
                 except OSError:
-                    continue
-                if before != after:
+                    state["skipped"] += 1
                     continue
                 state["scanned"] += 1
                 if skipped:
@@ -13091,25 +13412,6 @@ class ROMarr:
                     state["unknown"] += 1
                 else:
                     state["unknown"] += 1
-                sha = (digest or {}).get("sha1", "")
-                # Reuse the single-pass SHA-1 when no copier header was stripped;
-                # only re-hash if a header was skipped. Skip physical full-file
-                # hashing for non-verifiable CHDs to avoid reading gigabytes twice.
-                try:
-                    final = path.stat()
-                    raw_size = final.st_size
-                    if archive and sha:
-                        raw_sha = sha
-                    elif is_chd:
-                        raw_sha = sha
-                    elif sha and header_size(suffix, raw_size) == 0:
-                        raw_sha = sha
-                    else:
-                        raw_sha = raw_sha1(path)
-                except OSError:
-                    continue
-                if after != archive_file_stamp(final):
-                    continue
                 state["bytes_done"] += raw_size
                 relative = path.relative_to(library_root).as_posix()
                 if verdict.status == BAD_DUMP:
@@ -13129,10 +13431,9 @@ class ROMarr:
                 if archive_hashes and verdict.status == VERIFIED:
                     verified_archives[path] = (after, archive_hashes)
                 if sha or disc_sha:
-                    self.hashes.add(
+                    index_entries.append(Entry(
                         disc_sha or sha, verdict.game or path.stem, platform.slug,
-                        verdict.status == VERIFIED,
-                        relative, physical_sha1=raw_sha)
+                        verdict.status == VERIFIED, relative, raw_sha))
                 if raw_sha:
                     if _is_sheet_referenced(path):
                         state["shared_tracks"] += 1
@@ -13150,12 +13451,34 @@ class ROMarr:
                                     "size": raw_size})
                         else:
                             seen[key] = (relative, cur_game)
-            self.hashes.save(strict=True)
-            self._archive_audit_hashes[platform.slug] = verified_archives
-            state["status"] = "done"
-            state["indexed"] = len(self.hashes)
-            state["finished"] = datetime.now(timezone.utc)\
-                .isoformat(timespec="seconds")
+            finished = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            with self._audit_quarantine_lock:
+                if parallel_iso and self._audit_stopping:
+                    state.update(status="partial", error="ROMarr is shutting down.",
+                                 current="", finished=finished)
+                    return
+                current_library = self.library.resolve()
+                current_root = platform_dir(
+                    current_library, platform, platform_folders=self.platform_folders())
+                try:
+                    root_after = root.stat()
+                except FileNotFoundError:
+                    root_after = None
+                def root_id(info):
+                    return (info.st_dev, info.st_ino) if info is not None else None
+                root_changed = (self._audit_scope != (audit_id, current_library, current_root.resolve())
+                                or root_id(root_before) != root_id(root_after)
+                                or (root_after is None and platform.slug in self.hashes.platforms()))
+                if state["skipped"] or root_changed:
+                    detail = ("The platform folder changed or is unavailable."
+                              if root_changed else "Some files changed or could not be read.")
+                    state.update(status="partial", error=detail, current="", finished=finished)
+                    return
+                # Publish only a complete, persisted platform replacement.
+                # Other platforms can keep updating while this audit hashes.
+                self.hashes.replace_platform(platform.slug, index_entries)
+                self._archive_audit_hashes[platform.slug] = verified_archives
+                state.update(status="done", current="", indexed=len(self.hashes), finished=finished)
             log.info("audit of %s: %d scanned, %d verified, %d bad, "
                      "%d unknown, %d duplicate(s); %d dump(s) now known to "
                      "netplay", platform.slug,
@@ -13171,6 +13494,10 @@ class ROMarr:
                 log.exception("library audit failed for %s", platform.slug)
                 state.update(status="failed", error=f"Library audit failed ({type(err).__name__}).",
                              finished=datetime.now(timezone.utc).isoformat())
+            finally:
+                if batch_row is not None:
+                    with self._audit_quarantine_lock:
+                        self._advance_library_audit_batch(batch_row, state)
 
         self._audit_thread = _threading.Thread(
             target=finish, name="romarr-audit", daemon=True)
@@ -13180,13 +13507,41 @@ class ROMarr:
             log.exception("could not start library audit")
             state.update(status="failed", error="Could not start the library audit.",
                          finished=datetime.now(timezone.utc).isoformat())
+            if batch_row is not None:
+                self._advance_library_audit_batch(batch_row, state)
         return dict(state)
+
+    def _advance_library_audit_batch(self, row: dict, state: dict) -> None:
+        row.update(status=state["status"], scanned=state["scanned"], total=state["total"])
+        if not self._audit_pending:
+            return
+        if state["status"] == "done":
+            next_row, deep, library, root, dats = self._audit_pending.pop(0)
+            try:
+                current_library = self.library.resolve()
+                current_root = platform_dir(
+                    current_library, next_row["platform"],
+                    platform_folders=self.platform_folders()).resolve()
+                if (current_library == library and current_root == root and self.dats is dats):
+                    started = self._start_library_audit(
+                        next_row["platform"], deep_chd=deep, batch_row=next_row)
+                    if "status" in started:
+                        return
+                    reason = started["error"]
+                else:
+                    reason = "The library location or DATs changed."
+            except (OSError, RuntimeError):
+                reason = "The queued platform folder is unavailable."
+            next_row.update(status="cancelled", reason=reason)
+        for pending, *_ in self._audit_pending:
+            pending.update(status="cancelled", reason="The preceding platform did not complete.")
+        self._audit_pending.clear()
 
     def duplicate_quarantine_state(self) -> dict:
         from .quarantine import manifests, preview
         audit = dict(self._audit_state or {})
-        return {"preview": preview(audit.get("duplicates") or []),
-                "manifests": manifests(self.library)}
+        duplicates = (audit.get("duplicates") or []) if audit.get("status") == "done" else []
+        return {"preview": preview(duplicates), "manifests": manifests(self.library)}
 
     def quarantine_duplicates(self, platform_slug: str,
                               candidates: list[dict]) -> dict:
@@ -13204,7 +13559,7 @@ class ROMarr:
             if kind not in categories:
                 return {"error": "unknown audit quarantine category"}
             state = self._audit_state or {}
-            if state.get("status") != "done" or state.get("platform") != platform_slug:
+            if self._audit_pending or state.get("status") != "done" or state.get("platform") != platform_slug:
                 return {"error": "run a completed audit for this platform first"}
             if ((kind == "bad-dump" or audit_id is not None)
                     and audit_id != state.get("audit_id")
@@ -13259,7 +13614,7 @@ class ROMarr:
         """Restore a quarantined file and its checked index evidence."""
         with self._audit_quarantine_lock:
             from .quarantine import restore
-            if self._audit_state.get("status") == "running":
+            if self._audit_pending or self._audit_state.get("status") == "running":
                 return {"error": "wait for the current library audit to finish"}
             try:
                 self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
@@ -18013,6 +18368,9 @@ def make_handler(service: ROMarr):
                 }.get(what)
                 if rows is None:
                     return self._json(400, {"error": "unknown export"})
+                if what == "library":
+                    for row in rows:
+                        row.pop("platform_label", None)
                 if query.get("format", ["json"])[0].lower() == "csv":
                     return self._send(200, to_csv(rows).encode(),
                                       "text/csv; charset=utf-8")
@@ -18723,8 +19081,7 @@ def make_handler(service: ROMarr):
                     return self._json(200, service.audit_platform_snapshot())
                 return self._json(200, service.audit_platforms())
             if route.path == "/api/v1/audit":
-                return self._json(200, dict(service._audit_state)
-                                  or {"status": "never run"})
+                return self._json(200, service.audit_status())
             if route.path == "/api/v1/audit/quarantine":
                 return self._json(200, service.duplicate_quarantine_state())
             if route.path == "/api/v1/audit/renames":
@@ -20478,9 +20835,13 @@ def make_handler(service: ROMarr):
                     str(body.get("manifest_id") or ""),
                     str(body.get("entry_id") or "")))
             if route.path == "/api/v1/audit":
+                if body.get("action") == "clear_pending":
+                    return self._json(200, service.clear_pending_audits())
                 return self._json(200, service.audit_library(
                     str(body.get("platform") or ""),
                     deep_chd=bool(body.get("deep_chd")),
+                    platforms=body.get("platforms"),
+                    parallel_iso=body.get("parallel_iso", False),
                 ))
             if route.path == "/api/v1/queue/import-plan":
                 return self._json(200, service.queue_import_plan(int(body.get("index", -1)), body))
@@ -21930,6 +22291,7 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
     import signal
 
     def _terminate(signum, frame):
+        service._audit_stopping = True
         raise SystemExit(0)
     try:
         signal.signal(signal.SIGTERM, _terminate)
