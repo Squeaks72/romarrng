@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .platforms import by_slug
+from .platforms import by_slug, resolve
 
 log = logging.getLogger(__name__)
 
@@ -693,6 +693,11 @@ class Store:
         self.wanted: list[WantedItem] = []
         self.queue: list[QueueItem] = []
         self._switch_compression: dict[str, SwitchCompressionJob] = {}
+        # Each indexer's backoff (romarr.indexer_status), kept so a restart
+        # does not send the next grab straight back to an indexer that asked
+        # ROMarr to wait. Not a setting: never shown or changed through the
+        # config API.
+        self.indexer_backoff: dict[str, Any] = {}
         self.load()
 
     # -- persistence -------------------------------------------------------
@@ -839,6 +844,7 @@ class Store:
             wanted = _rows(raw.get("wanted"), WantedItem)
             queue = _rows(raw.get("queue"), QueueItem)
             switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
+            backoff = raw.get("indexer_backoff")
             if migrate or seed_db:
                 try:
                     stored = json.dumps(self.state_crypto.seal(text)) if migrate else text
@@ -851,6 +857,7 @@ class Store:
                     log.warning("Copied validated state into the database; the original file is retained.")
             self.settings, self.events, self.wanted, self.queue = settings, events, wanted, queue
             self._switch_compression = switch
+            self.indexer_backoff = backoff if isinstance(backoff, dict) else {}
 
     def save(self, *, raise_on_error: bool = False) -> None:
         """Write a snapshot atomically while holding the Store lock."""
@@ -862,6 +869,8 @@ class Store:
                 "queue": [asdict(q) for q in self.queue],
                 "switch_compression": [asdict(j) for j in self._switch_compression.values()],
             }
+            if self.indexer_backoff:
+                payload["indexer_backoff"] = self.indexer_backoff
             try:
                 document = (json.dumps(self.state_crypto.seal(json.dumps(payload, indent=1)))
                             if self.state_crypto is not None else payload)
@@ -1130,12 +1139,16 @@ class Store:
 
     def note_failure(self, game: str, platform: str, reason: str) -> None:
         with self._lock:
-            for item in self.wanted:
-                if item.game.lower() == game.lower() and item.platform == platform:
-                    item.attempts += 1
-                    item.last_error = reason
-                    break
+            self._count_wanted_attempt(game, platform, reason)
         self.save()
+
+    def _count_wanted_attempt(self, game: str, platform: str, reason: str) -> None:
+        """Count one failed attempt on the game's Wanted entry; the caller holds the lock."""
+        for item in self.wanted:
+            if item.game.lower() == game.lower() and item.platform == platform:
+                item.attempts += 1
+                item.last_error = reason
+                break
 
     def mark_searched(self, game: str, platform: str) -> None:
         """Stamp when an automatic search ran, whatever it found.
@@ -1213,11 +1226,14 @@ class Store:
         return f"{platform}/{game.strip().lower()}"
 
     def set_game_meta(self, platform: str, game: str, *, status=None,
-                      rating=None, notes=None, preferred_version=None) -> dict:
+                      rating=None, notes=None, preferred_version=None,
+                      additional_titles=None) -> dict:
         """Update the fields that were sent and leave the rest alone.
 
-        `None` means "not in this request"; empty string (or 0) means
-        "clear it". A record with nothing left in it is removed entirely so
+        `None` means "not in this request"; empty string (or 0, or an empty
+        list) means "clear it". `additional_titles` is the operator's own
+        list of other names for the game (#744), already validated by the
+        caller; search and release matching try them as aliases. A record with nothing left in it is removed entirely so
         the file does not fill with empty husks of games somebody once rated.
         """
         key = self._meta_key(platform, game)
@@ -1250,9 +1266,15 @@ class Store:
                 if any(len(v) > 4096 for v in pick.values()):
                     raise ValueError("preferred_version values are at most 4096 characters")
                 row["preferred_version"] = pick if pick["id"] else {}
+            if additional_titles is not None:
+                if not isinstance(additional_titles, list) or not all(
+                        isinstance(t, str) for t in additional_titles):
+                    raise ValueError("additional_titles is a list of strings")
+                row["additional_titles"] = [t for t in additional_titles if t.strip()]
             fields = {k: v for k, v in row.items()
-                      if k in ("status", "rating", "notes", "identity", "preferred_version")
-                      and v not in ("", 0, None, {})}
+                      if k in ("status", "rating", "notes", "identity", "preferred_version",
+                               "additional_titles")
+                      and v not in ("", 0, None, {}, [])}
             if fields:
                 row = {**fields, "game": game, "platform": platform}
                 table[key] = row
@@ -1282,6 +1304,11 @@ class Store:
                 current = row.get("identity") or {}
                 merged = {**current, **{k: v for k, v in merged.items()
                                        if v and not current.get(k)}}
+            elif not merged.get("alternative_titles"):
+                # A provider without other names keeps those already learned (#744).
+                kept = (row.get("identity") or {}).get("alternative_titles")
+                if kept:
+                    merged["alternative_titles"] = kept
             row.update({"identity": merged, "game": row.get("game") or game,
                         "platform": row.get("platform") or platform})
             table[key] = row
@@ -1306,6 +1333,11 @@ class Store:
                     break
             else:
                 name, merged = title, dict(identity)
+                # Keep alternative titles a wanted game already learned (#744).
+                extras = ((table.get(self._meta_key(platform, name)) or {})
+                          .get("identity") or {}).get("alternative_titles")
+                if extras and not merged.get("alternative_titles"):
+                    merged["alternative_titles"] = extras
             key = self._meta_key(platform, name)
             row = dict(table.get(key) or {})
             row.update({"identity": merged, "game": row.get("game") or name,
@@ -1335,9 +1367,14 @@ class Store:
                 key = self._meta_key(platform, game)
                 row = dict(table.get(key) or {})
                 current = dict(row.get("identity") or {})
-                if current.get("cover_url") or (current and not url):
+                # An identity holding only extras (the alternative titles a
+                # wanted game learned, #744) is not a lookup answer yet: the
+                # looked-up identity fills it and the extras are kept.
+                named = bool(current.get("title") or current.get("cover_url"))
+                if current.get("cover_url") or (named and not url):
                     continue
-                row["identity"] = {**current, "cover_url": url} if current else dict(identity)
+                row["identity"] = ({**current, "cover_url": url} if named
+                                   else {**current, **identity})
                 row.setdefault("game", game)
                 row.setdefault("platform", platform)
                 table[key] = row
@@ -1898,6 +1935,8 @@ class Store:
                     continue
                 if only_if_not_cancelled and item.get("status") == "cancelled":
                     return self.get_seerr_request(external_request_id)
+                # Any new status ends a wait for the Wanted backoff.
+                item.pop(self.WAITING_FOR_BACKOFF, None)
                 item["status"] = status
                 item["error"] = error
                 if assets is not None:
@@ -1914,6 +1953,50 @@ class Store:
         self.save()
         return self.get_seerr_request(external_request_id)
 
+    #: Key on an integration request whose dead download's replacement was
+    #: left to the Wanted backoff: ``{"game": ..., "platform": ...}``. The
+    #: next automatic grab for that game carries the request again.
+    WAITING_FOR_BACKOFF = "waiting_for_backoff"
+
+    def defer_seerr_request(self, external_request_id: str, game: str, platform: str,
+                            error: str) -> bool:
+        """Leave a request waiting for the game's Wanted backoff; True iff it now waits.
+
+        The request stays ``searching`` (the peer contract has no other
+        live status, and ``searching`` keeps cancel offered) with ``error``
+        saying why nothing happens yet, and remembers the game and platform
+        so the next automatic grab for them carries the request id, and that
+        grab's progress and import reach the request. A cancelled or
+        already available request is left as it is.
+        """
+        with self._lock:
+            for item in self.settings.setdefault("integration_requests", []):
+                if item.get("id") != external_request_id:
+                    continue
+                if item.get("status") in ("cancelled", "available"):
+                    return False
+                item["status"] = "searching"
+                item["error"] = error
+                item[self.WAITING_FOR_BACKOFF] = {"game": game, "platform": platform}
+                item["updated_at"] = now_iso()
+                break
+            else:
+                return False
+        self.save()
+        return True
+
+    def waiting_seerr_requests(self, game: str, platform: str) -> list[str]:
+        """Ids of requests waiting for this game's Wanted backoff, oldest first."""
+        with self._lock:
+            ids = []
+            for item in self.settings.get("integration_requests", []):
+                waiting = item.get(self.WAITING_FOR_BACKOFF)
+                if (isinstance(waiting, dict) and item.get("status") == "searching"
+                        and str(waiting.get("game", "")).lower() == game.lower()
+                        and str(waiting.get("platform", "")) == platform):
+                    ids.append(str(item.get("id", "")))
+            return [i for i in ids if i]
+
     def mark_seerr_dispatching(self, external_request_id: str) -> bool:
         """Claim the handoff slot so the peer's cancel cannot race the add.
 
@@ -1923,6 +2006,12 @@ class Store:
         ``dispatching`` state and receive an ``"active"`` result from
         ``cancel_seerr_request`` rather than a success, so the peer knows
         to retry once the release settles.
+
+        The request's queue rows so far are remembered, by release id and
+        time, as ``rows_before_handoff``: one request can hand off more than
+        once (a refused NZB falls through to the next release), and recovery
+        must not read an earlier attempt's row as this handoff's outcome, even
+        after the newest of them was removed from the queue.
         """
         with self._lock:
             items = self.settings.setdefault("integration_requests", [])
@@ -1931,9 +2020,13 @@ class Store:
                     continue
                 if item.get("status") == "cancelled":
                     return False
+                item.pop(self.WAITING_FOR_BACKOFF, None)
+                earlier = [q for q in self.queue
+                           if q.external_request_id == external_request_id]
                 item["status"] = "dispatching"
                 item["error"] = ""
                 item["updated_at"] = now_iso()
+                item["rows_before_handoff"] = [[q.release_id, q.at] for q in earlier]
                 break
             else:
                 return False
@@ -1982,6 +2075,7 @@ class Store:
                     return "active"
                 item["status"] = "cancelled"
                 item["error"] = ""
+                item.pop(self.WAITING_FOR_BACKOFF, None)
                 item["updated_at"] = now_iso()
                 break
             else:
@@ -2003,16 +2097,32 @@ class Store:
         * no row / no signal     -> ``failed`` with the handoff-restart
                                      error so the peer can confirm and retry.
 
+        A ``searching`` row that was dispatched before (it has
+        ``rows_before_handoff``) is between a refused release and the next:
+        nothing resumes it after a restart. It fails with its refused
+        attempt's detail, or with "nothing was handed off" when that attempt
+        left no queue row, and the refusal counts one Wanted attempt, as
+        `request` would have counted it.
+
         Called once at startup, before the request handler begins serving.
         """
         changed = False
         with self._lock:
             items = self.settings.get("integration_requests", [])
             for item in items:
-                if item.get("status") != "dispatching":
+                status = item.get("status")
+                if not (status == "dispatching"
+                        or (status == "searching" and "rows_before_handoff" in item)):
                     continue
+                if status == "searching" and item.get(self.WAITING_FOR_BACKOFF):
+                    # Waiting for the Wanted search, which survives the
+                    # restart and still answers this request.
+                    continue
+                # Rows an earlier attempt left are not this handoff's outcome.
+                before = item.get("rows_before_handoff") or []
                 rows = [q for q in self.queue
-                        if q.external_request_id == item.get("id")]
+                        if q.external_request_id == item.get("id")
+                        and [q.release_id, q.at] not in before]
                 latest = rows[-1] if rows else None
                 if latest and latest.state == "grabbed":
                     item["status"], item["error"] = "downloading", ""
@@ -2021,11 +2131,22 @@ class Store:
                 elif latest and latest.state in ("failed", "import-failed"):
                     item["status"] = "failed"
                     item["error"] = latest.detail or "ROMarr could not complete the request."
+                elif status == "searching":
+                    # Between releases: nothing of this attempt reached a client.
+                    item["status"] = "failed"
+                    item["error"] = ("ROMarr restarted before trying the next release; "
+                                     "nothing was handed off.")
                 else:
                     item["status"] = "failed"
                     item["error"] = (
                         "The server restarted during download handoff. "
                         "Check the download client's queue and history before retrying.")
+                if status == "searching":
+                    # The refusal `request` would have counted on Wanted.
+                    platform = resolve(str(item.get("platform") or ""))
+                    if platform is not None:
+                        self._count_wanted_attempt(str(item.get("game") or ""), platform.slug,
+                                                   item["error"])
                 item["updated_at"] = now_iso()
                 changed = True
         if changed:

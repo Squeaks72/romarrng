@@ -21,6 +21,8 @@ from __future__ import annotations
 import pathlib
 import re
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "docker-compose.yml"
 ENTRYPOINT = ROOT / "docker" / "entrypoint.sh"
@@ -316,6 +318,75 @@ def test_pull_request_image_reports_unfixed_findings_without_changing_the_gate()
     assert "--severity HIGH,CRITICAL --ignore-unfixed" in published
 
 
+
+def _workflow(name):
+    """Return one workflow file's text."""
+    return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+
+def _job(workflow, job):
+    """Return the text of one top-level job of a workflow (up to the next job)."""
+    body = workflow.split(f"\n  {job}:\n", 1)[1]
+    return re.split(r"\n  [A-Za-z0-9_-]+:\n", body, maxsplit=1)[0]
+
+
+def test_trivy_pull_request_scan_matches_the_published_build_inputs():
+    """A lock-only change is scanned, with the package refresh stamp docker.yml uses."""
+    trivy = _workflow("trivy.yml")
+    paths = trivy.split("  pull_request:\n    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
+    listed = re.findall(r'^      - "([^"]+)"$', paths, re.M)
+    for pattern in ("Dockerfile*", "docker/**", "locks/**", "requirements*.txt"):
+        assert pattern in listed
+    stamp = 'run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"'
+    docker_image = _job(_workflow("docker.yml"), "image")
+    assert f"id: package_refresh\n        {stamp}" in docker_image
+    pr = _job(trivy, "pull-request")
+    assert f"id: package_refresh\n        {stamp}" in pr
+    build = pr.split("      - name: Build and load the requested platform", 1)[1].split("\n      - name:", 1)[0]
+    assert "ROMARR_PACKAGE_REFRESH=${{ steps.package_refresh.outputs.day }}" in build
+    assert pr.index("id: package_refresh") < pr.index("Build and load the requested platform")
+
+
+def test_trivy_post_publish_scan_is_decided_per_image():
+    """Each image is scanned by the digest its own docker job published, or skipped."""
+    trivy = _workflow("trivy.yml")
+    job = _job(trivy, "published")
+    head, steps = job.split("\n    steps:\n", 1)
+    assert "conclusion == 'success'" not in head
+    assert re.search(r"^    permissions:\n      actions: read", head, re.M)
+    rows = re.findall(r'^          - name: (\S+)\n            suffix: "([^"]*)"\n            artifact: (\S+)\n            docker_job: (\S+)$',
+                      head, re.M)
+    assert rows == [("standard", "", "published-standard", "image"),
+                    ("browser", "-browser", "published-browser", "image-browser")]
+    docker = _workflow("docker.yml")
+    for docker_job, image in (("image", "standard"), ("image-browser", "browser")):
+        body = _job(docker, docker_job)
+        assert not body.startswith("    name:")  # the jobs API reports the job id
+        push = body.index("      - name: Build and push\n        id: push\n")
+        record = body.index("      - name: Record the published digest for the Trivy scan\n")
+        upload = body.index("      - name: Upload the published digest\n")
+        # After signing and attestation, so an upload failure cannot skip them.
+        assert push < body.index("      - name: Attest build provenance") < record < upload
+        assert "DIGEST: ${{ steps.push.outputs.digest }}" in body[record:upload]
+        assert f"name: published-{image}-${{{{ github.run_attempt }}}}" in body[upload:]
+        gate = "if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        assert body[record:upload].count(gate) == 1 and body[upload:].count(gate) >= 1
+    items = steps.split("\n      - ")
+    decide = items[0]
+    assert "id: published" in decide
+    assert "DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}" in decide
+    assert 'name="$ARTIFACT-$DOCKER_RUN_ATTEMPT"' in decide
+    assert "/actions/runs/$DOCKER_RUN_ID/artifacts?name=$name" in decide
+    # A pushed image whose digest upload failed is still scanned (by tag).
+    assert "/attempts/$DOCKER_RUN_ATTEMPT/jobs" in decide and '"Build and push"' in decide
+    assert decide.index("/attempts/$DOCKER_RUN_ATTEMPT/jobs") > decide.index('if [[ -z "$id" ]]')
+    assert 'image=ghcr.io/blizzhacker/romarr@%s' in decide and "^sha256:[0-9a-f]{64}$" in decide
+    assert len(items) == 4  # decide, checkout, scan, upload
+    for item in items[1:]:
+        assert "\n        if: steps.published.outputs.scan == 'true'\n" in item
+    assert "IMAGE: ${{ steps.published.outputs.image }}" in items[2]
+    caller = _job(_workflow("release-supply-chain.yml"), "scan")
+    assert re.search(r"^    permissions:\n      actions: read", caller, re.M)
 
 def test_browser_dependency_locks_only_allow_verified_wheels():
     """Prevent accidental restoration of network resolution or source installs."""

@@ -13,10 +13,18 @@ name: trivy-image
 #                              unfixed Debian advisory is not something a
 #                              maintainer can act on. Never fails the run: the
 #                              published image already exists.
-#   pull request               Only when a Dockerfile, the entrypoint or
-#                              requirements change. Builds the amd64 image the
-#                              same way docker.yml does and fails on a CRITICAL
-#                              vulnerability that has a fix available.
+#   pull request               Only when a Dockerfile, docker/, a lock file or
+#                              requirements change. Builds each image platform
+#                              the same way docker.yml does (including the
+#                              daily package refresh stamp) and fails on a
+#                              CRITICAL vulnerability that has a fix available.
+#
+# After a docker run on main, each image is scanned only if that attempt
+# published it, and by the digest it published: docker.yml uploads a small
+# published-<image>-<attempt> artifact with the pushed digest. One image
+# failing (a security floor in the Alpine build, say) no longer skips the scan
+# of the other image that did publish, and a later push moving the nightly tag
+# cannot change which image is scanned.
 #
 # Trivy runs from its official container image, pinned by digest, rather than
 # through a third-party action. This is not a required status check.
@@ -31,11 +39,13 @@ on:
     workflows: [docker]
     types: [completed]
     branches: [main]
+  # Every input of the image build: a change to a hash-pinned lock alone (for
+  # example locks/postgres-runtime.txt) is scanned before it is published.
   pull_request:
     paths:
-      - "Dockerfile"
-      - "Dockerfile.browser"
-      - "docker/entrypoint.sh"
+      - "Dockerfile*"
+      - "docker/**"
+      - "locks/**"
       - "requirements*.txt"
       - ".github/workflows/trivy.yml"
   workflow_dispatch:
@@ -67,15 +77,18 @@ env:
 jobs:
   published:
     name: scan published image (${{ matrix.name }})
+    # A docker run that failed overall may still have published one of the two
+    # images; the first step below decides per image.
     if: >-
       github.event_name != 'pull_request'
       && (github.event_name != 'workflow_run'
-          || (github.event.workflow_run.conclusion == 'success'
+          || (github.event.workflow_run.conclusion != 'skipped'
               && github.event.workflow_run.event == 'push'
               && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      actions: read # the triggering docker run's published-digest artifacts
       contents: read
       security-events: write
     strategy:
@@ -84,16 +97,75 @@ jobs:
         include:
           - name: standard
             suffix: ""
+            artifact: published-standard
+            docker_job: image
           - name: browser
             suffix: "-browser"
+            artifact: published-browser
+            docker_job: image-browser
     steps:
+      - name: Did docker.yml publish this image, and as which digest?
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          DOCKER_RUN_ID: ${{ github.event.workflow_run.id }}
+          DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DOCKER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          ARTIFACT: ${{ matrix.artifact }}
+          DOCKER_JOB: ${{ matrix.docker_job }}
+          TAG_IMAGE: ghcr.io/blizzhacker/romarr:${{ inputs.tag || 'nightly' }}${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != workflow_run ]]; then
+            printf 'scan=true\nimage=%s\n' "$TAG_IMAGE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$DOCKER_RUN_ID" =~ ^[0-9]+$ && "$DOCKER_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          # docker.yml uploads published-<image>-<attempt> holding the pushed
+          # digest right after a successful push from main; this attempt's
+          # artifact, not a later re-run's.
+          name="$ARTIFACT-$DOCKER_RUN_ATTEMPT"
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DOCKER_RUN_ID/artifacts?name=$name&per_page=10" > "$RUNNER_TEMP/artifacts.json"; then
+            if [[ "$DOCKER_CONCLUSION" == success ]]; then
+              # Both images published; scan the tag rather than skip the report.
+              echo "::warning::could not list the docker run's artifacts; scanning $TAG_IMAGE instead"
+              printf 'scan=true\nimage=%s\n' "$TAG_IMAGE" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::could not list the artifacts of docker run $DOCKER_RUN_ID"
+            exit 1
+          fi
+          id=$(python3 -c 'import json, sys; ids = [a["id"] for a in json.load(open(sys.argv[1]))["artifacts"] if a["name"] == sys.argv[2] and not a["expired"]]; print(ids[0] if ids else "")' "$RUNNER_TEMP/artifacts.json" "$name")
+          if [[ -z "$id" ]]; then
+            # No artifact: either the image was not pushed, or it was and the
+            # upload after it failed. Tell them apart from that attempt's own
+            # "Build and push" step.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DOCKER_RUN_ID/attempts/$DOCKER_RUN_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/docker-jobs.json"
+            pushed=$(python3 -c 'import json, sys; jobs = json.load(open(sys.argv[1]))["jobs"]; print(any(s["name"] == "Build and push" and s.get("conclusion") == "success" for j in jobs if j["name"] == sys.argv[2] for s in j.get("steps") or []))' "$RUNNER_TEMP/docker-jobs.json" "$DOCKER_JOB")
+            if [[ "$pushed" == True ]]; then
+              echo "::warning::docker run $DOCKER_RUN_ID pushed the $DOCKER_JOB image but recorded no digest; scanning $TAG_IMAGE, which a later push may have moved"
+              printf 'scan=true\nimage=%s\n' "$TAG_IMAGE" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "scan=false" >> "$GITHUB_OUTPUT"
+            echo "docker run $DOCKER_RUN_ID (attempt $DOCKER_RUN_ATTEMPT) did not publish the ${ARTIFACT#published-} image; nothing new to scan." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/published.zip"
+          digest=$(python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("digest.txt").decode().strip())' "$RUNNER_TEMP/published.zip")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::artifact $name holds no image digest"; exit 1; }
+          printf 'scan=true\nimage=ghcr.io/blizzhacker/romarr@%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.published.outputs.scan == 'true'
         with:
           persist-credentials: false
 
       - name: Scan
+        if: steps.published.outputs.scan == 'true'
         env:
-          IMAGE: ghcr.io/blizzhacker/romarr:${{ inputs.tag || 'nightly' }}${{ matrix.suffix }}
+          IMAGE: ${{ steps.published.outputs.image }}
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/trivy" "$RUNNER_TEMP/trivy-cache"
@@ -129,6 +201,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: steps.published.outputs.scan == 'true'
         with:
           sarif_file: ${{ runner.temp }}/trivy/trivy.sarif
           category: trivy-image-${{ matrix.name }}
@@ -185,6 +258,11 @@ jobs:
         with:
           platforms: arm64,arm
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The same daily stamp docker.yml passes, so the scanned OS package layer
+      # is the one the next publish would ship rather than a stale cached one.
+      - name: Package refresh stamp
+        id: package_refresh
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
       # Build precisely one platform per runner. Read the existing main cache;
       # neither the image nor cache nor any SARIF is published from this job.
@@ -199,6 +277,7 @@ jobs:
           tags: romarr:scan
           build-args: |
             ROMARR_WITH_DISCORD=1
+            ROMARR_PACKAGE_REFRESH=${{ steps.package_refresh.outputs.day }}
           cache-from: ${{ matrix.scope == '' && 'type=gha' || format('type=gha,scope={0}', matrix.scope) }}
           provenance: false
 

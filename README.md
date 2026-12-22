@@ -96,7 +96,7 @@ If you already run Radarr or Sonarr, you know the loop: add what you want, let i
 | Release scoring | A score per release, **with the reasons printed beside it**, so you can see why one outranked another |
 | Import and rename | Import **verified against No-Intro and Redump DATs**: verified, bad dump or unknown; renamed to the DAT name when it matches |
 | Plex / Jellyfin library | A plain folder, or RomM, Gaseous and Retrom; exports for ES-DE, RetroPie, Batocera, Steam Deck and Android handhelds |
-| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads and sandboxed ROM Hub source plugins |
+| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads, file-host links through [JDownloader 2](docs/clients/jdownloader.md) or [pyLoad-ng](docs/clients/pyload.md), direct file links through [Gopeed](docs/clients/gopeed.md), and sandboxed ROM Hub source plugins |
 | Collections | DAT set comparison with 1G1R: what a set has that your library is missing, with staged downloads from a set torrent |
 
 ROMarr is not the only *arr for games, and the others are good at different things: [Questarr](https://github.com/Doezer/Questarr) for PC game discovery and backlogs, [Gamarr](https://github.com/gamarr-app/Gamarr) for Radarr-style tracking of PC and console versions, updates and DLC, and [RetroArr](https://github.com/RiDDiX/RetroArr) for a library with in-browser emulation. Choose ROMarr when you want each file checked against a known-good dump, set-completion reports, and RomM or emulator-frontend libraries.
@@ -138,6 +138,10 @@ Forks and code reuse are welcome; independent projects should use their own bran
 | Sync with Handhelds & Emulators | **Hub → Handheld Fleet** | Sync verified libraries to Android handhelds, Steam Deck, Batocera, RetroPie, and muOS with 1,200+ emulator presets. |
 
 You can use a plain **folder** as your library. RomM, Gaseous, Retrom and other library integrations are optional. Your emulator or frontend plays the games; ROMarr handles finding, checking and importing files.
+
+For the Linux desktop **Download & Play on this computer** preview with your own RomM
+library and configured local emulator, see [RomM-On-Demand local play](docs/ROMM-ON-DEMAND.md).
+The native engine is [RomM-On-Demand by joonboi and contributors](https://github.com/joonboi/RomM-On-Demand) (MIT). ROMarr caches the selected game before launching it; this is not instant streaming or an installable ROM Hub plugin.
 
 Imports can be checked against DAT checksums. The result is **verified**, **bad dump**, or **unknown**. Without a matching DAT, a file is unknown; that does not mean it is damaged. **Rename on import** can use a verified single-file ROM's DAT name while keeping its source extension; unknown filenames are retained and existing files are not overwritten. For files already in your library, use the [rename preview and rollback guide](docs/EXISTING-LIBRARY-RENAME.md). Review each proposed change; multi-file disc sets and ambiguous matches are skipped.
 
