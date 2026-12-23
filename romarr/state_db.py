@@ -34,6 +34,14 @@ query string (#752):
 Without options the drivers' defaults apply: TLS when the server offers it,
 unverified. Unknown options are refused so a typo cannot silently weaken TLS.
 
+One ROMarr writes to a database at a time. Each keeps the whole document in
+memory, so two of them would each overwrite what the other saved. The one that
+claimed it last owns the database: it signs a second row, ``owner``, and every
+write checks that signature in its own transaction. An earlier instance is
+refused from then on, and says so. There is no lease to expire, so a restart
+after a crash is never locked out, and versions that do not know the row
+ignore it.
+
 The URL can carry a password. It is never logged; `describe` shows the kind,
 host and database name only.
 """
@@ -41,19 +49,29 @@ host and database name only.
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import sqlite3
 import threading
 import time
+import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .store import StateUnreadable
 
+log = logging.getLogger(__name__)
+
 ENV_VAR = "ROMARR_DATABASE_URL"
 TABLE = "romarr_state"
 ROW_ID = "state"
+OWNER_ID = "owner"
+MYSQL_DEADLOCK = 1213
+#: PostgreSQL's deadlock_detected and serialization_failure.
+PG_TRY_AGAIN = ("40P01", "40001")
 
 _KINDS = {
     "sqlite": "sqlite",
@@ -70,6 +88,10 @@ class DatabaseUnavailable(StateUnreadable):
     A StateUnreadable, so the entry point prints the fix and exits 1 instead
     of starting from defaults over the stored credentials.
     """
+
+
+class DatabaseTakenOver(Exception):
+    """A ROMarr that started later owns this database; nothing was written."""
 
 
 @dataclass(frozen=True)
@@ -258,14 +280,114 @@ def _require_mysql_tls(con, url: DatabaseURL) -> None:
                 f"asks for ssl-mode={url.option('ssl_mode')}") from None
 
 
+class Transaction:
+    """A cursor that takes the same SQL for every kind of database.
+
+    Statements are written with ``?`` for values and ``"name"`` for names.
+    """
+
+    def __init__(self, cursor, kind: str):
+        self.cursor = cursor
+        self.kind = kind
+        #: Whether anything but a read has been sent, so may have taken effect.
+        self.wrote = False
+
+    def _sql(self, sql: str, *, values: bool) -> str:
+        if self.kind == "mysql":
+            sql = sql.replace('"', "`")
+        if self.kind != "sqlite" and values:
+            sql = sql.replace("%", "%%").replace("?", "%s")
+        return sql
+
+    def execute(self, sql: str, values=()) -> int:
+        """Run one statement that changes something; the number of rows it changed."""
+        self.wrote = True
+        self._run(sql, values)
+        return self.cursor.rowcount
+
+    def many(self, sql: str, rows) -> None:
+        """Run one statement for each row of values."""
+        rows = list(rows)
+        if rows:
+            self.wrote = True
+            self.cursor.executemany(self._sql(sql, values=True), rows)
+
+    def rows(self, sql: str, values=()) -> list:
+        """Everything a SELECT returns."""
+        self._run(sql, values)
+        return list(self.cursor.fetchall())
+
+    def one(self, sql: str, values=()):
+        """The first row of a SELECT, or None."""
+        # All of it: SQLite keeps its read lock while rows are left.
+        return next(iter(self.rows(sql, values)), None)
+
+    def document(self, name: str, *, lock: bool = False) -> tuple[str, float] | None:
+        """A row of `romarr_state`: its text, and when it was written.
+
+        `lock` holds the row until the transaction ends. SQLite needs no such
+        thing: it lets only one transaction write at a time.
+        """
+        hold = " FOR UPDATE" if lock and self.kind != "sqlite" else ""
+        row = self.one(f'SELECT "body", "updated_at" FROM "{TABLE}" WHERE "id" = ?{hold}', (name,))
+        return (str(row[0]), float(row[1])) if row else None
+
+    def put_document(self, name: str, text: str) -> None:
+        """Insert or replace a row of `romarr_state`."""
+        update = ('ON DUPLICATE KEY UPDATE "body" = VALUES("body"), "updated_at" = VALUES("updated_at")'
+                  if self.kind == "mysql" else
+                  'ON CONFLICT ("id") DO UPDATE SET "body" = excluded."body", '
+                  '"updated_at" = excluded."updated_at"')
+        self.execute(f'INSERT INTO "{TABLE}" ("id", "body", "updated_at") VALUES (?, ?, ?) {update}',
+                     (name, text, time.time()))
+
+    def _run(self, sql: str, values) -> None:
+        if values:
+            self.cursor.execute(self._sql(sql, values=True), tuple(values))
+        else:
+            self.cursor.execute(self._sql(sql, values=False))
+
+
+def _from_driver(err: BaseException) -> bool:
+    """Whether a database driver raised this, rather than the code using it."""
+    return type(err).__module__.partition(".")[0] in (
+        "psycopg", "psycopg2", "pymysql", "MySQLdb", "sqlite3")
+
+
+def _asks_to_try_again(err: Exception) -> bool:
+    """A deadlock or a serialization failure: the server undid it all itself."""
+    if type(err).__module__.partition(".")[0] in ("pymysql", "MySQLdb"):
+        return err.args[:1] == (MYSQL_DEADLOCK,)
+    return (getattr(err, "sqlstate", None) or getattr(err, "pgcode", None)) in PG_TRY_AGAIN
+
+
 class StateDatabase:
-    """One JSON document, stored and replaced as a single database row."""
+    """The database `ROMARR_DATABASE_URL` names, and who may write to it.
+
+    `read` and `write` keep the state as one JSON document. `query` and `run`
+    are for the tables (see `state_tables.py`); they reuse connections.
+    """
+
+    #: Connections in use at once, how many are kept open between uses, and
+    #: for how many seconds. A firewall may forget an idle connection without
+    #: telling either end, commonly after minutes.
+    MAX_CONNECTIONS = 8
+    IDLE_CONNECTIONS = 3
+    IDLE_SECONDS = 30
 
     def __init__(self, url: DatabaseURL, *, connect=None):
         self.url = url
         self._lock = threading.Lock()
+        self._idle: list[tuple[Any, float]] = []
+        self._slots = threading.BoundedSemaphore(self.MAX_CONNECTIONS)
         self._connect_override = connect
         self._param = "?" if url.kind == "sqlite" else "%s"
+        # What this instance signs the owner row with, once it has claimed.
+        self._signature = ""
+        self._claimed = False
+        # Files that stand for tables are being written for the last time.
+        # What changes from now on writes them again (`MovedFile.changed`).
+        self.stopping = False
         self._ensure_table()
 
     # -- connection ---------------------------------------------------------
@@ -276,12 +398,18 @@ class StateDatabase:
         url = self.url
         if url.kind == "sqlite":
             Path(url.path).parent.mkdir(parents=True, exist_ok=True)
-            return sqlite3.connect(url.path, timeout=30)
+            # Reused by whichever thread needs one next, never by two at once.
+            return sqlite3.connect(url.path, timeout=30, check_same_thread=False)
         module_name, module = _driver(url.kind)
         try:
             if url.kind == "postgresql":
                 kwargs = {"host": url.host, "dbname": url.name, "user": url.user or None,
-                          "password": url.password or None, "connect_timeout": 10}
+                          "password": url.password or None, "connect_timeout": 10,
+                          "client_encoding": "utf8",
+                          # Give up on a server that stopped answering, rather
+                          # than wait for hours with the state locked.
+                          "keepalives_idle": 20, "keepalives_interval": 5, "keepalives_count": 3,
+                          "tcp_user_timeout": 30_000}
                 if url.port:
                     kwargs["port"] = url.port
                 # libpq keywords, passed as given: libpq itself enforces them.
@@ -289,7 +417,9 @@ class StateDatabase:
                 return module.connect(**{k: v for k, v in kwargs.items() if v is not None})
             kwargs = {"host": url.host, "user": url.user, "password": url.password,
                       "database" if module_name == "pymysql" else "db": url.name,
-                      "connect_timeout": 10, "charset": "utf8mb4"}
+                      "connect_timeout": 10, "charset": "utf8mb4",
+                      # Longer than the server lets one wait for a lock (50 s).
+                      "read_timeout": 60, "write_timeout": 60}
             if url.port:
                 kwargs["port"] = url.port
             kwargs.update(_mysql_tls_kwargs(url, module_name))
@@ -313,36 +443,49 @@ class StateDatabase:
                f"updated_at DOUBLE PRECISION NOT NULL)")
         if self.url.kind == "sqlite":
             sql = sql.replace("DOUBLE PRECISION", "REAL")
-        con = self._connect()
         try:
-            cur = con.cursor()
-            cur.execute(sql)
-            con.commit()
-        finally:
-            con.close()
+            self._transaction(lambda cur: cur.execute(sql))
+        except DatabaseUnavailable:
+            raise
+        except Exception:  # noqa: BLE001 - drivers share no base class
+            # On PostgreSQL two of these at once can collide in spite of IF
+            # NOT EXISTS. By now the other one has made the table.
+            self._transaction(lambda cur: cur.execute(sql))
 
     # -- the document -------------------------------------------------------
 
     def read(self) -> str | None:
         """The stored JSON text, or None when nothing has been saved yet."""
-        p = self._param
         with self._lock:
             con = self._connect()
             try:
-                cur = con.cursor()
-                cur.execute(f"SELECT body FROM {TABLE} WHERE id = {p}", (ROW_ID,))
-                row = cur.fetchone()
+                return self._get(con.cursor(), ROW_ID)
             finally:
                 con.close()
-        if row is None:
+
+    def _get(self, cur, row_id: str, *, lock: bool = False, share: bool = False) -> str | None:
+        """One row's text. `lock` holds the row until the transaction ends.
+
+        `share` only keeps others from changing it, so writers that check the
+        same row do not wait for each other.
+        """
+        hold = ""
+        if self.url.kind != "sqlite":
+            if lock:
+                hold = " FOR UPDATE"
+            elif share:
+                hold = " LOCK IN SHARE MODE" if self.url.kind == "mysql" else " FOR SHARE"
+        cur.execute(f"SELECT body FROM {TABLE} WHERE id = {self._param}{hold}", (row_id,))
+        rows = cur.fetchall()
+        if not rows:
             return None
-        body = row[0]
+        body = rows[0][0]
         if isinstance(body, (bytes, bytearray, memoryview)):
             body = bytes(body).decode("utf-8")
         return str(body)
 
-    def write(self, text: str) -> None:
-        """Replace the stored document in one transaction."""
+    def _put(self, cur, row_id: str, text: str) -> None:
+        """Insert or replace one row."""
         p = self._param
         if self.url.kind == "mysql":
             sql = (f"INSERT INTO {TABLE} (id, body, updated_at) VALUES ({p}, {p}, {p}) "
@@ -351,12 +494,249 @@ class StateDatabase:
             sql = (f"INSERT INTO {TABLE} (id, body, updated_at) VALUES ({p}, {p}, {p}) "
                    "ON CONFLICT (id) DO UPDATE SET body = excluded.body, "
                    "updated_at = excluded.updated_at")
+        cur.execute(sql, (row_id, text, time.time()))
+
+    CLAIM_ATTEMPTS = 6
+
+    #: The database this process has claimed and is still starting on; one
+    #: process runs one ROMarr.
+    _starting: StateDatabase | None = None
+
+    @classmethod
+    def start_finished(cls) -> None:
+        """ROMarr is about to serve: it no longer gives the database back."""
+        cls._end_start("settle", StateDatabase._settle)
+
+    @classmethod
+    def start_failed(cls) -> None:
+        """Give the database back when ROMarr claimed it and then could not start.
+
+        Otherwise an update that fails to start would leave the version still
+        running unable to save. Does nothing once the start has finished.
+        """
+        cls._end_start("give back", StateDatabase._withdraw)
+
+    @classmethod
+    def _end_start(cls, what: str, change) -> None:
+        database, cls._starting = cls._starting, None
+        if database is None:
+            return
+        try:
+            database._transaction(lambda cur: change(database, cur))
+        except Exception as err:  # noqa: BLE001 - it must not hide or cause a start-up error
+            log.warning("could not %s %s: %s", what, describe(database.url), type(err).__name__)
+
+    # The owner row lists the signatures of the instances that claimed the
+    # database, oldest first; the last one owns it. An instance that fails to
+    # start takes out its own, wherever it is, so whichever is left last owns
+    # the database again, however many starts overlapped.
+
+    def _signers(self, cur) -> list[str]:
+        """The owner row's signatures, holding the row until the transaction ends."""
+        return (self._get(cur, OWNER_ID, lock=True) or "").split()
+
+    def _settle(self, cur) -> None:
+        """Forget the instances this one replaced: it is running now."""
+        signers = self._signers(cur)
+        if self._signature in signers:
+            self._put(cur, OWNER_ID, " ".join(signers[signers.index(self._signature):]))
+
+    def _withdraw(self, cur) -> None:
+        """Take this instance's signature out. Its own later writes are refused."""
+        self._put(cur, OWNER_ID, " ".join(s for s in self._signers(cur) if s != self._signature))
+
+    def _add_owner_row(self, cur) -> None:
+        """Add an unsigned owner row unless there is one.
+
+        Two first claims then wait for each other on it. With no row to hold,
+        each would miss the other's signature.
+        """
+        p = self._param
+        insert, otherwise = (("INSERT IGNORE", "") if self.url.kind == "mysql"
+                             else ("INSERT", " ON CONFLICT (id) DO NOTHING"))
+        cur.execute(f"{insert} INTO {TABLE} (id, body, updated_at) "
+                    f"VALUES ({p}, {p}, {p}){otherwise}", (OWNER_ID, "", time.time()))
+
+    def claim(self, seed: str | None = None) -> str | None:
+        """Become the instance that may write here; return the stored document.
+
+        A write under way in the previous owner finishes first, so what comes
+        back is the last thing it saved. `seed` is stored, in the same
+        transaction, only where nothing has been saved yet. Claiming again
+        only reads, so a later claim by another instance stands.
+        """
+        # Known before the commit, not after it: when the connection drops
+        # while committing, the claim may stand and must still be given back.
+        self._signature = self._signature or uuid.uuid4().hex
+        StateDatabase._starting = self
+
+        def take(cur):
+            self._add_owner_row(cur)
+            signers = self._signers(cur)
+            # Gone from the list after a claim that stood: a later instance
+            # has started and forgotten this one. It stays the owner.
+            if self._signature not in signers and not self._claimed:
+                signers.append(self._signature)
+                self._put(cur, OWNER_ID, " ".join(signers))
+            text = self._get(cur, ROW_ID)
+            if text is None and seed is not None:
+                self._put(cur, ROW_ID, seed)
+                return seed
+            return text
+
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                text = self._transaction(take)
+                self._claimed = True
+                return text
+            except Exception as err:
+                # Two claims adding the row at once can block each other on
+                # MariaDB. The server ends one and asks for it to be run again.
+                deadlock = self.url.kind == "mysql" and err.args[:1] == (MYSQL_DEADLOCK,)
+                if not deadlock or attempt == self.CLAIM_ATTEMPTS:
+                    raise
+                time.sleep(0.05 * attempt)
+
+    def owned(self) -> bool:
+        """Whether this instance is still the one that may write."""
+        with self._lock:
+            con = self._connect()
+            try:
+                signers = (self._get(con.cursor(), OWNER_ID) or "").split()
+            finally:
+                con.close()
+        return signers[-1:] == [self._signature]
+
+    def write(self, text: str) -> None:
+        """Replace the stored document in one transaction.
+
+        Raises DatabaseTakenOver, changing nothing, once another ROMarr has
+        claimed the database this one had claimed.
+        """
+        def replace(cur):
+            if self._signature and self._signers(cur)[-1:] != [self._signature]:
+                raise DatabaseTakenOver(describe(self.url))
+            self._put(cur, ROW_ID, text)
+
+        self._transaction(replace)
+
+    # -- tables --------------------------------------------------------------
+
+    def query(self, work):
+        """Run `work(transaction)`, which only reads, and return what it returns."""
+        return self._with_connection(work, end="rollback")
+
+    def run(self, work):
+        """Run `work(transaction)` in one transaction, as the database's owner.
+
+        Raises DatabaseTakenOver, changing nothing, once another ROMarr has
+        claimed the database. `work` may be called again when the server asks
+        for that, so it must not change anything but the database.
+        """
+        def as_owner(tx):
+            signers = (self._get(tx.cursor, OWNER_ID, share=True) or "").split()
+            if signers[-1:] != [self._signature]:
+                raise DatabaseTakenOver(describe(self.url))
+            return work(tx)
+
+        # SQLite has no row locks: take the write lock up front.
+        begin = "BEGIN IMMEDIATE" if self.url.kind == "sqlite" else ""
+        for attempt in range(1, self.CLAIM_ATTEMPTS + 1):
+            try:
+                return self._with_connection(as_owner, begin=begin, end="commit")
+            except Exception as err:
+                if attempt == self.CLAIM_ATTEMPTS or not _asks_to_try_again(err):
+                    raise
+                time.sleep(0.05 * attempt)
+
+    def _with_connection(self, work, *, begin: str = "", end: str):
+        """Run `work` in one transaction on an idle connection, or a new one.
+
+        An idle connection may have died since it was last used (a restarted
+        server). If nothing was written yet, that shows on the first
+        statement, and the work is run again on a new connection.
+        """
+        with self._slots:
+            with self._lock:
+                con, since = self._idle.pop() if self._idle else (None, 0.0)
+            if con is not None and time.monotonic() - since > self.IDLE_SECONDS:
+                self._discard(con)
+                self.close()                    # the others are as old or older
+                con = None
+            reused = con is not None
+            while True:
+                if con is None:
+                    con = self._connect()
+                tx = None
+                try:
+                    tx = Transaction(con.cursor(), self.url.kind)
+                    if begin:
+                        tx.cursor.execute(begin)
+                    result = work(tx)
+                    getattr(con, end)()
+                except BaseException as err:
+                    self._discard(con)
+                    if (reused and self.url.kind != "sqlite" and _from_driver(err)
+                            and not (tx and tx.wrote)):
+                        self.close()        # the others are as old
+                        con, reused = None, False
+                        continue
+                    raise
+                with self._lock:
+                    if len(self._idle) < self.IDLE_CONNECTIONS:
+                        self._idle.append((con, time.monotonic()))
+                        con = None
+                if con is not None:
+                    self._discard(con)
+                return result
+
+    @staticmethod
+    def _discard(con) -> None:
+        """Close a connection, whatever state it is in; that undoes what is unfinished.
+
+        No ROLLBACK first: on a dead connection the driver would wait for the answer.
+        """
+        with suppress(Exception):
+            con.close()
+
+    def holds_any_text(self) -> bool:
+        """Whether text columns take every character.
+
+        A PostgreSQL database created with an encoding such as LATIN1 does
+        not. (SQL_ASCII stores the UTF-8 it is sent.)
+        """
+        if self.url.kind != "postgresql":
+            return True
+        return self.query(lambda tx: tx.one("SHOW server_encoding"))[0] in ("UTF8", "SQL_ASCII")
+
+    def largest_value(self) -> int | None:
+        """The most bytes one statement may carry, or None when there is no such limit."""
+        if self.url.kind != "mysql":
+            return None
+        return int(self.query(lambda tx: tx.one("SELECT @@max_allowed_packet"))[0])
+
+    def close(self) -> None:
+        """Close the idle connections; the next use opens a new one."""
+        with self._lock:
+            idle, self._idle = self._idle, []
+        for con, _ in idle:
+            self._discard(con)
+
+    def _transaction(self, work):
+        """Run `work(cursor)` in one transaction and return what it returns."""
         with self._lock:
             con = self._connect()
             try:
                 cur = con.cursor()
-                cur.execute(sql, (ROW_ID, text, time.time()))
+                if self.url.kind == "sqlite":
+                    # SQLite has no row locks: take the write lock up front, so
+                    # nothing changes between a check and the write after it.
+                    cur.execute("BEGIN IMMEDIATE")
+                result = work(cur)
                 con.commit()
+                return result
             except Exception:
                 try:
                     con.rollback()

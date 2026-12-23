@@ -445,8 +445,14 @@ def apply_pr(service, body):
                 update_safety._cmd("git", "merge-base", "--is-ancestor", state["commit"], info["head"], cwd=state["repo"])
             except subprocess.CalledProcessError as exc:
                 raise ValueError("This PR diverges from your build. Use a separate preview build; local commits were preserved") from exc
-            with service.store.path.open("rb") as source:
-                raw = source.read(16 * 1024 * 1024 + 1)
+            if service.store.database is not None:
+                if getattr(service.store, "state_crypto", None) is not None:
+                    raise ValueError("Encrypted database state cannot be backed up automatically for a preview; export it first")
+                # The file is only what was there before the move.
+                raw = service.store.document_text().encode()
+            else:
+                with service.store.path.open("rb") as source:
+                    raw = source.read(16 * 1024 * 1024 + 1)
             if len(raw) > 16 * 1024 * 1024:
                 raise ValueError("Configuration is too large for an automatic preview backup; export it first")
             if not isinstance(json.loads(raw), dict):

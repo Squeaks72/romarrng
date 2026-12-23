@@ -5,12 +5,11 @@ asked for, what happened to it, and how you configured the thing. ROMarr kept
 all of it in memory, so a restart lost your history and your settings -- which
 is the difference between a tool and a demo.
 
-This is a JSON file with a lock rather than a database, and that is a
-deliberate ceiling rather than an oversight: the entire working set is a few
-thousand events, and an *arr that needs a database daemon to file ROMs is
-harder to install than the thing it automates. If this ever outgrows a file,
-the shape here (load / mutate / save under one lock) is the same shape SQLite
-would want.
+This is a JSON file with a lock unless someone asks for a database, and that
+is deliberate: the entire working set is a few thousand events, and an *arr
+that needs a database daemon to file ROMs is harder to install than the thing
+it automates. With `ROMARR_DATABASE_URL` the same state, changed the same way
+(load / mutate / save under one lock), is in tables; see state_tables.py.
 
 Writes are atomic -- written to a sibling temp file and renamed -- because the
 alternative is that a crash mid-write leaves a truncated JSON file and the
@@ -19,6 +18,7 @@ service will not start again.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 
 import copy
@@ -28,10 +28,12 @@ import os
 import stat
 import tempfile
 import threading
+import unicodedata
+import uuid
 from dataclasses import asdict, dataclass, field, fields as dataclass_fields, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from .platforms import by_slug, resolve
 
@@ -82,6 +84,22 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def title_key(value: Any) -> str:
+    """Compare titles across punctuation and Latin accents, never across scripts.
+
+    Pokémon and Pokemon are one game; ガ and カ are different words, so
+    only Latin letters lose their combining marks. The history table is
+    searched by this: a change here needs a schema step that fills it again.
+    """
+    folded = []
+    for char in unicodedata.normalize("NFKC", str(value or "")).casefold():
+        if char.isascii() or not unicodedata.name(char, "").startswith("LATIN"):
+            folded.append(char)
+        else:
+            folded.append(unicodedata.normalize("NFKD", char)[0])
+    return "".join(c for c in folded if c.isalnum())
+
+
 def _rows(raw: Any, cls: type) -> list:
     """Rebuild stored dicts into dataclasses, ignoring fields we do not know.
 
@@ -112,6 +130,10 @@ class Event:
     library: str = ""
     at: str = field(default_factory=now_iso)
     patch: dict = field(default_factory=dict)
+
+    # Its row in the history table, once it has one (state_tables.py).
+    row_id: ClassVar[int] = 0
+    row_saved: ClassVar[bool] = False
 
 
 @dataclass
@@ -170,6 +192,8 @@ class QueueItem:
     # not, and blocklisting a release because the operator has not set up a
     # client yet would punish the release for somebody else's mistake.
     release_fault: bool = False
+    # The download itself completed; what it holds is of no use here.
+    download_complete: bool = False
     # Set once this row's release has been blocklisted, so the sweep that
     # retires dead downloads never does it twice.
     blocklisted: bool = False
@@ -218,6 +242,14 @@ class QueueItem:
     # the queue after a set time (#548). Empty on rows imported before this
     # field existed; those age from `at`.
     imported_at: str = ""
+    # What the Queue page and the API name this row by. A position is not a
+    # name: a sweep that drops an earlier row moves every later one. Rows
+    # stored before this field existed are given one when they are loaded.
+    # Not part of what makes two rows equal.
+    id: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        self.id = str(self.id or "") or uuid.uuid4().hex
 
 
 @dataclass
@@ -565,11 +597,28 @@ class SwitchCompressionJob:
     library_id: str = ""
 
 
+def _with_queue_ids(raw: Any) -> Any:
+    """Stored queue rows, each with an id.
+
+    One written before rows had ids gets the same id every time the same file
+    is read, so it holds across a restart without writing at start-up.
+    """
+    if not isinstance(raw, list):
+        return raw
+    return [{**row, "id": uuid.uuid5(uuid.NAMESPACE_OID, json.dumps(
+                [at, *(str(row.get(k)) for k in ("game", "platform", "release", "at"))])).hex}
+            if isinstance(row, dict) and not row.get("id") else row
+            for at, row in enumerate(raw)]
+
+
 class Store:
     """Everything ROMarr remembers."""
 
     # Past this the history file grows without bound and nobody reads the tail.
     MAX_EVENTS = 2000
+    # The most events one read returns where the state is in tables, which
+    # keep all of them.
+    HISTORY_LIMIT = 10_000
 
     # The queue is live state, not a log: rows leave it when they import or
     # are cleared. The cap defaults to 500 and is configurable via settings
@@ -698,15 +747,34 @@ class Store:
         # ROMarr to wait. Not a setting: never shown or changed through the
         # config API.
         self.indexer_backoff: dict[str, Any] = {}
+        # Another ROMarr has claimed the database since: nothing is saved.
+        self.taken_over = False
+        # The last save has been made. One after it also writes what an older
+        # version would read, or that would lack the change.
+        self._stopping = False
+        # In a database the state is in tables, unless it is encrypted: that
+        # seals it as one document.
+        self.tables = None
+        if self.database is not None and self.state_crypto is None:
+            from .state_tables import StateTables
+            if self._reads(self.database.holds_any_text):
+                self.tables = StateTables(self.database)
+            else:
+                log.warning("The state database does not use UTF-8, so the state stays one document "
+                            "there. Create it with ENCODING 'UTF8' to have it in tables.")
         self.load()
 
     # -- persistence -------------------------------------------------------
 
     def _database_text(self) -> str | None:
+        return self._reads(self.database.read)
+
+    @staticmethod
+    def _reads(read):
         """Read the database without adopting defaults on a connection error."""
         from .state_db import DatabaseUnavailable
         try:
-            return self.database.read()
+            return read()
         except DatabaseUnavailable:
             raise
         except Exception as err:  # noqa: BLE001 - drivers share no base class
@@ -714,6 +782,54 @@ class Store:
                 f"the state database could not be read ({type(err).__name__}); "
                 "starting from defaults would overwrite it. Fix the database "
                 "connection and start ROMarr again.") from None
+
+    def _claim_database(self, text: str | None, *, seed: bool) -> bool:
+        """Take over as the instance that writes here, now `text` is known good.
+
+        Never sooner: an instance that cannot read the state (a wrong key, a
+        damaged document) must not stop the one that is using it. With `seed`,
+        `text` came from the state file and fills a database that holds
+        nothing: here as the document, with tables in `copy_in`. False when
+        the previous owner saved after `text` was read.
+        """
+        if self.tables is not None and seed:
+            text = seed = None
+        try:
+            stored = self.database.claim(text if seed else None)
+        except Exception as err:  # noqa: BLE001 - drivers share no base class
+            raise StateUnreadable(
+                f"the state database could not be claimed ({type(err).__name__}). "
+                "Check that its user may write to it and start ROMarr again.") from None
+        return stored == text
+
+    def _note_taken_over(self) -> None:
+        """Remember, and say once, that another ROMarr owns the database."""
+        if not self.taken_over:
+            from .state_db import describe
+            log.error("Another ROMarr started with the same state database, %s. This one no longer "
+                      "saves anything and has stopped its scheduled work. Stop one of them, or give "
+                      "each its own database.", describe(self.database.url))
+        self.taken_over = True
+
+    def replaced(self) -> bool:
+        """Ask the database whether another ROMarr has taken it over.
+
+        A database that does not answer changes nothing: that is an outage,
+        not a new owner.
+        """
+        if self.database is not None:
+            try:
+                owned = self.database.owned()
+            except Exception as err:  # noqa: BLE001 - drivers share no base class
+                log.debug("could not check who owns the state database: %s", type(err).__name__)
+                return self.taken_over
+            if owned:
+                if self.taken_over and self.tables is not None:
+                    self.tables.was_away()
+                self.taken_over = False
+            else:
+                self._note_taken_over()
+        return self.taken_over
 
     def _file_text(self) -> str | None:
         """Read state without adopting a symlink, hardlink or special file in protected mode."""
@@ -740,14 +856,46 @@ class Store:
         text = self._file_text()
         return text, text is not None and self.database is not None
 
+    def _to_database(self, write) -> None:
+        """Run `write`, turning every way it can fail into an OSError.
+
+        `write` returns False when it had nothing to write, which says
+        nothing about who owns the database.
+        """
+        from .state_db import DatabaseTakenOver
+        try:
+            wrote = write()
+        except DatabaseTakenOver:
+            self._note_taken_over()
+            raise OSError("another ROMarr has taken over the state database") from None
+        except Exception as err:  # noqa: BLE001 - drivers share no base class
+            raise OSError(f"state database write failed: {type(err).__name__}") from None
+        if wrote is not False:
+            self.taken_over = False
+
+    def close(self) -> None:
+        """The last save, on an orderly stop. An older ROMarr could carry on from it."""
+        if self.database is None:
+            return
+        with self._lock:
+            self._stopping = self.database.stopping = True
+            try:
+                if self.tables is not None:
+                    self._to_database(lambda: self.tables.last_save(self))
+            except OSError as err:
+                log.error("The last save, with what an older version would read, failed: %s", err)
+            for moved in getattr(self.tables, "files", ()):
+                try:
+                    self._to_database(moved.leave)
+                except OSError as err:
+                    log.error("Could not write %s for use without the database: %s", moved.path.name, err)
+            self.database.close()
+
     def _write_state(self, document: str | dict, *, sync: bool = False) -> None:
         """Replace persisted state atomically; never stage plaintext when protected."""
         if self.database is not None:
-            try:
-                text = json.dumps(document, indent=1) if isinstance(document, dict) else document
-                self.database.write(text)
-            except Exception as err:  # noqa: BLE001 - drivers share no base class
-                raise OSError(f"state database write failed: {type(err).__name__}") from None
+            text = json.dumps(document, indent=1) if isinstance(document, dict) else document
+            self._to_database(lambda: self.database.write(text))
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".romarr-", suffix=".tmp")
@@ -792,6 +940,49 @@ class Store:
             return text
 
     def load(self) -> None:
+        """Read the state, first moving it into the database's tables when it is not there yet."""
+        if self.tables is None:
+            return self._load_document()
+        # Each way ends by asking again, now that the database is claimed: its
+        # previous owner may have saved, or moved the state in, a moment ago.
+        while True:
+            if self.tables.in_use():
+                self._load_tables()
+                if self.tables.unchanged() and self.tables.in_use():
+                    return None
+            else:
+                self._load_document()
+                if not self.tables.in_use():
+                    return self.tables.copy_in(self)
+
+    def _load_tables(self) -> None:
+        """Read the state from the tables and take the database over."""
+        from .state_tables import with_ids
+        state = self.tables.load(self.MAX_EVENTS)
+        self._adopt(state, with_ids(state))
+        # Only now that it is known to be readable.
+        self._claim_database(None, seed=False)
+        self.tables.upgrade()
+
+    def _adopt(self, raw: dict, events: list[Event] | None = None) -> None:
+        """Make a state document's content the state in memory."""
+        with self._lock:
+            settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
+            for key in normalize_legacy_update_toggles(settings):
+                log.warning("Invalid stored setting %s; disabled it", key)
+            events = _rows(raw.get("events"), Event) if events is None else events
+            wanted = _rows(raw.get("wanted"), WantedItem)
+            queue = _rows(_with_queue_ids(raw.get("queue")), QueueItem)
+            switch = {job.source: job
+                      for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
+            backoff = raw.get("indexer_backoff")
+            self.settings, self.events, self.wanted, self.queue = settings, events, wanted, queue
+            self._switch_compression = switch
+            self.indexer_backoff = {
+                name: row for name, row in (backoff if isinstance(backoff, dict) else {}).items()
+                if isinstance(row, dict)}
+
+    def _load_document(self) -> None:
         """Load authenticated state or deliberately migrate one validated local JSON file."""
         from .state_crypto import StateCryptoError
         try:
@@ -803,13 +994,26 @@ class Store:
                 "leave the install unclaimed. Fix the ownership or permissions and "
                 "start ROMarr again."
             ) from None
+        if self.state_crypto is not None and self.database is not None and self._reads(
+                lambda: self.database.query(lambda tx: tx.document("tables"))):
+            raise StateUnreadable(
+                "This database holds ROMarr's state unencrypted, in tables, and ROMarr will not "
+                "encrypt it in place. Use a fresh database and an authenticated encrypted JSON "
+                "snapshot; old databases and their backups may retain plaintext.")
         if text is None:
+            if self.database is not None and not self._claim_database(None, seed=False):
+                self.load()
             return
         try:
             raw = json.loads(text)
         except json.JSONDecodeError as err:
             if self.state_crypto is not None or text.lstrip().startswith('["romarr-state-'):
                 raise StateUnreadable("Stored ROMarr state is damaged; restore an intact backup.") from None
+            if self.database is not None:
+                raise StateUnreadable(
+                    f"The state in {self.path if seed_db else 'the state database'} is not valid JSON "
+                    f"({err}). Starting from defaults would overwrite it. Restore an intact copy and "
+                    "start ROMarr again.") from None
             # Preserve the existing recovery behaviour for legacy plaintext installations.
             log.warning("could not read %s (%s); starting from defaults", self.path, err)
             return
@@ -837,32 +1041,31 @@ class Store:
                                         and not isinstance(raw.get("settings"), dict)):
             raise StateUnreadable("Stored ROMarr state does not have a valid settings document.")
         with self._lock:
-            settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
-            for key in normalize_legacy_update_toggles(settings):
-                log.warning("Invalid stored setting %s; disabled it", key)
-            events = _rows(raw.get("events"), Event)
-            wanted = _rows(raw.get("wanted"), WantedItem)
-            queue = _rows(raw.get("queue"), QueueItem)
-            switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
-            backoff = raw.get("indexer_backoff")
-            if migrate or seed_db:
+            self._adopt(raw)
+            if self.database is not None:
+                # Only now that every row has been read: state that cannot be
+                # used must not be copied in or stop the instance using it.
+                if not self._claim_database(text, seed=seed_db):
+                    self._load_document()
+                    return
+                if seed_db and self.tables is None:
+                    log.warning("Copied validated state into the database; the original file is retained.")
+            if migrate:
                 try:
-                    stored = json.dumps(self.state_crypto.seal(text)) if migrate else text
-                    self._write_state(stored, sync=migrate)
+                    self._write_state(json.dumps(self.state_crypto.seal(text)), sync=True)
                 except (OSError, StateCryptoError):
                     raise StateUnreadable("State conversion could not be committed; check storage before starting ROMarr again.") from None
-                if migrate:
-                    log.warning("Encrypted the local state file. Secure or retire older plaintext backups separately.")
-                else:
-                    log.warning("Copied validated state into the database; the original file is retained.")
-            self.settings, self.events, self.wanted, self.queue = settings, events, wanted, queue
-            self._switch_compression = switch
-            self.indexer_backoff = backoff if isinstance(backoff, dict) else {}
+                log.warning("Encrypted the local state file. Secure or retire older plaintext backups separately.")
 
-    def save(self, *, raise_on_error: bool = False) -> None:
-        """Write a snapshot atomically while holding the Store lock."""
+    def document_text(self) -> str:
+        """The state as `romarr.json` would hold it now."""
         with self._lock:
-            payload = {
+            return json.dumps(self.document(), indent=1)
+
+    def document(self) -> dict:
+        """The state as one JSON document. Its parts are the live ones, not copies."""
+        with self._lock:
+            out = {
                 "settings": self.settings,
                 "events": [asdict(e) for e in self.events[-self.MAX_EVENTS:]],
                 "wanted": [asdict(w) for w in self.wanted],
@@ -870,8 +1073,23 @@ class Store:
                 "switch_compression": [asdict(j) for j in self._switch_compression.values()],
             }
             if self.indexer_backoff:
-                payload["indexer_backoff"] = self.indexer_backoff
+                out["indexer_backoff"] = self.indexer_backoff
+            return out
+
+    def save(self, *, raise_on_error: bool = False) -> None:
+        """Write the state atomically while holding the Store lock.
+
+        To the file, or to the database as one document, or only the rows that
+        changed when the state is in tables.
+        """
+        with self._lock:
             try:
+                if self.tables is not None:
+                    # A job or request may still finish after the last save.
+                    write = self.tables.last_save if self._stopping else self.tables.save
+                    self._to_database(lambda: write(self))
+                    return
+                payload = self.document()
                 document = (json.dumps(self.state_crypto.seal(json.dumps(payload, indent=1)))
                             if self.state_crypto is not None else payload)
                 self._write_state(document, sync=self.state_crypto is not None)
@@ -993,34 +1211,79 @@ class Store:
 
     def record(self, event: Event, *, durable: bool = False) -> Event:
         with self._lock:
-            previous = self.events[:] if durable else None
             self.events.append(event)
-            if len(self.events) > self.MAX_EVENTS:
-                del self.events[: len(self.events) - self.MAX_EVENTS]
             if durable:
                 try:
                     self.save(raise_on_error=True)
                 except OSError:
-                    self.events[:] = previous
+                    # Not a copy from before: the save may have added what it found in the database.
+                    self.events[:] = [e for e in self.events if e is not event]
                     raise
+            if len(self.events) > self.MAX_EVENTS:
+                del self.events[: len(self.events) - self.MAX_EVENTS]
+            if durable:
                 return event
         self.save()
         return event
 
-    def history(self, limit: int = 100, kind: str = "") -> list[dict]:
+    def history(self, limit: int = 100, kind: str = "", *, platform: str = "", title: str = "",
+                patch_base: str = "") -> list[dict]:
+        """Events, newest first: one kind, one platform, one game (by `title_key`), or all.
+
+        Memory holds the newest `MAX_EVENTS`. Older ones exist only where the
+        state is in tables, and are read when the newest are not enough.
+        """
+        limit = min(limit, self.HISTORY_LIMIT) if limit > 0 else self.MAX_EVENTS
+        wanted = title_key(title)
+        found = []
         with self._lock:
-            items = [e for e in self.events if not kind or e.kind == kind]
-            return [asdict(e) for e in reversed(items[-limit:])]
+            for event in reversed(self.events):
+                if len(found) >= limit:
+                    break
+                if ((not kind or event.kind == kind)
+                        and (not platform or event.platform == platform)
+                        and (not title or title_key(event.game) == wanted)
+                        and (not patch_base or str((event.patch or {}).get("base_id")) == patch_base)):
+                    found.append(asdict(event))
+            before = self._before_memory()
+        if before is None or len(found) >= limit:
+            return found
+        try:
+            older = self.tables.older_history(limit - len(found), kind=kind, platform=platform,
+                                              title=title, patch_base=patch_base, before=before)
+        except Exception as err:  # noqa: BLE001 - drivers share no base class
+            log.warning("could not read older history: %s", type(err).__name__)
+            return found
+        return found + [asdict(event) for event in _rows(older, Event)]
+
+    def _before_memory(self) -> int | None:
+        """The id every event that is only in the table is below; None when there are none."""
+        first = next((e.row_id for e in self.events if e.row_id), 0)
+        return first if self.tables is not None and first > 1 else None
+
+    def history_counts(self) -> list[tuple[str, str, str, int]]:
+        """How many events there are of each kind, platform and indexer."""
+        with self._lock:
+            counts = Counter((e.kind, e.platform, e.indexer) for e in self.events)
+            before = self._before_memory()
+        if before is not None:
+            try:
+                for kind, platform, indexer, count in self.tables.older_counts(before):
+                    counts[kind, platform, indexer] += count
+            except Exception as err:  # noqa: BLE001 - drivers share no base class
+                log.warning("could not count older history: %s", type(err).__name__)
+        return [(*key, count) for key, count in counts.items()]
 
     # -- wanted ------------------------------------------------------------
 
     def want(self, game: str, platform: str, monitored: bool = True,
-             parts=None, *, durable: bool = False) -> WantedItem:
+             parts=None, *, parts_if_new=None, durable: bool = False) -> WantedItem:
         """Add to Wanted, or return the existing entry.
 
         Requesting the same game twice is a retry, not a second entry.
         `parts` (validated by the caller) replaces the package parts the entry
         wants; None leaves them as they are. The game alone is stored empty.
+        `parts_if_new` is what an entry that does not exist yet asks for.
         Durable callers roll back the change if it cannot be saved.
         """
         stored = None if parts is None else ([] if tuple(parts) == ("base",) else list(parts))
@@ -1032,9 +1295,11 @@ class Store:
                     self.save(raise_on_error=True)
                 return item
             previous_parts = item.parts if item is not None else None
+            if stored is None:
+                stored = list(parts_if_new or [])
             if item is None:
                 item = WantedItem(game=game, platform=platform, monitored=monitored,
-                                  parts=stored or [])
+                                  parts=stored)
                 self.wanted.append(item)
             else:
                 item.parts = stored
@@ -1050,6 +1315,11 @@ class Store:
                 return item
         self.save()
         return item
+
+    def wants(self, game: str, platform: str) -> bool:
+        """Whether a game is on Wanted for a platform."""
+        with self._lock:
+            return any(w.game.lower() == game.lower() and w.platform == platform for w in self.wanted)
 
     def settle_parts(self, game: str, platform: str, missing, monitored: bool = True) -> None:
         """Leave exactly the `missing` package parts of a game on Wanted, in one change.
@@ -1189,20 +1459,48 @@ class Store:
                     and row.external_request_id == item.external_request_id)
 
         with self._lock:
-            # In the old row's place, so later rows keep their index and an
-            # action sent from a page drawn before this one hits its row.
+            # In the old row's place and under its id, so an action sent from
+            # a page drawn before this one still finds the game's row.
             at = next((i for i, row in enumerate(self.queue) if same(row)), None)
             if at is None:
                 self.queue.append(item)
             else:
+                item.id = self.queue[at].id
                 self.queue[at] = item
                 self.queue[at + 1:] = [row for row in self.queue[at + 1:] if not same(row)]
             self._trim_queue_locked()
         self.save()
         return item
 
+    def queue_row(self, row_id: str = "", index: int = -1) -> QueueItem | None:
+        """The row with this id or, for a caller that sent no id, at this position.
+
+        An id that is gone finds nothing. It never falls back to the position,
+        which by then may be another row's.
+        """
+        with self._lock:
+            if row_id:
+                return next((row for row in self.queue if row.id == row_id), None)
+            return self.queue[index] if 0 <= index < len(self.queue) else None
+
+    def remove_queue_rows(self, unwanted) -> int:
+        """Drop every queue row `unwanted(row)` is true for; return how many went.
+
+        Read and replaced under one lock. Filtering a copy and handing it to
+        `set_queue` lost any row a grab added in between, and a finished
+        download with no row is never imported.
+        """
+        with self._lock:
+            kept = [row for row in self.queue if not unwanted(row)]
+            removed = len(self.queue) - len(kept)
+            if removed:
+                self.queue = kept
+        if removed:
+            self.save()
+        return removed
+
     def set_queue(self, items) -> None:
-        """Replace the whole queue -- what remove, retry and clear do."""
+        """Replace the whole queue. To drop rows, use `remove_queue_rows`."""
         with self._lock:
             self.queue = list(items)
         self.save()

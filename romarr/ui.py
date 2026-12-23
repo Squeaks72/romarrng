@@ -2974,7 +2974,7 @@ RENDER.hub=async()=>{
     renderCompanion(++companionRenderToken).catch(()=>{});
   if(!current()||!showingCatalogue)return;
   const confined=hs.sandboxed===true;
-  const sandboxNote=hs.available===false ? '' :
+  const sandboxNote=(hs.available===false ? '' :
     (confined
       ? '<div class="panel-note" style="border-left:3px solid var(--ok)">'
         +'<b>Plugins run confined.</b> Each runs as its own subprocess with no '
@@ -2982,7 +2982,14 @@ RENDER.hub=async()=>{
         +'hosts it declared. It can still read files ROMarr can.</div>'
       : '<div class="panel-note panel-warn"><b>Plugins run with no '
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
-        +'can reach any host and read any file ROMarr can.</div>');
+        +'can reach any host and read any file ROMarr can.</div>'))
+    +'<div class="panel-note panel-warn" id="vimm-malware-advisory">'
+    +'<b>Active Security Advisory (Windows Users &mdash; Vimm&#39;s Lair):</b> '
+    +'Malicious fake Setup/Installer <code>.exe</code> files have been reported on Vimm&#39;s Lair downloads '
+    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Read Advisory &#8599;</a>). '
+    +'Never run unexpected executables from console ROM archives. ROMarr automatically blocks and deletes '
+    +'executables inside console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
+    +'<a href="#media">Media Management</a>.</div>';
     const acq=hs.acquisition||'';
     const browserSources=hs.browser_search_plugins||[];
     const interactiveSources=(hs.searchable_plugins||[]).filter(slug=>!browserSources.includes(slug));
@@ -4336,7 +4343,9 @@ RENDER.search=async()=>{
           ? `<a class="mini accent" href="${esc(r.play_url)}" target="_blank" rel="noopener noreferrer" title="Play instantly in browser">▶ Play Now</a>`
           : ''}${r.grabbable
           ? `<button data-grab="${esc(r.id)}" data-plat="${esc(r.platform||'')}">Grab</button>`
-          : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`}</div></td>
+          : (r.protocol==='browser'&&r.info_url&&/^https:\/\//i.test(String(r.info_url))
+            ? `<a class="mini accent" href="${esc(r.info_url)}" target="_blank" rel="noopener noreferrer" title="Requires your browser session on this site">Open Download ↗</a>`
+            : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`)}</div></td>
         </tr>`;
     const bestBanner=best?`<div class="best-match">
       <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
@@ -4764,6 +4773,21 @@ function wireGamePatches(d,current){
     finally{if(current())controls.forEach(control=>control.disabled=false);}
   };
 }
+// Add a game to Wanted from its page. A search waits on every indexer, so the
+// buttons lock and `status` shows progress until the answer arrives.
+async function addWanted(body,buttons,status,current){
+  buttons.forEach(button=>button.disabled=true);
+  if(body.search)status.innerHTML='<span class="update-check-icon" data-state="checking" aria-hidden="true" style="display:inline-block;vertical-align:-2px;margin-right:6px"></span><span class="help">Searching indexers…</span>';
+  const result=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(body)}).catch(()=>({ok:false,error:body.search?
+      'ROMarr did not answer. The search may still be running.':'Could not save'}));
+  refreshCounts();if(!current())return;
+  const message=result.ok?(result.search?.ok?'Download started':body.search?'No release yet; monitoring is on':'Saved to wishlist'):result.error||'Could not save';
+  toast(message);
+  if(result.ok){go(ROUTE_SPEC);return;}
+  status.textContent=message;
+  buttons.forEach(button=>button.disabled=false);
+}
 const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==='https:';
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
@@ -4815,7 +4839,8 @@ RENDER.game=async()=>{
       <span class="help" role="status"></span></span>
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
-    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
+    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button>
+    ${!d.in_library?'<span class="help" role="status" id="game-add-status"></span>':''}</div>
     <p class="help">${esc(it.summary||d.identity?.summary||'')}</p>
     ${metadataCredit(d.identity)}</div>
     ${d.tag_id?`<section class="card" id="game-tags" aria-labelledby="game-tags-title">
@@ -4921,12 +4946,8 @@ RENDER.game=async()=>{
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
   $('#game-search').onclick=()=>{go('search');$('#s-name').value=d.title;$('#s-plat').value=d.platform;$('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();};
-  const save=async(monitored,search)=>{
-    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({game:d.title,platform:d.platform,monitored,search})});
-    refreshCounts();if(!current())return;
-    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
-    go(ROUTE_SPEC);
-  };
+  const save=(monitored,search)=>addWanted({game:d.title,platform:d.platform,monitored,search},
+    [$('#game-add'),$('#game-wish')],$('#game-add-status'),current);
   $('#game-add')?.addEventListener('click',()=>save(true,true));
   $('#game-wish')?.addEventListener('click',()=>save(false,false));
   $('#game-monitor')?.addEventListener('click',async()=>{
@@ -4951,17 +4972,15 @@ function gameOtherPlatformsCard(d){
       <label class="help" for="game-other-plat" style="margin:0">Add on</label>
       <select id="game-other-plat">${choices.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
       <button class="btn ghost" id="game-other-add">Monitor and search</button>
-      <button class="btn ghost" id="game-other-wish">Save to wishlist</button></div>`:''}</div>`;
+      <button class="btn ghost" id="game-other-wish">Save to wishlist</button>
+      <span class="help" role="status" id="game-other-status"></span></div>`:''}</div>`;
 }
 function wireOtherPlatforms(d,current){
-  const add=async(monitored,search)=>{
-    const platform=$('#game-other-plat')?.value;
+  const add=(monitored,search)=>{
+    const select=$('#game-other-plat'), platform=select?.value;
     if(!platform)return;
-    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({game:d.title,platform,monitored,search})}).catch(()=>({ok:false}));
-    refreshCounts();if(!current())return;
-    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
-    if(r.ok)go(ROUTE_SPEC);
+    return addWanted({game:d.title,platform,monitored,search},
+      [select,$('#game-other-add'),$('#game-other-wish')],$('#game-other-status'),current);
   };
   $('#game-other-add')?.addEventListener('click',()=>add(true,true));
   $('#game-other-wish')?.addEventListener('click',()=>add(false,false));
@@ -10364,16 +10383,16 @@ RENDER.queue=async()=>{
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
-    ${d.items.map((i,n)=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
+    ${d.items.map(i=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
       <td>${esc(i.release||'—')}</td><td>${i.seeders||'—'}</td>
       <td><span class="pill ${esc(i.state)}">${esc(i.state)}</span>
       ${Number.isFinite(i.progress)?`<div class="help">${i.progress.toFixed(1)}% · ${i.eta===null?'ETA unknown':Math.ceil(i.eta/60)+' min left'} · ${(i.speed/1048576).toFixed(1)} MB/s</div>`:''}
       ${i.detail?`<div style="color:var(--dim);font-size:11.5px">${esc(i.detail)}</div>`:''}
       </td><td style="text-align:right"><div class="rowact">
-        ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${n}">Retry</button>`:''}
-        ${i.can_preview_import?`<button data-qplan="${n}">Preview import</button>`:''}
-        ${i.selected_file?.hash||i.retained_torrent_hash?`<button data-qresume="${n}">Resume retained torrent</button>`:''}
-        <button data-qremove="${n}">Remove</button></div></td></tr>`).join('')}
+        ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${esc(i.id)}">Retry</button>`:''}
+        ${i.can_preview_import?`<button data-qplan="${esc(i.id)}">Preview import</button>`:''}
+        ${i.selected_file?.hash||i.retained_torrent_hash?`<button data-qresume="${esc(i.id)}">Resume retained torrent</button>`:''}
+        <button data-qremove="${esc(i.id)}">Remove</button></div></td></tr>`).join('')}
       </tbody></table>`
     :'<div class="empty">Queue is empty. Requests in flight show up here.</div>');
 
@@ -10406,12 +10425,14 @@ RENDER.queue=async()=>{
       body:JSON.stringify({state:'imported'})});
     go('queue'); refreshCounts();
   };
-  const act=async(index,action)=>{
+  const act=async(b,id,action)=>{
+    // A second click would find the row already on its way and request it again.
+    b.disabled=true;
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
     const r=await j('/api/v1/queue/action',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({index:Number(index),action})});
+      body:JSON.stringify({id,action})}).finally(()=>{b.disabled=false;});
     toast(r.error||r.message||(action==='retry'?(r.ok?'Grabbed':'Still no luck'):'Removed'));
     go('queue'); refreshCounts();
   };
@@ -10421,13 +10442,13 @@ RENDER.queue=async()=>{
     if(typeof pageVersion==='number') ++pageVersion;
     const previewVer=typeof pageVersion==='number'?pageVersion:0;
     const previewQVer=RENDER._qVer;
-    const index=Number(b.dataset.qplan);
-    const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({index,...body})});
-    const data=await j('/api/v1/queue/import-plan?index='+index);
+    const id=b.dataset.qplan;
+    const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id,...body})});
+    const data=await j('/api/v1/queue/import-plan?id='+encodeURIComponent(id));
     if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==previewVer)||(RENDER._qVer||0)!==previewQVer) return;
     if(data.error){toast(data.error);return;}
     const plan=data.preview;
-    const saved=d.items[index].import_intent||{};
+    const saved=d.items.find(i=>i.id===id)?.import_intent||{};
     const selected=new Map((saved.choices||[]).map(c=>[c.primary,c.role]));
     $('#page').innerHTML=`<h2>Choose what enters the library</h2><p>${esc(plan.note)}</p>
       <p class="help">Package identity is unverified. Confirm the base game and associate updates or DLC yourself. Companions are selected together. Sizes below describe these members, not the whole collection.</p>
@@ -10467,9 +10488,9 @@ RENDER.queue=async()=>{
     };
     document.querySelectorAll('[data-plan-check],[data-plan-role],#q-plan-mode,#q-plan-existing').forEach(c=>c.onchange=()=>{reviewGen++;$('#q-plan-review').innerHTML='';});
   });
-  document.querySelectorAll('[data-qresume]').forEach(b=>b.onclick=()=>act(b.dataset.qresume,'resume-retained'));
-  document.querySelectorAll('[data-qretry]').forEach(b=>b.onclick=()=>act(b.dataset.qretry,'retry'));
-  document.querySelectorAll('[data-qremove]').forEach(b=>b.onclick=()=>act(b.dataset.qremove,'remove'));
+  document.querySelectorAll('[data-qresume]').forEach(b=>b.onclick=()=>act(b,b.dataset.qresume,'resume-retained'));
+  document.querySelectorAll('[data-qretry]').forEach(b=>b.onclick=()=>act(b,b.dataset.qretry,'retry'));
+  document.querySelectorAll('[data-qremove]').forEach(b=>b.onclick=()=>act(b,b.dataset.qremove,'remove'));
   const snap=JSON.stringify(d.items||[]);
   if(typeof window!=='undefined'&&typeof activePage!=='undefined'&&(d.items||[]).some(i=>!['imported','failed'].includes(i.state))){
     let polling=false;
@@ -10963,7 +10984,7 @@ RENDER.switch=async()=>{
         <p>${Number(summary.games)||0} applications · ${Number(summary.update_gaps)||0} update gaps · ${Number(summary.dlc_gaps)||0} known DLC gaps · ${Number(summary.unknown_to_titledb)||0} unknown versions</p>
         ${summary.scan_complete?'':'<p role="status">Scan incomplete: results may omit files.</p>'}
         ${Object.entries(data.scans||{}).map(([slug,v])=>(v.warnings||[]).map(w=>`<p role="status">${esc(slug)}: ${esc(w)}</p>`).join('')).join('')}
-        ${(data.items||[]).length?'':'<p>No tagged Switch dumps found. Supported files: NSP, NSZ, XCI, XCZ, NUP. A single [16-digit title ID] identifies each file; [v65536] supplies a version. Metadata downloads start only after a tagged file is found.</p>'}
+        ${(data.items||[]).length?'':'<p>No tagged Switch dumps found. Supported files: NSP, NSZ, XCI, XCZ, NUP. A single [16-digit title ID] identifies each file, in its own name or for updates in that of the game folder; [v65536] supplies a version. Metadata downloads start only after a tagged file is found.</p>'}
         <div id="switch-rows">${(data.items||[]).map(row=>`<article class="card"><h3>${esc(row.name||row.game)} <small>${esc(row.platform)}</small></h3>
           <code>${esc(row.base_tid)}</code><p>Update: <strong>${esc(row.update)}</strong> · installed ${esc(row.installed_version??'unknown')} / latest ${esc(row.latest_version??'unknown')}${row.base_present?'':' · base file missing'}</p>
           <p>${Number(row.dlc_installed)||0} installed DLC IDs · ${row.dlc_total===null?'catalogue coverage unknown':esc(row.dlc_total)+' known regional IDs'}${row.catalog_region?' ('+esc(row.catalog_region)+')':''}</p>
@@ -11376,12 +11397,72 @@ RENDER.profiles=async()=>{
 RENDER.clients=async()=>{
   const opVer=pageVersion;
   const isCurrentClients=()=>activePage==='clients'&&pageVersion===opVer;
-  const [d,br,mdm]=await Promise.all([
+  const [d,br,mdm,dlPlugins]=await Promise.all([
     j('/api/v1/downloadclient'),
     j('/api/v1/downloadclient/browser').catch(()=>null),
     j('/api/v1/downloadclient/mdm').catch(()=>null),
+    j('/api/v1/downloaders/plugins').catch(()=>null),
   ]);
   if(!isCurrentClients()) return;
+  const installedDlSet=new Set((dlPlugins&&dlPlugins.installed_plugins)||[]);
+  const registeredTypes=new Set((dlPlugins&&dlPlugins.registered_client_types)||[]);
+  const dlPacks=[
+    {
+      slug:'downloaders',
+      name:'Download Clients',
+      desc:'External & desktop download adapters (qBittorrent, JDownloader 2, Transmission, Deluge, NZBGet, SABnzbd, pyLoad, Gopeed, aria2).',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-downloaders',
+      quick:[['jdownloader','+ JDownloader 2'],['qbittorrent','+ qBittorrent'],['transmission','+ Transmission'],['pyload','+ pyLoad'],['gopeed','+ Gopeed']],
+    },
+    {
+      slug:'hosters',
+      name:'File Hosters & Debrid',
+      desc:'Debrid & direct file-host routes (Real-Debrid, AllDebrid, TorBox, EasyDebrid, MegaDebrid, 1fichier, Rapidgator).',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-hosters',
+      quick:[['realdebrid','+ Real-Debrid'],['alldebrid','+ AllDebrid'],['torbox','+ TorBox'],['easydebrid','+ EasyDebrid']],
+    },
+    {
+      slug:'usenet',
+      name:'Usenet (NNTP / NZB)',
+      desc:'Pure-Python built-in NNTP/NZB engine plus NZBGet and SABnzbd.',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-usenet',
+      quick:[['nzbget','+ NZBGet'],['sabnzbd','+ SABnzbd'],['builtin_nzb','+ Built-in NNTP']],
+    },
+    {
+      slug:'mdm',
+      name:'Mister Download Manager',
+      desc:'Standalone multi-connection Direct HTTP & BitTorrent engine.',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-mdm',
+      quick:[['mdm_http','+ MDM HTTP'],['mdm_torrent','+ MDM Torrent']],
+    },
+  ];
+  const dlPluginsCard=`<div class="card" id="dl-plugins-card" style="margin-bottom:14px">
+    <div class="row" style="margin-bottom:8px">
+      <h3 style="margin:0">Downloader Plugins</h3>
+      <a class="btn ghost" href="#hub" style="margin-left:auto">Open Plugin Hub</a>
+    </div>
+    <p class="help" style="margin-bottom:10px">Install or update modular downloader packs from ROM Hub, then add any supported client in one click.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
+      ${dlPacks.map(pk=>{
+        const isInstalled=installedDlSet.has(pk.slug);
+        const canQuick=isInstalled||!(dlPlugins&&dlPlugins.app_store_mode);
+        const availQuick=pk.quick.filter(([t])=>!registeredTypes.size||registeredTypes.has(t));
+        return `<div class="panel-note" style="margin:0;display:flex;flex-direction:column;gap:8px;justify-content:space-between">
+          <div>
+            <div class="row" style="gap:6px;margin-bottom:4px">
+              <b>${esc(pk.name)}</b>
+              <span class="pill" style="margin-left:auto;${isInstalled?'color:var(--ok)':''}">${isInstalled?'Installed':'Plugin available'}</span>
+            </div>
+            <div class="help" style="margin:0">${esc(pk.desc)}</div>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            ${!isInstalled?`<button class="btn ghost dl-plugin-install" data-slug="${esc(pk.slug)}" data-repo="${esc(pk.repo)}">Install ${esc(pk.name)}</button>`:''}
+            ${canQuick?availQuick.map(([t,lbl])=>`<button class="btn ghost dl-quick-add" data-type="${esc(t)}">${esc(lbl)}</button>`).join(''):''}
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+  </div>`;
   const state=c=>!c.configured?'<span class="dot"></span>not configured'
     :c.ok?'<span class="dot up"></span>connected'
     :'<span class="dot down"></span>unreachable';
@@ -11411,10 +11492,11 @@ RENDER.clients=async()=>{
            clients in one place.</div>`
         :''}
   </div>`:'';
-  $('#page').innerHTML=`<div class="card">
+  $('#page').innerHTML=dlPluginsCard+`<div class="card">
     <div class="row" style="margin-bottom:12px">
       <h3 style="margin:0">Download Clients</h3>
       <button class="btn ghost" id="c-quick-builtin" style="margin-left:auto">1-Click Enable Direct HTTP &amp; ROM Hub</button>
+      <button class="btn ghost" id="c-refresh-test">Test All</button>
       <button class="btn sp" id="c-add">Add</button>
     </div>
     <p class="help">Connect a download client or enable the built-in Direct HTTP &amp; ROM Hub engines in one click.</p>
@@ -11456,6 +11538,39 @@ RENDER.clients=async()=>{
     +'A stalled download is only replaced when both the blocklist and timeout are enabled.</p>');
   wireInlineConfig('download-handling-settings');
   $('#c-add').onclick=()=>addItem('downloadclient');
+  const testAllBtn=$('#c-refresh-test');
+  if(testAllBtn) testAllBtn.onclick=async()=>{
+    testAllBtn.disabled=true; testAllBtn.textContent='Testing…';
+    try{
+      if(isCurrentClients()) await RENDER.clients();
+    }catch(_){
+      testAllBtn.disabled=false; testAllBtn.textContent='Test All';
+    }
+  };
+  document.querySelectorAll('.dl-quick-add').forEach(btn=>{
+    btn.onclick=()=>editItem('downloadclient',{type:btn.dataset.type},()=>{
+      if(isCurrentClients()) RENDER.clients();
+    });
+  });
+  document.querySelectorAll('.dl-plugin-install').forEach(btn=>{
+    btn.onclick=async()=>{
+      const orig=btn.textContent;
+      btn.disabled=true; btn.textContent='Installing…';
+      try{
+        const ir=await j('/api/v1/hub/source/install',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({url:btn.dataset.repo})});
+        if(ir&&ir.ok){
+          toast('Installed '+btn.dataset.slug+' plugin');
+          if(isCurrentClients()) RENDER.clients();
+          return;
+        }
+        toast((ir&&ir.error)||('Could not install '+btn.dataset.slug));
+      }catch(err){
+        toast((err&&err.message)||('Could not install '+btn.dataset.slug));
+      }
+      btn.disabled=false; btn.textContent=orig;
+    };
+  });
   const quickBtn=$('#c-quick-builtin');
   if(quickBtn) quickBtn.onclick=async()=>{
     quickBtn.disabled=true; quickBtn.textContent='Enabling…';
@@ -12185,9 +12300,11 @@ RENDER.general=async()=>{
       }
     };
     wireLancachePrefill();
-    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
+    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');
+      if(n&&activePage==='general'&&pageVersion===opVer)n.textContent=
       'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')
-      +((st.cache||{}).error?' ('+st.cache.error+')':'');}).catch(()=>{});
+      +((st.cache||{}).error?' ('+st.cache.error+')':'')
+      +(st.taken_over?' · Not saving: another ROMarr has taken over this database.':'');}).catch(()=>{});
     $('#g-key').onclick=async()=>{
       const d=await j('/api/v1/system/apikey').catch(()=>({}));
       $('#g-keyout').textContent=d.api_key||'could not read it';
@@ -12259,6 +12376,7 @@ RENDER.status=async()=>{
       :'Nothing loaded'
     :retro.problem;
   const retroDetails=[hostTarget(retro),retroActivity].filter(Boolean).join(' — ');
+  const hasGgLib=(h.libraries||[]).some(l=>String(l.type||'').toLowerCase()==='ggrequestz');
   const connectionRows=[
     row('Prowlarr',false,h.prowlarr_url,h.prowlarr?'Configured':'Not configured'),
     ...(h.clients||[]).map(c=>row(c.name,c.ok,c.url||c.save_path,
@@ -12274,7 +12392,7 @@ RENDER.status=async()=>{
         })
       : [row('RomM',h.romm,h.romm_url,h.romm_url?undefined:'Not configured'),
          row('ROM library',h.library,h.library_path)]),
-    row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured'),
+    ...(hasGgLib ? [] : [row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured')]),
     row('Stream server',false,h.stream_url,h.stream_url?'Configured':'Not configured'),
     row('ClamAV',clamav.ok,clamav.configured?clamav.address:'Enable in Media Management',
       clamav.configured?undefined:'Not configured'),

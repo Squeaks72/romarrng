@@ -272,6 +272,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                               "or plugin:). Answers next: the page "
                                               "to open or the plugin to configure."),
     "/api/v1/hub/plugins": ("GET", "The plugin catalogue, unfiltered."),
+    "/api/v1/downloaders/plugins": ("GET", "Downloader plugin status and registered client types."),
     "/api/v1/hub/igir": ("GET", "Igir v5.8.1 1G1R front-end status, default profile, and CLI execution (POST runs or previews an Igir 1G1R job with {romm} output tokens)."),
     "/api/v1/hub/exo2romm": ("GET", "eXo2romm eXoDOS-to-RomM ZIP repackager status, attribution to derkommutator, and defaults (POST previews or repackages eXoDOS game zips)."),
     "/api/v1/hub/compressatorium": ("GET", "Compressatorium plugin status: whether it is installed and enabled, the service address batch decompression uses and where it comes from (env or plugin), whether an API key is saved, and credit to pacnpal/Compressatorium. Never returns the key (POST saves the address or key)."),
@@ -427,7 +428,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/stats/summary": ("GET", "The counts the stats card and the friend leaderboard show: games, completed, playing, hours logged, platforms (#582)."),
     "/api/v1/stats/card.svg": ("GET", "A shareable stats card as an SVG download; theme=dark or light (#582)."),
     "/api/v1/leaderboard": ("GET", "This server and each confirmed friend, ranked by sort (completed, hours, games, playing, platforms). Friends that do not share are listed without numbers (#585)."),
-    "/api/v1/system/storage": ("GET", "Where ROMarr keeps its state (romarr.json, SQLite, PostgreSQL or MySQL/MariaDB, never with credentials) and whether the shared Redis cache answers (#579, #583)."),
+    "/api/v1/system/storage": ("GET", "Where ROMarr keeps its state (romarr.json, SQLite, PostgreSQL or MySQL/MariaDB, never with credentials) and whether the shared Redis cache answers (#579, #583). taken_over is true when another ROMarr has claimed the state database, so this one no longer saves."),
     "/api/v1/game/art.svg": ("GET", "One game's artwork at a frontend's size as SVG: layout grid, wide, hero or square, built from the stored cover (#584)."),
     "/api/v1/stats": ("GET", "What this install has done: events, imports by "
                              "platform, grabs by indexer, shelf totals."),
@@ -451,8 +452,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                            "titles and platform resolution."),
     "/api/v1/connection": ("GET", "Configured notification connections, "
                                   "webhook URLs masked."),
-    "/api/v1/queue/import-plan": ("POST", "Confirm a bundle import using index, source-and-request token, mode, and primary/role choices. Unknown package identities require manual review."),
-    "/api/v1/queue/action": ("POST", "Act on one queue row by index: retry "
+    "/api/v1/queue/import-plan": ("POST", "Confirm a bundle import using the row's id (or its index), source-and-request token, mode, and primary/role choices. Unknown package identities require manual review."),
+    "/api/v1/queue/action": ("POST", "Act on one queue row by id (or, for older clients, by index): retry "
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
                                     "{state} (e.g. failed or imported)."),
@@ -942,7 +943,12 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/queue/import-plan"].update(_operation(
         "/api/v1/queue/import-plan", "GET", "Read-only payload preview for a completed queue item; returns grouped companions, excluded extras, sizes and an approval token."))
     paths["/api/v1/queue/import-plan"]["get"]["parameters"] = [
-        {"name": "index", "in": "query", "required": True,
+        {"name": "id", "in": "query", "required": False,
+         "description": "The row's id from GET /api/v1/queue. Give this or index; id wins.",
+         "schema": {"type": "string"}},
+        {"name": "index", "in": "query", "required": False,
+         "description": "The row's position, for clients written before rows had ids. "
+                        "It can name another row once the queue changes.",
          "schema": {"type": "integer", "minimum": 0}}]
     paths["/api/v1/hub/exo2romm"].update(_operation(
         "/api/v1/hub/exo2romm", "POST",
