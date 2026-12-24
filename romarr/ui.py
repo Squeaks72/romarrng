@@ -15715,7 +15715,7 @@ function extraCard(host,d,epoch,kinds){
       const arc=$('#'+p+'arc'); if(arc) arc.onclick=()=>archive(s);
       $('#'+p+'link').onclick=()=>link();
       $('#'+p+'up').onclick=()=>$('#'+p+'file').click();
-      const wc=$('#'+p+'wc'); if(wc) wc.onclick=async()=>{ await sndPost('/api/v1/extras/torrents/cancel',{id:d.rom_id,kind:K}).catch(()=>SND_DOWN); load(); };
+      const wc=$('#'+p+'wc'); if(wc) wc.onclick=async()=>{ const r=await sndPost('/api/v1/extras/torrents/cancel',{id:d.rom_id,kind:K}).catch(()=>SND_DOWN); if(r.error) toast(r.error); load(); };
       const u=$('#'+p+'undo'); if(u) u.onclick=undo;
       res.dataset.links=JSON.stringify(s.links||[]);
       if(running&&job.id) watch(job.id);
