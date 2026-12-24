@@ -138,6 +138,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                       "-- as query parameters or a JSON body "
                                       "-- to drop a request without importing "
                                       "it."),
+    "/api/v1/wanted/missing/bulk-delete": ("POST", "Drop multiple Monitored or Wishlist entries in one request; body requires an items list of {game, platform} objects (max 5000)."),
     "/api/v1/lookup": ("GET", "Find games by IGDB title, with per-platform library, download and monitoring state. Requires q; optional platform."),
     "/api/v1/game/manual": ("GET", "Inspect manual attachment and safe sibling PDFs for an exact library game; POST sets or clears its manual reference."),
     "/api/v1/game/manual/search": ("GET", "Search the installed Game Manuals plugin for an exact library game."),
@@ -1030,7 +1031,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
                                         "and each MDM client keeps its own settings."},
                 "remote_url": {"type": "string",
                                "description": "Remote mode: https:// base address (plain "
-                                              "http:// only to localhost)."},
+                                              "HTTP only to localhost)."},
                 "api_token": {"type": "string", "format": "password",
                               "description": "Replaces the saved token; omit to leave it unchanged."},
                 "clear_api_token": {"type": "boolean", "default": False,
