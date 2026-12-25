@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.7
+PackageVersion: 1.30.9
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,10 +29,10 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Critical — bsdtar option injection RCE (GHSA-2j8r-q4gc-xfjv, #798): Inserted -- option terminator before archive member patterns in _BsdtarSource._extract_command (romarr/library.py) and _identify_via_bsdtar (romarr/sniff.py), and added defense-in-depth rejection of leading - member names in is_safe_name(). Thank you to @willstoeckel for the responsible disclosure!
-  - Moderate — Quadratic O(n²) ReDoS in release title parsing (GHSA-4jwc-vjvm-xhv2, #798): Replaced _strip_brackets() (romarr/selection.py) with a single-pass O(n) stack parser preserving 4-digit release years and {}/[]/() semantics, and bounded connector scanning in romarr/game_packages.py to a 128-character trailing window. Thank you to @q7256 for the responsible disclosure!
-  - Container OS package floors (GHSA-2ghr-6f6f-g5x3): Confirmed Dockerfile enforces busybox>=1.37.0-r35 and sqlite-libs>=3.54.1-r1 on all multi-arch builds. Thank you to @TenchiMisaki!
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.7
+  - Stopped DebridClient._fetch_links() from re-minting /torrents/requestdl, /unrestrict/link, and /link/unlock CDN links on every 1-minute sweep for files already staged on disk.
+  - Added atomic ledger retirement (mark_imported(..., expected_generation=...) with concurrent re-grab protection and remove_download(...)) across TorBox, RealDebrid, AllDebrid, EasyDebrid, HighWay, MegaDebrid, and all inherited debrid clients so imported and cancelled jobs stop polling upstream APIs and are never re-downloaded if local staging is cleared.
+  - Added a 30-second thread-safe TTL cache on TorBox._mylist_rows(), short-circuited TorBox.completed(fetch=True) when all active ledger jobs are already staged, honored numeric and HTTP-date Retry-After headers with exponential backoff on HTTP 429, and persisted select_all_pending on RealDebrid.add() when cooldown interrupts file selection.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.9
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
