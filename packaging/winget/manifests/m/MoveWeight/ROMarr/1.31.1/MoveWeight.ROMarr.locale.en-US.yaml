@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.9
+PackageVersion: 1.31.1
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,10 +29,10 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Stopped DebridClient._fetch_links() from re-minting /torrents/requestdl, /unrestrict/link, and /link/unlock CDN links on every 1-minute sweep for files already staged on disk.
-  - Added atomic ledger retirement (mark_imported(..., expected_generation=...) with concurrent re-grab protection and remove_download(...)) across TorBox, RealDebrid, AllDebrid, EasyDebrid, HighWay, MegaDebrid, and all inherited debrid clients so imported and cancelled jobs stop polling upstream APIs and are never re-downloaded if local staging is cleared.
-  - Added a 30-second thread-safe TTL cache on TorBox._mylist_rows(), short-circuited TorBox.completed(fetch=True) when all active ledger jobs are already staged, honored numeric and HTTP-date Retry-After headers with exponential backoff on HTTP 429, and persisted select_all_pending on RealDebrid.add() when cooldown interrupts file selection.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.9
+  - Parallel per-indexer fan-out (#824): distinct indexer sources (Prowlarr, Torznab/Newznab, Hydra, Redump) now run concurrently alongside ROM Hub instead of waiting sequentially behind Prowlarr, while preserving exact duplicate-precedence ordering and backoff tracking.
+  - Parallel Archive.org & non-Archive Hub batches (#824): when Archive.org authentication is enabled, non-Archive plugins and archive-org search concurrently using isolated fetchers on subprocess runtimes (staying sequential on Android's in-process runtime).
+  - Optional Prowlarr Include "Other" category toggle (#824): default ON for full backwards compatibility; disable under Settings → Indexers → Prowlarr to skip the second sequential OTHER_SEARCH_CATEGORIES fan-out and cut Prowlarr search time roughly in half.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.31.1
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

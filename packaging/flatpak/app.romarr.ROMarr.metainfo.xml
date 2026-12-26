@@ -87,6 +87,44 @@
   </keywords>
 
   <releases>
+    <release version="1.31.1" date="2026-12-26">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.31.1</url>
+      <description>
+        <ul>
+          <li>Parallel per-indexer fan-out (#824): distinct indexer sources (Prowlarr, Torznab/Newznab, Hydra, Redump) now run concurrently alongside ROM Hub instead of waiting sequentially behind Prowlarr, while preserving exact duplicate-precedence ordering and backoff tracking.</li>
+          <li>Parallel Archive.org &amp; non-Archive Hub batches (#824): when Archive.org authentication is enabled, non-Archive plugins and archive-org search concurrently using isolated fetchers on subprocess runtimes (staying sequential on Android's in-process runtime).</li>
+          <li>Optional Prowlarr Include "Other" category toggle (#824): default ON for full backwards compatibility; disable under Settings → Indexers → Prowlarr to skip the second sequential OTHER_SEARCH_CATEGORIES fan-out and cut Prowlarr search time roughly in half.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.31.0" date="2026-12-25">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.31.0</url>
+      <description>
+        <ul>
+          <li>Holiday &amp; Seasonal Default Themes (Christmas Hearth Live Today!): Location-aware global seasonal themes now serve as the automatic default for users who haven't chosen a custom theme — users updating today (Dec 25) immediately see Christmas Hearth out of the box.</li>
+          <li>171 Modular ROM Hub Plugins (rom-hub @ da5a1811):</li>
+          <li>110 Official Plugins hosted on https://git.romarr.app/romarr/ (including 60 newly added &amp; live-verified plugins across homebrew catalogs, freeware, Doom/Quake/Factorio/Minecraft mods, chiptunes &amp; VGM archives, Speedrun.com/Steam/GOG/CheapShark/ProtonDB/GameTDB metadata, 21 rate-limit-free GitHub Atom emulator/CFW release trackers, and compatibility wikis).</li>
+          <li>61 Unofficial &amp; Community Plugins hosted on https://git.moveweight.com/ (including 40 newly added &amp; live-verified plugins across 25 Internet Archive preservation collections, 10 retro/indie RSS &amp; DOS feeds, and 5 operator-configured BYO source adapters using permissions.network_from_env = true for HTTP directories, OPDS catalogs, RSS/Atom feeds, Gitea/Forgejo forges, and Hydra-JSON catalogs).</li>
+          <li>Strict Payload Safety Guard (romarr/payload_guard.py):</li>
+          <li>Automatically blocks and deletes unexpected executables (.exe, .msi, scripts, .lnk, etc.), disguised double extensions (e.g. Game.gba.exe), and disguised PE/ELF/Mach-O magic headers inside console ROM downloads and ZIP/TAR/7z/RAR archives (using validated libarchive bsdtar/tar.exe with bounded member/time budgets and fail-closed inspection).</li>
+          <li>Executables are only permitted on explicit PC repack/installer platforms when declared by the source.</li>
+          <li>Updated the Dec 2026 Vimm's Lair / multi-site MopsStealer advisory with Vimm's Dec 25 Vault restoration and database password-rotation notice (linking both Kypwny and Censys analyses).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.30.10" date="2026-12-25">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.10</url>
+      <description>
+        <ul>
+          <li>Ships 10 WCAG-AA-validated seasonal themes that rotate automatically by local calendar, hemisphere, and regional cultural festivals — completely offline with zero network calls or location tracking:</li>
+          <li>Global holidays: Christmas Hearth (Dec 18–26, active today!), New Year Midnight (Dec 30–Jan 2), and Harvest Moon (Oct 24–Nov 1)</li>
+          <li>Regional festivals: Lunar Lantern (Lunar New Year in East &amp; SE Asia), Sakura Bloom (Mar 20–Apr 15 in East Asia), and Diwali Diya (Diwali in South Asia &amp; observing regions)</li>
+          <li>Hemisphere seasons: Winter Solstice, Spring Equinox, Summer Solstice, and Autumn Harvest (automatically inverted between Northern and Southern Hemispheres)</li>
+          <li>Browsers that kept the default theme immediately display today's seasonal theme before first paint (including on the sign-in screen). Any user-selected mode, accent, or theme pack stays untouched.</li>
+          <li>Adds a Seasonal calendar banner (with Auto / Northern / Southern hemisphere selector, Use seasonal default, and Pin theme) and a Seasonal filter chip under Settings → Themes.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.30.9" date="2026-12-24">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.9</url>
       <description>

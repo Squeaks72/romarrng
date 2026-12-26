@@ -364,8 +364,12 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/hub/plugin/config": ("POST", "Save an installed plugin's settings; secrets go "
                                           "to ROM Hub's secret store."),
     "/api/v1/hub/plugin/run": ("POST", "Use a plugin from its dashboard: search it alone, "
-                                       "enrich a RomM game, or list its cores, assets or "
-                                       "firmware."),
+                                       "run a self-test, enrich a RomM game, or list its cores, "
+                                       "assets or firmware."),
+    "/api/v1/hub/plugin/deliver": ("POST", "Deliver one plugin search result via ROM Hub import (full payload & archive inspection), JDownloader 2 (URL/filename validation before handoff), or allowlisted Browser handoff (URL/filename validation; browser downloads are not inspected post-download)."),
+    "/api/v1/hub/plugin/delivery": ("POST", "Save per-plugin preferred delivery mode (auto, direct, jdownloader, or browser)."),
+    "/api/v1/hub/plugin/update-all": ("POST", "Update all installed ROM Hub plugins (or one plugin when `slug` is provided) that have newer verified versions available."),
+    "/api/v1/hub/safety": ("GET", "Strict payload and executable malware guard status: blocked extensions, covered ROM platforms, magic-byte/archive inspection, and recent blocked payloads."),
     "/api/v1/hub/source/check": ("POST", "Whether a repository URL may be "
                                          "installed from."),
     "/api/v1/hub/source/install": ("POST", "Validate a repository against configured "
@@ -469,7 +473,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/i18n": ("GET", "The web UI's translated strings: the chosen language (?lang=, else the ui_language setting, else Accept-Language, else English), the languages ROMarr has and their strings, keyed by the English text."),
     "/api/v1/game/trending-mods": ("GET", "The mods trending on Nexus Mods for a game (?title=), when nexus_mods_api_key is set: name, summary, author, endorsements and link for up to ten mods, and the game's trending page. Cached for six hours."),
     "/api/v1/game/time-to-beat": ("GET", "How long a game takes to beat (?title=), from IGDB when it is configured: seconds to finish hastily, normally and completely, and how many players reported. Cached for a week."),
-    "/api/v1/themes": ("GET", "Web UI themes: the built-in and community themes shipped with ROMarr and the user's own (at most 50), each with an id, name, author, description, base mode (dark, light or sepia), corner radius (sharp, default or round), optional font, look and texture words, and one #rrggbb colour per token; plus the token list, bases, radii and word choices the format allows."),
+    "/api/v1/themes": ("GET", "Web UI themes: the built-in and community themes shipped with ROMarr (including global seasonal themes) and the user's own (at most 50), each with an id, name, author, description, base mode (dark, light or sepia), corner radius (sharp, default or round), optional font, look and texture words, and one #rrggbb colour per token; plus the token list, bases, radii, word choices, and seasonal calendar metadata."),
     "/api/v1/discover/saved": ("GET", "Saved Discover filters: each has a name, mode (library or web), shelf, genre, platform, sort and search text. At most 20."),
     "/api/v1/discover/scene": ("GET", "Latest scene game and console releases from xREL.to (?limit=1-100, ?refresh=1), cached for 30 minutes. Each row has the release name, group, pre time, game title, platform when the name declares one, and whether the library already owns it."),
     "/api/v1/discover/platform": ("GET", "Browse one platform's catalogue: "
@@ -718,7 +722,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/backlog": ("GET", "List play-status backlog entries and counts. never_played=1 filters to entries without logged play time."),
     "/api/v1/backlog/browser-play": ("POST", "Start, pulse or close an opt-in visible EmulatorJS play lease for a known RomM game."),
     "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
-    "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title."),
+    "/api/v1/backlog/insights": ("GET", "Backlog completion stats, 6-month burn-down, play-time streak, and explainable recommended-next picks."),
+    "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title; pass live=1 for cached ProtonDB tier and Steam Deck Verified status."),
     "/api/v1/upgrades/revisions": ("GET", "Scan the library for ROM tier and revision upgrade opportunities (Beta/Proto -> Retail, Rev 1 -> Rev 2)."),
     "/api/v1/upgrades/compare": ("GET", "Compare two ROM filenames to check whether a candidate is a strict quality or revision upgrade."),
     "/api/v1/doctor/scan": ("GET", "Run a read-only Library Doctor health and storage savings audit (broken .cue sets, empty files, duplicates, CHD/RVZ savings)."),

@@ -1453,8 +1453,10 @@ THEME_BOOT = r"""
 (function(){
   var MODES=['dark','light','sepia'], KEY='romarr.theme', AKEY='romarr.accent',
       FALLBACK='ACCENT_FALLBACK', root=document.documentElement,
-      PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII,
-      CHOICES=THEME_CHOICES, shippedDefault=THEME_FRESH_DEFAULT;
+      PKEY='romarr.themePack', SKEY='romarr.seasonRegion',
+      TOKENS=THEME_TOKENS, RADII=THEME_RADII,
+      CHOICES=THEME_CHOICES, shippedDefault=THEME_FRESH_DEFAULT,
+      SEASONAL=THEME_SEASONAL_DATA;
 
   function store(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
   function recall(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
@@ -1581,11 +1583,175 @@ THEME_BOOT = r"""
     try{ root.dispatchEvent(new CustomEvent('themechange')); }catch(e){}
   }
 
-  // Only browsers without any prior appearance choice get the new default.
-  // The implicit choice never writes storage just by rendering.
-  var defaultPack=cleanPack(shippedDefault);
-  var useDefault=!!defaultPack && recall(KEY)===null && recall(AKEY)===null && recall(PKEY)===null;
+  // Location-aware seasonal default: resolved strictly offline from the local
+  // clock, browser timezone, DST polarity and locale, never touching the network
+  // or writing storage until the user makes a manual choice.
+  var fallbackDefault=cleanPack(shippedDefault);
+  function readSeasonRegion(){
+    var r=recall(SKEY);
+    return (r==='northern'||r==='southern')?r:'auto';
+  }
+  function currentDate(){
+    var raw=window.__ROMARR_NOW__;
+    if(raw instanceof Date && !isNaN(raw.getTime())) return raw;
+    if(typeof raw==='string'){
+      var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+      if(m) return new Date(Number(m[1]),Number(m[2])-1,Number(m[3]),12,0,0);
+      var parsed=new Date(raw);
+      if(!isNaN(parsed.getTime())) return parsed;
+    }
+    if(typeof raw==='number'){
+      var dt=new Date(raw);
+      if(!isNaN(dt.getTime())) return dt;
+    }
+    return new Date();
+  }
+  function currentTz(){
+    if(typeof window.__ROMARR_TZ__==='string') return window.__ROMARR_TZ__.trim();
+    try{
+      if(typeof Intl!=='undefined'&&Intl.DateTimeFormat){
+        return String(Intl.DateTimeFormat().resolvedOptions().timeZone||'').trim();
+      }
+    }catch(e){}
+    return '';
+  }
+  function currentLocale(){
+    if(typeof window.__ROMARR_LOCALE__==='string') return window.__ROMARR_LOCALE__.trim();
+    try{
+      if(typeof navigator!=='undefined'&&navigator){
+        return String(navigator.language||(navigator.languages&&navigator.languages[0])||'').trim();
+      }
+    }catch(e){}
+    return '';
+  }
+  function localeParts(loc){
+    var raw=String(loc||'').trim().replace(/_/g,'-');
+    if(!raw) return ['',''];
+    var parts=raw.split('-').filter(Boolean), lang=(parts[0]||'').toLowerCase(), country='';
+    for(var i=1;i<parts.length;i++){
+      if(parts[i].length===1) break;
+      if(/^[A-Za-z]{2}$/.test(parts[i])){ country=parts[i].toUpperCase(); break; }
+    }
+    return [lang,country];
+  }
+  function isUtcTz(tz){
+    var s=String(tz||'').trim().toLowerCase();
+    return !s||s==='utc'||s==='etc/utc'||s==='etc/gmt'||s==='gmt'||s==='z';
+  }
+  function hasIn(list,val){ return Array.isArray(list)&&list.indexOf(val)>=0; }
+  function detectDstSouth(year){
+    if(typeof window.__ROMARR_DST_SOUTH__==='boolean') return window.__ROMARR_DST_SOUTH__;
+    if(typeof window.__ROMARR_TZ__==='string') return false;
+    try{ return new Date(year,0,1).getTimezoneOffset() < new Date(year,6,1).getTimezoneOffset(); }
+    catch(e){ return false; }
+  }
+  function detectHemisphere(tz,loc,year){
+    var rules=(SEASONAL&&SEASONAL.rules)||{};
+    var dstSouth=detectDstSouth(year);
+    if(!isUtcTz(tz)){
+      var prefs=rules.southPrefixes||[];
+      for(var i=0;i<prefs.length;i++){
+        if(tz.indexOf(prefs[i])===0) return 'southern';
+      }
+      if(hasIn(rules.southTz,tz)||dstSouth) return 'southern';
+      return 'northern';
+    }
+    if(dstSouth) return 'southern';
+    var lp=localeParts(loc);
+    return hasIn(rules.southCountries,lp[1])?'southern':'northern';
+  }
+  function detectFestivals(tz,loc){
+    var rules=(SEASONAL&&SEASONAL.rules)||{}, out={};
+    if(!isUtcTz(tz)){
+      if(hasIn(rules.eastAsiaTz,tz)){ out.lny=true; out.sakura=true; }
+      if(hasIn(rules.seAsiaTz,tz)) out.lny=true;
+      if(hasIn(rules.southAsiaTz,tz)) out.diwali=true;
+      return out;
+    }
+    var lp=localeParts(loc), lang=lp[0], country=lp[1];
+    if(hasIn(rules.eastAsiaCountries,country)||(!country&&hasIn(rules.eastAsiaLangs,lang))){
+      out.lny=true; out.sakura=true;
+    }
+    if(hasIn(rules.seAsiaCountries,country)||(!country&&hasIn(rules.seAsiaLangs,lang))) out.lny=true;
+    if(hasIn(rules.southAsiaCountries,country)||(!country&&hasIn(rules.southAsiaLangs,lang))) out.diwali=true;
+    return out;
+  }
+  function dayNum(y,m,d){ return Math.floor(Date.UTC(y,m-1,d)/86400000); }
+  function inDateWindow(y,m,d,table,before,after){
+    if(!table) return false;
+    var cur=dayNum(y,m,d), yrs=[y-1,y,y+1];
+    for(var i=0;i<yrs.length;i++){
+      var md=table[String(yrs[i])];
+      if(!md||md.length<2) continue;
+      var delta=cur-dayNum(yrs[i],md[0],md[1]);
+      if(delta>=-before&&delta<=after) return true;
+    }
+    return false;
+  }
+  function computeSeasonal(){
+    var now=currentDate(), y=now.getFullYear(), m=now.getMonth()+1, d=now.getDate(),
+        tz=currentTz(), loc=currentLocale(), region=readSeasonRegion(),
+        detected=detectHemisphere(tz,loc,y), hemi=region==='auto'?detected:region,
+        fest=detectFestivals(tz,loc), rules=(SEASONAL&&SEASONAL.rules)||{},
+        id, occasion, scope;
+    if(m===12&&d>=18&&d<=26){
+      id='seasonal-christmas'; occasion='Christmas'; scope='global';
+    }else if((m===12&&d>=30)||(m===1&&d<=2)){
+      id='seasonal-new-year'; occasion='New Year'; scope='global';
+    }else if(fest.lny&&inDateWindow(y,m,d,rules.lunarNewYear,1,5)){
+      id='seasonal-lunar-new-year'; occasion='Lunar New Year'; scope='regional';
+    }else if(fest.sakura&&((m===3&&d>=20)||(m===4&&d<=15))){
+      id='seasonal-sakura'; occasion='Sakura Season'; scope='regional';
+    }else if(fest.diwali&&inDateWindow(y,m,d,rules.diwali,1,2)){
+      id='seasonal-diwali'; occasion='Diwali'; scope='regional';
+    }else if((m===10&&d>=24)||(m===11&&d===1)){
+      id='seasonal-halloween'; occasion='Halloween'; scope='global';
+    }else{
+      var north=(m===12||m<=2)?['seasonal-winter','Winter']
+               :(m<=5)?['seasonal-spring','Spring']
+               :(m<=8)?['seasonal-summer','Summer']:['seasonal-autumn','Autumn'];
+      var south=(m===12||m<=2)?['seasonal-summer','Summer']
+               :(m<=5)?['seasonal-autumn','Autumn']
+               :(m<=8)?['seasonal-winter','Winter']:['seasonal-spring','Spring'];
+      var pick=hemi==='southern'?south:north;
+      id=pick[0]; occasion=pick[1]; scope='hemisphere';
+    }
+    var rawPack=(SEASONAL&&SEASONAL.packs&&Object.prototype.hasOwnProperty.call(SEASONAL.packs,id))
+      ?SEASONAL.packs[id]:null;
+    var resolved=cleanPack(rawPack)||fallbackDefault;
+    return {
+      id:resolved?resolved.id:id,
+      name:resolved?resolved.name:occasion,
+      occasion:occasion,
+      scope:scope,
+      hemisphere:hemi,
+      detectedHemisphere:detected,
+      region:region,
+      pack:resolved
+    };
+  }
+  var seasonalState=computeSeasonal();
+  var defaultPack=seasonalState.pack||fallbackDefault;
+  function hasStoredChoice(){ return recall(KEY)!==null || recall(AKEY)!==null || recall(PKEY)!==null; }
+  var useDefault=!!defaultPack && !hasStoredChoice();
+  var previewing=false;
+  function syncSeasonal(repaint){
+    if(hasStoredChoice()) useDefault=false;
+    var next=computeSeasonal(), nextPack=next.pack||fallbackDefault;
+    var changed=!!useDefault && (!defaultPack || !nextPack || defaultPack.id!==nextPack.id);
+    seasonalState=next;
+    defaultPack=nextPack;
+    if(changed && repaint && !previewing && defaultPack){
+      paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
+    }
+    return next;
+  }
   function selectedPack(){ return readPack() || (useDefault?defaultPack:null); }
+  if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',function(){
+      if(!document.hidden) syncSeasonal(true);
+    });
+  }
   var mode=recall(KEY);
   if(MODES.indexOf(mode)<0){
     // Nothing stored, so the operating system's answer is the best guess
@@ -1658,6 +1824,7 @@ THEME_BOOT = r"""
     set:function(mode,accent){
       // Picking a plain mode is leaving any theme: its colours would
       // otherwise sit inline on top of the mode that was asked for.
+      previewing=false;
       if(MODES.indexOf(mode)>=0){ useDefault=false; forget(PKEY); paintPack(null); }
       else if(useDefault && rgb(accent)){ store(PKEY,JSON.stringify(defaultPack)); useDefault=false; }
       var m=MODES.indexOf(mode)>=0?mode:this.mode(),
@@ -1665,16 +1832,51 @@ THEME_BOOT = r"""
       apply(m,a); store(KEY,m); store(AKEY,a);
     },
     pack:function(){ return selectedPack(); },
+    isSeasonal:function(){ if(hasStoredChoice()) useDefault=false; return !!useDefault && !!defaultPack; },
+    seasonal:function(){
+      var s=syncSeasonal(true);
+      return {
+        id:s.id, name:s.name, occasion:s.occasion, scope:s.scope,
+        hemisphere:s.hemisphere, detectedHemisphere:s.detectedHemisphere,
+        region:s.region, active:!!useDefault && !!defaultPack
+      };
+    },
+    seasonRegion:function(){ return readSeasonRegion(); },
+    setSeasonRegion:function(r){
+      var v=(r==='northern'||r==='southern')?r:'auto';
+      if(v==='auto') forget(SKEY); else store(SKEY,v);
+      if(hasStoredChoice()) useDefault=false;
+      seasonalState=computeSeasonal();
+      defaultPack=seasonalState.pack||fallbackDefault;
+      if(useDefault && !previewing && defaultPack){
+        paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
+      }else{
+        try{ root.dispatchEvent(new CustomEvent('themechange')); }catch(e){}
+      }
+      return v;
+    },
+    useSeasonal:function(){
+      previewing=false;
+      forget(KEY); forget(AKEY); forget(PKEY);
+      seasonalState=computeSeasonal();
+      defaultPack=seasonalState.pack||fallbackDefault;
+      useDefault=!!defaultPack;
+      if(!defaultPack){ paintPack(null); apply(this.mode(),FALLBACK); return false; }
+      paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
+      return true;
+    },
     // Applies a theme and remembers it in this browser; null goes back to
     // the plain mode underneath. False when the pack does not validate.
     setPack:function(p){
       if(p===null){
+        previewing=false;
         if(useDefault){ store(KEY,this.mode()); store(AKEY,this.accent()); useDefault=false; }
         forget(PKEY); paintPack(null); apply(this.mode(),this.accent());
         return true;
       }
       var c=cleanPack(p);
       if(!c) return false;
+      previewing=false;
       useDefault=false; store(PKEY,JSON.stringify(c)); store(KEY,c.base); store(AKEY,c.colors.accent);
       paintPack(c); apply(c.base,c.colors.accent);
       return true;
@@ -1684,14 +1886,17 @@ THEME_BOOT = r"""
     preview:function(p){
       var c=cleanPack(p);
       if(!c) return false;
+      previewing=true;
       paintPack(c); apply(c.base,c.colors.accent);
       return true;
     },
     endPreview:function(){
+      previewing=false;
+      syncSeasonal(false);
       var c=selectedPack(), a=recall(AKEY);
       paintPack(c);
       apply(c?c.base:(MODES.indexOf(recall(KEY))>=0?recall(KEY):this.mode()),
-            rgb(a)?a:(useDefault?defaultPack.colors.accent:FALLBACK));
+            rgb(a)?a:(useDefault&&defaultPack?defaultPack.colors.accent:FALLBACK));
     }
   };
 })();
@@ -1699,7 +1904,8 @@ THEME_BOOT = r"""
     "THEME_TOKENS", json.dumps(list(ui_themes.TOKENS))).replace(
     "THEME_RADII", json.dumps(ui_themes.RADII)).replace(
     "THEME_CHOICES", json.dumps(ui_themes.CHOICES)).replace(
-    "THEME_FRESH_DEFAULT", json.dumps(ui_themes.fresh_default()))
+    "THEME_FRESH_DEFAULT", json.dumps(ui_themes.fresh_default())).replace(
+    "THEME_SEASONAL_DATA", json.dumps(ui_themes.seasonal_bundle()))
 
 
 def _theme_control_html() -> str:
@@ -2703,17 +2909,46 @@ const pluginDashboard=async(slug,onBack)=>{
     +'empty to match on the library\'s own name and hashes.</div></div>');
   ['cores','assets','firmware'].filter(c=>caps.includes(c)).forEach(c=>tries.push(
     '<button class="mini" data-run="'+c+'">List '+c+'</button> '));
+  const safety=d.safety||{};
+  const deliv=d.delivery||{};
+  const delivSupported=deliv.supported||[];
+  const safetyTone=safety.mode==='rom_only'?'color:var(--ok)'
+    :safety.mode==='installer_verified'?'color:var(--warn)':'';
+  const delivOpt=(val,lbl)=>'<option value="'+esc(val)+'"'+(deliv.preferred===val?' selected':'')+'>'+esc(lbl)+'</option>';
+  const deliveryBox='<div class="pd-box" id="pd-safety-delivery"><h3>Delivery &amp; Payload Safety</h3>'
+    +'<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">'
+    +'<span class="pill" style="'+safetyTone+'">'+esc(safety.label||'Strict ROM-Only Guard')+'</span>'
+    +(delivSupported.length?delivSupported.map(m=>'<span class="pill">'+esc(m==='jdownloader'?'JDownloader 2':m==='direct'?'Direct / Hub':m==='browser'?'Browser':m)+'</span>').join(''):'')
+    +'</div>'
+    +'<p class="help">'+esc(safety.summary||'Unexpected executables are blocked and deleted automatically.')+'</p>'
+    +((safety.expected_extensions||[]).length?'<p class="help">Expected file types: <code>'+esc(safety.expected_extensions.slice(0,14).join(', '))+'</code></p>':'')
+    +(delivSupported.length?'<div class="pd-field" style="margin-top:8px"><label for="pd-delivery-mode">Preferred delivery method</label>'
+      +'<div class="row" style="gap:8px;flex-wrap:wrap"><select id="pd-delivery-mode">'
+      +delivOpt('auto','Auto (choose per result)')
+      +(delivSupported.includes('direct')?delivOpt('direct','Direct / ROM Hub Import'):'')
+      +(delivSupported.includes('jdownloader')?delivOpt('jdownloader','Send to JDownloader 2'):'')
+      +(delivSupported.includes('browser')?delivOpt('browser','Open in Browser'):'')
+      +'</select>'
+      +'<span class="help" style="margin:0">'+(deliv.jdownloader_configured
+        ?'JDownloader ready: <b>'+esc(deliv.jdownloader_name)+'</b>'
+        :'Want JDownloader 2 handoffs? <a href="#clients">Add JDownloader 2</a>')+'</span></div></div>':'')
+    +((d.setup_steps||[]).length?'<details style="margin-top:8px"><summary><b>Guided setup checklist ('+d.setup_steps.length+' steps)</b></summary><ol class="help">'
+      +d.setup_steps.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ol></details>':'')
+    +'</div>';
   p.innerHTML=back
     +'<div class="pd-head"><h2>'+esc(d.name)+'</h2><span class="pill">v'+esc(d.version)+'</span>'
-    +(d.update_available?'<span class="pill" title="Update it from the plugins page">Update available: v'+esc(d.catalogue_version)+'</span>':'')
+    +(d.update_available?'<button class="mini accent" id="pd-update" title="Update to v'+esc(d.catalogue_version)+'">Update to v'+esc(d.catalogue_version)+'</button>':'')
     +'<span class="'+(d.enabled?'dot-ok':'dot-off')+'"></span><span>'+(d.enabled?'Enabled':'Disabled')+'</span>'
+    +'<button class="mini" data-run="test" id="pd-test">Test plugin</button>'
     +'<button class="mini" id="pd-toggle">'+(d.enabled?'Disable':'Enable')+'</button>'
-    +(String(d.repository||'').startsWith('https://')?'<a href="'+esc(d.repository)+'" target="_blank" rel="noopener">Source and instructions</a>':'')
+    +'<button class="mini" id="pd-remove">Remove</button>'
+    +(String(d.repository||'').startsWith('https://')?'<a class="mini" href="'+esc(d.repository)+'" target="_blank" rel="noopener">Docs &amp; source ↗</a>':'')
     +'</div>'
     +(d.description?'<p>'+esc(d.description)+'</p>':'')
     +(d.needs||[]).map(n=>'<div class="panel-note panel-warn">'+esc(n)+'</div>').join('')
     +pluginStartHere(d,tries.length>0,canSync)
     +'<div class="pd-grid">'
+    +deliveryBox
     +((d.whats_new&&(d.whats_new.items||[]).length)?'<div class="pd-box"><h3>What\'s new in '+esc(d.whats_new.version)+'</h3><ul>'
       +d.whats_new.items.map(i=>'<li>'+esc(i.replace(/\*\*|`/g,''))+'</li>').join('')+'</ul></div>':'')
     +'<div class="pd-box"><h3>What it does and how to use it</h3>'
@@ -2733,11 +2968,36 @@ const pluginDashboard=async(slug,onBack)=>{
       +'<progress id="pd-sync-progress" aria-label="Source sync progress" hidden></progress>'
       +'<div id="pd-sync-results"></div></div>':'')
     +(tries.length?'<div class="pd-box" id="pd-try" tabindex="-1"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
+    +'<div class="pd-box" id="pd-test-out" hidden></div>'
     +'</div>'
     +(d.terms?'<div class="panel-note"><b>Terms.</b> '+esc(d.terms)+'</div>':'')
     +(d.readme?'<details class="adv pd-box"><summary><b>Instructions (README)</b></summary><div class="pd-readme">'
       +mdLite(d.readme)+'</div></details>':'');
   $('#pd-back').onclick=onBack;
+  const delivSel=$('#pd-delivery-mode');
+  if(delivSel) delivSel.onchange=async()=>{
+    const mode=delivSel.value;
+    const r=await fetch('/api/v1/hub/plugin/delivery',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({slug,mode})}).then(x=>x.json()).catch(()=>({}));
+    toast(r.ok?'Saved delivery mode: '+mode:(r.error||'Could not save delivery mode'));
+  };
+  const updBtn=$('#pd-update');
+  if(updBtn) updBtn.onclick=async()=>{
+    updBtn.disabled=true; updBtn.textContent='Updating…';
+    const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({slug})}).then(x=>x.json()).catch(()=>({}));
+    toast(r.ok?(d.name+' updated'):(r.error||'Update could not complete'));
+    reopen();
+  };
+  const remBtn=$('#pd-remove');
+  if(remBtn) remBtn.onclick=async()=>{
+    if(!confirm('Uninstall plugin "'+d.name+'"?')) return;
+    remBtn.disabled=true;
+    const r=await fetch('/api/v1/hub/plugin',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({slug,action:'uninstall'})}).then(x=>x.json()).catch(()=>({}));
+    if(r.ok){ toast('Removed '+d.name); refreshDownloadPolicy(); onBack(); }
+    else{ remBtn.disabled=false; toast(r.error||'Could not uninstall '+d.name); }
+  };
   const jumpTargets={settings:'#pd-settings',try:'#pd-try',sync:'#pd-sync-section'};
   p.querySelectorAll('[data-pd-jump]').forEach(button=>button.onclick=()=>{
     if(!current())return;
@@ -2817,7 +3077,9 @@ const pluginDashboard=async(slug,onBack)=>{
     else{btn.disabled=false; toast(r.error||'Could not save the settings');}
   };
   p.querySelectorAll('button[data-run]').forEach(b=>b.onclick=async()=>{
-    const action=b.dataset.run, out=$('#pd-out');
+    const action=b.dataset.run;
+    const out=action==='test'?($('#pd-test-out')||$('#pd-out')):$('#pd-out');
+    if(action==='test'&&out) out.hidden=false;
     const payload={slug,action};
     if(action==='search'){payload.query=$('#pd-q').value; payload.platform=$('#pd-plat').value;}
     if(action==='enrich'){
@@ -2828,14 +3090,64 @@ const pluginDashboard=async(slug,onBack)=>{
     const r=await fetch('/api/v1/hub/plugin/run',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(payload)}).then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
     b.disabled=false;
-    if(r.rows) out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
-      +(r.rows.length?'<table class="pd-table"><tr><th>Title</th><th>Platform</th><th>Size</th></tr>'
-        +r.rows.map(x=>'<tr><td>'+esc(x.title||'')
-          +pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
-          +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td></tr>').join('')+'</table>'
-        :'<p class="help">No results from this plugin for that search.</p>');
-    else out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
-      +((r.lines||[]).length?'<pre class="pd-out">'+esc(r.lines.join('\n'))+'</pre>':'');
+    if(r.rows){
+      const rows=r.rows;
+      const modes=r.delivery_modes||delivSupported||[];
+      out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
+        +(rows.length?'<table class="pd-table"><tr><th>Title</th><th>Platform</th><th>Size</th><th>Deliver</th></tr>'
+          +rows.map((x,idx)=>{
+            const hasUrl=String(x.url||'').startsWith('http://')||String(x.url||'').startsWith('https://');
+            const canImp=modes.includes('direct')&&!x.browser_assisted;
+            const canJd=modes.includes('jdownloader')||hasUrl;
+            const canBr=modes.includes('browser')||hasUrl;
+            const btns=[]
+              .concat(canImp?['<button class="mini accent" data-deliv="import" data-idx="'+idx+'">Import</button>']:[])
+              .concat(canJd?['<button class="mini" data-deliv="jdownloader" data-idx="'+idx+'" title="Send link to JDownloader 2">JDownloader</button>']:[])
+              .concat(canBr?['<button class="mini" data-deliv="browser" data-idx="'+idx+'" title="Validate and get browser link">Browser</button>']:[])
+              .concat(hasUrl?['<button class="mini" data-copy-idx="'+idx+'" title="Copy URL">Copy</button>']:[]);
+            return '<tr><td>'+esc(x.title||'')+pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
+              +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td><td><div class="row" style="gap:4px;flex-wrap:wrap">'
+              +(btns.join('')||'<span class="dim">—</span>')+'</div></td></tr>';
+          }).join('')+'</table>'
+          :'<p class="help">No results from this plugin for that search.</p>');
+      out.querySelectorAll('button[data-deliv]').forEach(db=>db.onclick=async()=>{
+        const mode=db.dataset.deliv, item=rows[+db.dataset.idx];
+        db.disabled=true;
+        const dr=await fetch('/api/v1/hub/plugin/deliver',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({slug,mode,item})}).then(x=>x.json()).catch(()=>({error:'ROMarr did not answer.'}));
+        db.disabled=false;
+        if(!dr.ok){
+          if(dr.partial&&dr.sent){ db.disabled=true; db.textContent='Sent '+dr.sent+' (partial)'; }
+          toast(dr.error||'Delivery failed'); return;
+        }
+        if(dr.mode==='browser'&&dr.url){
+          let safeHref='';
+          try{
+            const parsed=new URL(String(dr.url));
+            if((parsed.protocol==='https:'||parsed.protocol==='http:')&&parsed.hostname&&!parsed.username&&!parsed.password){
+              safeHref=parsed.href;
+            }
+          }catch{}
+          if(!safeHref){ toast('Blocked unsafe browser URL'); return; }
+          const a=document.createElement('a');
+          a.className='mini accent'; a.href=safeHref; a.target='_blank'; a.rel='noopener noreferrer';
+          a.textContent='Open Link ↗';
+          db.replaceWith(a);
+          toast('Link validated — click Open Link ↗');
+        }else if(dr.mode==='jdownloader'){
+          toast('Sent to '+(dr.client||'JDownloader 2')+' ('+(dr.sent||1)+' link)');
+        }else{
+          toast('Queued safe ROM Hub import for '+(item.title||slug));
+        }
+      });
+      out.querySelectorAll('button[data-copy-idx]').forEach(cb=>cb.onclick=async()=>{
+        const u=String((rows[+cb.dataset.copyIdx]||{}).url||'');
+        if(!u) return;
+        try{ await navigator.clipboard.writeText(u); toast('Copied URL'); }
+        catch(_){ window.prompt('Copy URL:',u); }
+      });
+    }else out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
+      +((r.lines||[]).length?'<h3>Plugin Self-Test / Output</h3><pre class="pd-out">'+esc(r.lines.join('\n'))+'</pre>':'');
   });
 };
 
@@ -2893,6 +3205,9 @@ RENDER.hub=async()=>{
       +esc(pl.slug)+'">Repair</button>':'');
   const card=pl=>{
     const caps=(pl.capabilities||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
+    const safety=pl.safety||{};
+    const safetyPill=safety.label?'<span class="pill" style="font-size:10.5px;'+(safety.mode==='rom_only'?'color:var(--ok)':safety.mode==='installer_verified'?'color:var(--warn)':'')+'" title="'+esc(safety.summary||'')+'">'+esc(safety.label)+'</span>':'';
+    const delivPills=(pl.delivery_modes||[]).map(m=>'<span class="pill" style="font-size:10.5px">'+esc(m==='jdownloader'?'JD2':m==='direct'?'Direct':m==='browser'?'Browser':m)+'</span>').join(' ');
     const net=(pl.network||[]).slice(0,2).join(', ');
     const action = pl.runnable===false
       ? '<span class="help" style="margin:0" title="Plugins run on a ROMarr server or desktop install.">Server or desktop only</span>'
@@ -2902,8 +3217,10 @@ RENDER.hub=async()=>{
       ? '<span class="'+(pl.enabled?'dot-ok':'dot-off')+'"></span>'
         +'<span class="help" style="margin:0">'+(pl.enabled?'Enabled':'Disabled')+'</span>'
         +'<button class="mini accent" data-open="'+esc(pl.slug)+'">Open</button>'
+        +(pl.update_available?'<button class="mini accent" data-act="update-one" data-slug="'+esc(pl.slug)+'">Update v'+esc(pl.version)+'</button>':'')
         +'<button class="mini" data-act="'+(pl.enabled?'disable':'enable')+'" '
         +'data-slug="'+esc(pl.slug)+'">'+(pl.enabled?'Disable':'Enable')+'</button>'
+        +'<button class="mini" data-act="uninstall" data-slug="'+esc(pl.slug)+'" title="Uninstall plugin">Remove</button>'
       : '<button class="mini accent" data-act="install" data-slug="'+esc(pl.slug)+'">Install'
         +(pl.key_required?' · key needed':'')+'</button>';
     const ia=hs.archive_org_auth||{};
@@ -3011,8 +3328,8 @@ RENDER.hub=async()=>{
         +'<li>Newsgroup: '+esc(((ap.hints||{}).newsgroups||[]).join(', '))+'</li></ol></details>'
         +'<p class="help">'+esc(ap.credit||'')+'</p></div>' : '';
     return '<div class="pcard'+(pl.installed&&!pl.broken?' installed':'')+'">'
-      +'<h4>'+esc(pl.name)+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
-      +pluginOrigin(pl)
+      +'<h4>'+esc(pl.name)+(pl.version?' <span class="pill" style="font-size:10.5px">v'+esc(pl.installed_version||pl.version)+'</span>':'')+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
+      +'<div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:4px">'+pluginOrigin(pl)+safetyPill+delivPills+'</div>'
       +'<div class="desc">'+esc(pl.description||'No description supplied.')+'</div>'
       +'<div class="meta">'+(caps||'<span class="help" style="margin:0">no capabilities declared</span>')+'</div>'
       +(String(pl.repository||'').startsWith('https://')
@@ -3078,11 +3395,12 @@ RENDER.hub=async()=>{
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
         +'can reach any host and read any file ROMarr can.</div>'))
     +'<div class="panel-note panel-warn" id="vimm-malware-advisory">'
-    +'<b>Active Security Advisory (Windows Users &mdash; Vimm&#39;s Lair):</b> '
-    +'Malicious fake Setup/Installer <code>.exe</code> files have been reported on Vimm&#39;s Lair downloads '
-    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Read Advisory &#8599;</a>). '
-    +'Never run unexpected executables from console ROM archives. ROMarr automatically blocks and deletes '
-    +'executables inside console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
+    +'<b>Security Advisory (Dec 2026 &mdash; Vimm&#39;s Lair &amp; ROM Sites):</b> '
+    +'On Dec 21, 2026, an automated campaign served MopsStealer Windows executables (<code>setup-instaler.exe</code>) on Vimm&#39;s Lair and several other ROM sites '
+    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Kypwny Analysis &#8599;</a> &middot; '
+    +'<a href="https://censys.com/blog/agentic-offensive-framework-rom-game-mod-malware/" target="_blank" rel="noopener noreferrer">Censys Report &#8599;</a>). '
+    +'<b>Update (Dec 25):</b> Vimm&#39;s Lair scrubbed The Vault and restored clean downloads, though its user database (hashed passwords) was exposed &mdash; rotate any reused Vimm&#39;s Lair password. '
+    +'ROMarr&#39;s Strict Payload Guard permanently blocks and deletes unexpected executables across all console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
     +'<a href="#media">Media Management</a>.</div>';
     const acq=hs.acquisition||'';
     const browserSources=hs.browser_search_plugins||[];
@@ -3118,7 +3436,7 @@ RENDER.hub=async()=>{
     const chips=facets.map(([name,n])=>
       '<span class="chip'+(cap===name?' on':'')+'" data-cap="'+esc(name)+'">'
       +esc(name)+'<span class="n">'+n+'</span></span>').join('');
-    const quickFilters=[['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['github','Open-Source Repos']].map(([kw,label])=>
+    const quickFilters=[['homebrew','Homebrew'],['fantasy','Fantasy Consoles'],['patches','Patches & Hacks'],['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['downloaders','Downloaders'],['github','Open-Source Repos']].map(([kw,label])=>
       '<button type="button" class="chip'+(q===kw?' on':'')+'" data-quick="'+esc(kw)+'" aria-pressed="'+(q===kw?'true':'false')+'">'+esc(label)+'</button>').join('');
     const starters=[
       ['archive-org','Internet Archive','Classic ROM & disc sets'],
@@ -3158,16 +3476,26 @@ RENDER.hub=async()=>{
       +(bot.webhook&&bot.webhook.state!=='disabled'?' Webhook: '+esc(bot.webhook.detail)+'.':'')+'</div>'
       +'<a class="mini" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
 
+    const updatesAvail=d.updates_count||items.filter(x=>x.update_available).length||0;
+    const safetyInfo=d.safety||{};
     p.innerHTML='<div class="card">'
       +'<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'
       +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
-      +'<p class="help" style="margin:4px 0 0">Install game, mod, guide, and community plugins. ROMarr verifies and imports into your library.</p></div>'
+      +'<p class="help" style="margin:4px 0 0">Install game, homebrew, mod, guide, and downloader plugins. Every download passes ROMarr\'s Strict Payload Guard (ROM-only by default; executables blocked outside verified PC repacks).</p></div>'
       +'<div class="row" style="gap:8px;flex-wrap:wrap">'
+      +(updatesAvail?'<button class="btn" id="hub-update-all">Update All ('+updatesAvail+')</button>':'')
       +(dlOn?'<button class="btn" id="hub-connect">Set up downloads</button>'
         +'<button class="btn ghost" id="hub-search">Interactive Search</button>':'')
+      +'<a class="btn ghost" href="#clients">Downloader Plugins</a>'
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Docs</a>'
       +'</div></div>'
-      +(dlOn?'':'<div class="panel-note" role="status" style="margin-top:8px"><b>Local Library Mode:</b> Built-in downloading is not included in this build. Install an external download plugin or connect to your self-hosted ROMarr server to enable remote transfers.</div>')
+      +'<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'
+      +'<span class="pill" style="color:var(--ok)">Strict ROM Guard Active ('+esc(String(safetyInfo.blocked_extensions_count||35))+' exec types blocked)</span>'
+      +'<span class="pill">Installed: '+esc(String(d.installed_count||0))+'</span>'
+      +(updatesAvail?'<span class="pill" style="color:var(--warn)">Updates available: '+esc(String(updatesAvail))+'</span>':'<span class="pill">All installed up to date</span>')
+      +(safetyInfo.total_blocked?'<span class="pill" style="color:var(--bad)">Blocked payloads: '+esc(String(safetyInfo.total_blocked))+'</span>':'')
+      +'</div>'
+      +(dlOn?'':'<div class="panel-note" role="status" style="margin-top:8px"><b>Local Library Mode (Store Compliant):</b> Built-in downloading is not included in this build. Install an opt-in downloader plugin from your self-hosted forge or connect to your ROMarr server to enable remote transfers.</div>')
       +starterBar+'</div>'
       +acqNote+browserNote
       +'<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">'
@@ -3300,6 +3628,15 @@ RENDER.hub=async()=>{
 
     {const hc=$('#hub-connect'); if(hc) hc.onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());}
     {const hsb=$('#hub-search'); if(hsb) hsb.onclick=()=>go('search');}
+    const updAll=$('#hub-update-all');
+    if(updAll) updAll.onclick=async()=>{
+      updAll.disabled=true; updAll.textContent='Updating…';
+      const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+        .then(x=>x.json()).catch(()=>({ok:false,error:'Could not update plugins'}));
+      toast(r.ok?'Updated installed plugins':(r.error||'Some plugins could not be updated'));
+      hs=await j('/api/v1/hub/status').catch(()=>hs);
+      render(await load());
+    };
     const unofficial=$('#hub-add-unofficial');
     if(unofficial)unofficial.onclick=async()=>{
       unofficial.disabled=true;
@@ -3734,11 +4071,14 @@ RENDER.hub=async()=>{
 
     p.querySelectorAll('button[data-act]').forEach(b=>b.onclick=async()=>{
       const slug=b.dataset.slug, action=b.dataset.act;
+      if(action==='uninstall'&&!confirm('Uninstall plugin "'+slug+'"?')) return;
       b.disabled=true; b.textContent='Working…'; actionError='';
       try{
-        const r=await fetch('/api/v1/hub/plugin',{method:'POST',
+        const endpoint=(action==='update-all'||action==='update-one')?'/api/v1/hub/plugin/update-all':'/api/v1/hub/plugin';
+        const reqBody=action==='update-all'?{}:(action==='update-one'?{slug}:{slug,action});
+        const r=await fetch(endpoint,{method:'POST',
           headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({slug,action})});
+          body:JSON.stringify(reqBody)});
         let result={};
         try{result=await r.json();}catch(_){result={};}
         if(!r.ok||result.ok!==true){
@@ -3752,6 +4092,9 @@ RENDER.hub=async()=>{
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
+      if(action==='update-one'&&!actionError) toast('Updated '+slug+'.');
+      if(action==='update-all'&&!actionError) toast('Plugins updated.');
+      if(action==='uninstall'&&!actionError) toast('Uninstalled '+slug+'.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
         return openDashboard(slug);
@@ -3986,8 +4329,10 @@ RENDER.library=async()=>{
       ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
       ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}
       · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random game from your library">Backlog Roulette</button>
+      · <button class="btn ghost" id="lib-insights" style="padding:2px 8px;font-size:12px" title="View backlog burn-down, play-time streak, and recommended next games">Backlog Insights</button>
       <label class="help"><input type="checkbox" id="lib-never-played"> Never played only</label></p>
-      <div id="lib-roulette-box"></div>`;
+      <div id="lib-roulette-box"></div>
+      <div id="lib-insights-box"></div>`;
   };
 
   if(!items.length){
@@ -4085,6 +4430,7 @@ RENDER.library=async()=>{
           <b style="margin-left:8px;font-size:16px">${esc(g.title)}</b>
           ${g.platform?`<span class="pill" style="margin-left:6px">${esc(g.platform)}</span>`:''}
           <span class="help" style="margin-left:8px">(${r.candidates_count} eligible)</span>
+          <span id="roulette-compat" style="margin-left:6px"></span>
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
           <select id="roulette-status" aria-label="Play status" style="padding:4px 8px">${opts}</select>
@@ -4093,6 +4439,14 @@ RENDER.library=async()=>{
           <button class="btn" id="roulette-again">Spin Again</button>
         </div>
       </div></div>`;
+    if(pi.is_pc){
+      const slot=box.querySelector('#roulette-compat');
+      const cq=new URLSearchParams({title:g.title||'',platform:g.platform||'',live:'1'});
+      j('/api/v1/pc-intel?'+cq).then(ci=>{
+        if(!current()||!slot||!slot.isConnected||!ci)return;
+        slot.innerHTML=pcCompatBadgesHtml(ci);
+      }).catch(()=>{});
+    }
     const sel=box.querySelector('#roulette-status');
     if(sel) sel.onchange=async()=>{
       await outcome(j('/api/v1/backlog',{method:'POST',headers:{'content-type':'application/json'},
@@ -4104,6 +4458,54 @@ RENDER.library=async()=>{
   };
   const rBtn=p.querySelector('#lib-roulette');
   if(rBtn) rBtn.onclick=spinRoulette;
+  let insightsReqId=0;
+  const iBtn=p.querySelector('#lib-insights');
+  if(iBtn) iBtn.onclick=async()=>{
+    const box=p.querySelector('#lib-insights-box');
+    if(!box)return;
+    if(box.dataset.open==='1'){insightsReqId++;box.innerHTML='';box.dataset.open='0';return;}
+    const reqId=++insightsReqId;
+    box.dataset.open='1';
+    box.innerHTML='<div class="card"><p class="help">Loading backlog insights…</p></div>';
+    const r=await j('/api/v1/backlog/insights?limit=6').catch(()=>null);
+    if(!current()||!box.isConnected||box.dataset.open!=='1'||reqId!==insightsReqId)return;
+    if(!r||!r.ok){box.innerHTML='<div class="card"><p class="help">Could not load backlog insights.</p></div>';return;}
+    const fmtM=m=>m>=60?`${Math.floor(m/60)}h ${m%60}m`:`${m}m`;
+    const bd=Array.isArray(r.monthly_burndown)?r.monthly_burndown:[];
+    const maxAct=Math.max(1,...bd.map(x=>Math.max(x.completed||0,Math.ceil((x.minutes||0)/60))));
+    const bars=bd.map(x=>{
+      const units=Math.max(x.completed||0,Math.ceil((x.minutes||0)/60));
+      const pct=Math.max(8,Math.round((units/maxAct)*100));
+      return `<div style="flex:1;min-width:60px;text-align:center" title="${esc(x.month)}: ${x.completed} completed · ${fmtM(x.minutes||0)} played">
+        <div style="height:44px;display:flex;align-items:flex-end;justify-content:center">
+          <div style="width:60%;height:${pct}%;background:var(--accent);border-radius:4px 4px 0 0;opacity:${units?1:0.25}"></div>
+        </div>
+        <div class="help" style="font-size:11px;margin-top:4px">${esc(x.month.slice(5))}</div>
+        <div class="help" style="font-size:11px">${x.completed}✓ · ${fmtM(x.minutes||0)}</div>
+      </div>`;
+    }).join('');
+    const recs=Array.isArray(r.recommended_next)?r.recommended_next:[];
+    const recHtml=recs.length
+      ?`<div style="margin-top:10px"><div class="help" style="margin-bottom:6px"><b>Recommended next from your unplayed library</b></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">${recs.map(g=>`<a class="btn ghost" style="padding:4px 10px;font-size:12px" href="${esc(gameHref(g.platform,g.id,g.title,g.source||'',g.library_id||''))}" title="${esc(g.reason||'')}">
+          ${esc(g.title)} <span class="help" style="margin-left:4px">${esc(g.platform||'')} · ${esc(g.reason||'')}</span></a>`).join('')}</div></div>`
+      :'';
+    box.innerHTML=`<div class="card" style="border-color:var(--accent)">
+      <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <div><span class="pill" style="background:var(--accent);color:#fff">Backlog Insights</span>
+          <span class="help" style="margin-left:8px">${r.completed_total} / ${r.tracked_total} completed (${r.completion_pct}%)
+          ${r.average_rating?` · ★ ${r.average_rating} avg`:''}
+          · 7d: ${fmtM(r.minutes_7d||0)} (${r.sessions_7d||0} sessions)
+          · 30d: ${fmtM(r.minutes_30d||0)}
+          ${r.streak_days?` · 🔥 ${r.streak_days}d streak`:''}</span></div>
+        <button class="btn ghost" id="lib-insights-close" style="padding:2px 8px;font-size:12px">Hide</button>
+      </div>
+      <div class="row" style="gap:8px;align-items:flex-end">${bars}</div>
+      ${recHtml}
+    </div>`;
+    const closeBtn=box.querySelector('#lib-insights-close');
+    if(closeBtn) closeBtn.onclick=()=>{insightsReqId++;box.innerHTML='';box.dataset.open='0';};
+  };
   document.querySelectorAll('[data-shelf]').forEach(t=>{
     const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};
     t.onclick=open;t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
@@ -4468,7 +4870,9 @@ RENDER.search=async()=>{
           ? `<button data-grab="${esc(r.id)}" data-plat="${esc(r.platform||'')}">Grab</button>`
           : (r.protocol==='browser'&&r.info_url&&/^https:\/\//i.test(String(r.info_url))
             ? `<a class="mini accent" href="${esc(r.info_url)}" target="_blank" rel="noopener noreferrer" title="Requires your browser session on this site">Open Download ↗</a>`
-            : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`)}</div></td>
+            : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`)}${r.hub_slug&&(r.hub_source_id||/^https?:\/\//i.test(String(r.info_url||'')))
+          ? `<button class="mini ghost" data-hub-jd="${esc(r.hub_slug)}" data-sid="${esc(r.hub_source_id||'')}" data-title="${esc(r.title||'')}" data-plat="${esc(r.platform||'')}" data-url="${esc(r.info_url||'')}" title="Send safely through payload guard to JDownloader 2">JD2</button>`
+          : ''}</div></td>
         </tr>`;
     const bestBanner=best?`<div class="best-match">
       <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
@@ -4518,6 +4922,29 @@ RENDER.search=async()=>{
       if(!r.ok) b.disabled=false;
       toast(r.ok?`Grabbed ${r.release}`:(r.error||'Could not grab that release'));
       refreshCounts();
+    });
+    document.querySelectorAll('[data-hub-jd]').forEach(b=>b.onclick=async()=>{
+      b.disabled=true; b.textContent='Sending…';
+      try{
+        const res=await j('/api/v1/hub/plugin/deliver',{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({
+            slug:b.dataset.hubJd,
+            mode:'jdownloader',
+            item:{
+              source_id:b.dataset.sid||b.dataset.title,
+              title:b.dataset.title,
+              platform:($('#s-plat')&&$('#s-plat').value)||b.dataset.plat||'',
+              url:b.dataset.url||'',
+            },
+          })});
+        b.textContent=res.ok?'Sent JD2':'JD2';
+        if(!res.ok) b.disabled=false;
+        toast(res.ok?(res.detail||'Sent to JDownloader 2'):(res.error||'Could not send to JDownloader 2'));
+      }catch(e){
+        b.textContent='JD2'; b.disabled=false;
+        toast(e.message||'Could not send to JDownloader 2');
+      }
     });
   };
   const renderLinked=(l)=>{
@@ -4952,6 +5379,7 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
+    <div class="row" id="game-pc-compat" style="gap:6px;flex-wrap:wrap;margin:6px 0" hidden></div>
     ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
     ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
@@ -4992,6 +5420,7 @@ RENDER.game=async()=>{
   wireGamePatches(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
+  if(d.title)gamePcCompat(d,current);
   if(d.title)gameTrendingMods(d,current);
   const argosy=$('#game-argosy');
   if(argosy)argosy.onclick=()=>{
@@ -5123,6 +5552,40 @@ async function gameTimeToBeat(d,current){
     .filter(([,s])=>s).map(([l,s])=>`${l} ${h(s)}`);
   if(!parts.length)return;
   el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
+  el.hidden=false;
+}
+const PC_COMPAT_SLUGS=new Set(['pc','win','windows','dos','ms-dos','linux','mac','macos','steam']);
+function pcCompatBadgesHtml(r){
+  if(!r||!r.is_pc)return '';
+  const bits=[];
+  const deck=String(r.steam_deck_status||'').toLowerCase();
+  if(deck==='verified')bits.push('<span class="pill" style="background:#1f7a3e;color:#fff">Steam Deck: Verified</span>');
+  else if(deck==='playable')bits.push('<span class="pill" style="background:#9a6700;color:#fff">Steam Deck: Playable</span>');
+  else if(deck==='unsupported')bits.push('<span class="pill" style="background:#8b2635;color:#fff">Steam Deck: Unsupported</span>');
+  const tier=String(r.protondb_tier||'').toLowerCase();
+  const tierColors={native:'#2b7a78',platinum:'#4c8bf5',gold:'#b58900',silver:'#6c757d',bronze:'#a65e2e',borked:'#8b2635'};
+  if(tier&&tier!=='pending'&&tierColors[tier]){
+    const lbl=tier.charAt(0).toUpperCase()+tier.slice(1);
+    const rep=r.protondb_reports?` (${r.protondb_reports})`:'';
+    bits.push(`<span class="pill" style="background:${tierColors[tier]};color:#fff">ProtonDB: ${esc(lbl)}${esc(rep)}</span>`);
+  }
+  return bits.join(' ');
+}
+async function gamePcCompat(d,current){
+  const plat=String(d.platform||'').toLowerCase();
+  const el=$('#game-pc-compat');
+  if(!el||!PC_COMPAT_SLUGS.has(plat))return;
+  const q=new URLSearchParams({title:d.title||'',platform:plat,live:'1'});
+  const r=await j('/api/v1/pc-intel?'+q).catch(()=>null);
+  if(!current()||!el||!r||!r.is_pc)return;
+  const badges=pcCompatBadgesHtml(r);
+  const links=[];
+  if(r.protondb_url&&r.protondb_url.startsWith('https://'))
+    links.push(`<a class="btn ghost" style="padding:2px 8px;font-size:12px" href="${esc(r.protondb_url)}" target="_blank" rel="noopener noreferrer">ProtonDB ↗</a>`);
+  if(r.pcgamingwiki_url&&r.pcgamingwiki_url.startsWith('https://'))
+    links.push(`<a class="btn ghost" style="padding:2px 8px;font-size:12px" href="${esc(r.pcgamingwiki_url)}" target="_blank" rel="noopener noreferrer">PCGamingWiki ↗</a>`);
+  if(!badges&&!links.length)return;
+  el.innerHTML=badges+(links.length?` ${links.join(' ')}`:'');
   el.hidden=false;
 }
 // Nexus Mods' trending mods for the game, after the page, when the user set
@@ -5812,14 +6275,14 @@ function editList(item){
   if(document.querySelector('.modal'))return;
   const isNew=!item.id;
   const kind=item.type||'paste';
-  const types={paste:'Pasted list',url:'List at a URL',steam:'Steam library / wishlist',
-    gog:'GOG profile',xbox:'Xbox (OpenXBL)',psn:'PlayStation (NPSSO)',itchio:'itch.io purchases',
+  const types={paste:'Pasted list / CSV',url:'List at a URL (txt or CSV)',steam:'Steam library / wishlist',
+    gog:'GOG profile / wishlist',xbox:'Xbox (OpenXBL)',psn:'PlayStation (NPSSO)',itchio:'itch.io purchases',
     epic:'Epic Games',ea:'EA',battlenet:'Battle.net',humble:'Humble Bundle'};
   const m=document.createElement('div');
   m.className='modal';
   m.innerHTML=`<div class="box">
     <h3>${isNew?'Add':'Edit'} Import List</h3>
-    <div class="sub">One title per line. '# comments', ranking numbers and
+    <div class="sub">One title per line or a CSV export (title, platform). '# comments', ranking numbers and
       'Title&nbsp;&rarr;tab&larr;&nbsp;platform' lines are understood.</div>
     <div class="field"><label>Name</label>
       <input type="text" data-f="name" value="${esc(item.name||'')}"></div>
@@ -5851,10 +6314,16 @@ function editList(item){
         </select></div>
       <p class="help">For owned games, set Game Details to Public and add your Web API key.
         Leave Default platform blank to keep the store library separate from Wanted.</p></div>
-    <div class="field" data-lt="gog" style="${item.type==='gog'?'':'display:none'}">
-      <label>GOG username</label>
-      <input type="text" data-f="gog_username" value="${esc(item.gog_username||'')}"
-        placeholder="a public gog.com profile name"></div>
+    <div data-lt="gog" style="${item.type==='gog'?'':'display:none'}">
+      <div class="field"><label>GOG username or user ID</label>
+        <input type="text" data-f="gog_username" value="${esc(item.gog_username||'')}"
+          placeholder="public gog.com username, profile URL, or numeric user ID"></div>
+      <div class="field"><label>Source</label>
+        <select data-f="gog_source">
+          <option value="owned"${item.gog_source!=='wishlist'?' selected':''}>Owned games</option>
+          <option value="wishlist"${item.gog_source==='wishlist'?' selected':''}>Public wishlist</option>
+        </select></div>
+      <p class="help">Set your GOG profile or wishlist to Public in GOG Account Settings.</p></div>
     <div data-lt="xbox" style="${item.type==='xbox'?'':'display:none'}">
       <div class="field"><label>OpenXBL API key</label>
         <input type="password" data-f="openxbl_key" autocomplete="new-password"
@@ -10644,7 +11113,8 @@ async function showBulkSearch(page,started=false){
 // What a download client says about a row, where its state alone would not.
 function queueDownload(i){
   const word={queuedDL:'Waiting to start',pausedDL:'Paused in the download client',checkingDL:'Checking files',
-    downloading:'Downloading',downloaded:'Downloaded, waiting for import',error:'Download failed'}[i.dl_state]||'';
+    downloading:'Downloading',queuedPP:'Downloaded, waiting to be unpacked',unpacking:'Checking and unpacking',
+    downloaded:'Downloaded, waiting for import',error:'Download failed'}[i.dl_state]||'';
   const parts=[];
   if(Number.isFinite(i.progress)){
     parts.push(i.progress.toFixed(1)+'%');
@@ -11763,13 +12233,22 @@ RENDER.clients=async()=>{
       repo:'https://git.moveweight.com/BlizzHacker/rom-hub-mdm',
       quick:[['mdm_http','+ MDM HTTP'],['mdm_torrent','+ MDM Torrent']],
     },
+    {
+      slug:'torrents',
+      name:'Torrent & Magnet Routing',
+      desc:'Modular torrent & magnet delivery plugin with tracker health and selective collection routing.',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-torrents',
+      quick:[['qbittorrent','+ qBittorrent'],['deluge','+ Deluge'],['rqbit','+ rqbit']],
+    },
   ];
   const dlPluginsCard=`<div class="card" id="dl-plugins-card" style="margin-bottom:14px">
     <div class="row" style="margin-bottom:8px">
       <h3 style="margin:0">Downloader Plugins</h3>
+      ${dlPlugins&&dlPlugins.plugin_only_mode?'<span class="pill" style="color:var(--ok)">Plugin-Only Mode Active</span>':''}
       <a class="btn ghost" href="#hub" style="margin-left:auto">Open Plugin Hub</a>
     </div>
     <p class="help" style="margin-bottom:10px">Install or update modular downloader packs from ROM Hub, then add any supported client in one click.</p>
+    ${dlPlugins&&dlPlugins.plugin_only_mode?'<p class="help" style="margin:-4px 0 10px">Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.</p>':''}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
       ${dlPacks.map(pk=>{
         const isInstalled=installedDlSet.has(pk.slug);
@@ -18898,6 +19377,7 @@ function themePreviewHtml(t){
 function themeTags(t){
   const base={dark:'Dark',light:'Light',sepia:'Warm'}[t.base]||t.base;
   const tags=[base];
+  if(t.seasonal) tags.push('Seasonal');
   THEME_FIELDS.forEach(f=>{
     const v=themeWord(t,f);
     if(v!==themeDefault(f)){
@@ -18992,10 +19472,44 @@ function themeShare(t){
   box.scrollIntoView({behavior:'smooth'});
 }
 function themeMatches(t,filter){
+  if(filter==='seasonal') return !!t.seasonal;
   if(filter==='dark') return t.base==='dark';
   if(filter==='light') return t.base!=='dark';
   if(filter==='yours') return t.source==='custom';
   return true;
+}
+function themeSeasonalBanner(d){
+  const info=(typeof ROMTHEME!=='undefined'&&typeof ROMTHEME.seasonal==='function')
+    ?ROMTHEME.seasonal()
+    :(d.seasonal&&d.seasonal.current?Object.assign({
+      detectedHemisphere:d.seasonal.current.detected_hemisphere||'northern',
+      active:false
+    },d.seasonal.current):null);
+  if(!info) return '';
+  const isAuto=typeof ROMTHEME!=='undefined'&&typeof ROMTHEME.isSeasonal==='function'&&ROMTHEME.isSeasonal();
+  const region=typeof ROMTHEME!=='undefined'&&typeof ROMTHEME.seasonRegion==='function'
+    ?ROMTHEME.seasonRegion():(info.region||'auto');
+  const hemiLabel=h=>h==='southern'?'Southern Hemisphere':'Northern Hemisphere';
+  const detShort=info.detectedHemisphere==='southern'?'Southern':'Northern';
+  const opt=(v,label)=>'<option value="'+esc(v)+'"'+(region===v?' selected':'')+'>'+esc(label)+'</option>';
+  return '<div class="theme-seasonal" id="t-seasonal">'
+    +'<div class="theme-seasonal-copy">'
+    +'<div class="theme-seasonal-head"><strong>Seasonal calendar</strong> '
+    +'<span class="pill'+(isAuto?' imported':'')+'">'+(isAuto?'Automatic':'Custom theme')+'</span></div>'
+    +'<div class="desc">Today: <strong>'+esc(info.name||info.id)+'</strong> ('
+    +esc(info.occasion||'Seasonal')+' · '+esc(hemiLabel(info.hemisphere))+'). '
+    +(isAuto?'Updates automatically with your local calendar until you pick your own theme.'
+      :'Keeping your chosen theme. Switch back any time to follow the global calendar.')+'</div></div>'
+    +'<div class="theme-seasonal-ctrl">'
+    +'<label class="theme-season-label">Hemisphere '
+    +'<select id="t-season-region" aria-label="Seasonal hemisphere">'
+    +opt('auto','Auto ('+detShort+')')
+    +opt('northern','Northern')
+    +opt('southern','Southern')
+    +'</select></label>'
+    +(isAuto?'<span class="mini" aria-live="polite">Following calendar</span>'
+      :'<button class="mini accent" id="t-season-use" type="button">Use seasonal default</button>')
+    +'</div></div>';
 }
 RENDER.themes=async()=>{
   const version=pageVersion;
@@ -19009,12 +19523,14 @@ RENDER.themes=async()=>{
   THEME_ED.meta=d;
   const active=ROMTHEME.pack();
   const activeId=active?active.id:ROMTHEME.mode();
+  const isSeasonal=typeof ROMTHEME.isSeasonal==='function'&&ROMTHEME.isSeasonal();
   const all=[...d.builtin,...d.custom];
   if(THEME_ED.filter==='yours'&&!d.custom.length) THEME_ED.filter='all';
   const filter=THEME_ED.filter;
   const card=(t,i)=>{
     if(!themeMatches(t,filter)) return '';
     const on=t.id===activeId&&(!!active===!t.plain);
+    const pinSeasonal=on&&isSeasonal&&!!t.seasonal;
     return '<div class="pcard theme-card'+(on?' on':'')+'">'
       +themePreviewHtml(t)
       +'<h4>'+esc(t.name)+(on?' <span class="pill imported">Active</span>':'')
@@ -19023,7 +19539,8 @@ RENDER.themes=async()=>{
       +(t.description?'<div class="desc">'+esc(t.description)+'</div>':'')
       +themeTags(t)
       +'<div class="meta">'
-      +'<button class="mini accent" data-tapply="'+i+'"'+(on?' disabled':'')+'>'+(on?'Applied':'Apply')+'</button>'
+      +'<button class="mini accent" data-tapply="'+i+'"'+(on&&!pinSeasonal?' disabled':'')+'>'
+      +(pinSeasonal?'Pin theme':(on?'Applied':'Apply'))+'</button>'
       +'<button class="mini" data-tedit="'+i+'">'+(t.source==='custom'?'Edit':'Edit a copy')+'</button>'
       +'<button class="mini" data-tshare="'+i+'">Share</button>'
       +(t.source==='custom'?'<button class="mini" data-tdel="'+i+'">Delete</button>':'')
@@ -19031,12 +19548,13 @@ RENDER.themes=async()=>{
   };
   const chip=(id,label)=>'<button class="mini" data-tfilter="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>';
   $('#page').innerHTML='<div class="card"><h3>Themes</h3>'
-    +'<p class="help">Pick how ROMarr looks in this browser. A theme changes colours, and can add a font, '
-    +'a look (bevelled, glass or neon) and a background texture, so it can never break a page or run code. '
+    +'<p class="help">Pick how ROMarr looks in this browser. Unless you choose your own theme, ROMarr automatically '
+    +'rotates through global seasonal themes using your local calendar and hemisphere — completely offline. '
     +'Dark, Light and Warm in the sidebar are themes too, and an accent you pick there sits on top of any theme.</p>'
+    +themeSeasonalBanner(d)
     +'<div class="row" style="margin:0 0 12px"><button class="btn" id="t-new">New theme</button>'
     +'<button class="btn ghost" id="t-import-open">Import a theme</button></div>'
-    +'<div class="theme-filter" role="group" aria-label="Show">'+chip('all','All')+chip('dark','Dark')+chip('light','Light')
+    +'<div class="theme-filter" role="group" aria-label="Show">'+chip('all','All')+chip('seasonal','Seasonal')+chip('dark','Dark')+chip('light','Light')
     +(d.custom.length?chip('yours','Yours'):'')+'</div>'
     +'<div class="pgrid theme-grid">'+all.map(card).join('')+'</div></div>'
     +'<div class="card" id="t-import" hidden><h3>Import a theme</h3>'
@@ -19057,6 +19575,24 @@ RENDER.themes=async()=>{
     +'<a href="'+THEMES_GUIDE+'" target="_blank" rel="noopener noreferrer">theme guide</a> '
     +'explains every field. Accepted themes ship to every ROMarr install.</p></div>';
   const page=$('#page');
+  const sRegion=$('#t-season-region');
+  if(sRegion&&typeof ROMTHEME.setSeasonRegion==='function'){
+    sRegion.onchange=()=>{
+      ROMTHEME.setSeasonRegion(sRegion.value);
+      const info=typeof ROMTHEME.seasonal==='function'?ROMTHEME.seasonal():null;
+      toast(info?'Seasonal calendar: '+info.name+' ('+(info.hemisphere==='southern'?'Southern':'Northern')+')':'Seasonal hemisphere updated');
+      RENDER.themes();
+    };
+  }
+  const sUse=$('#t-season-use');
+  if(sUse&&typeof ROMTHEME.useSeasonal==='function'){
+    sUse.onclick=()=>{
+      ROMTHEME.useSeasonal();
+      const info=typeof ROMTHEME.seasonal==='function'?ROMTHEME.seasonal():null;
+      toast(info?'Theme: '+info.name+' (seasonal default)':'Using seasonal default');
+      RENDER.themes();
+    };
+  }
   page.querySelectorAll('[data-tfilter]').forEach(b=>b.onclick=()=>{THEME_ED.filter=b.dataset.tfilter;RENDER.themes();});
   page.querySelectorAll('[data-tapply]').forEach(b=>b.onclick=()=>themeApply(all[+b.dataset.tapply]));
   page.querySelectorAll('[data-tshare]').forEach(b=>b.onclick=()=>themeShare(all[+b.dataset.tshare]));
@@ -19202,8 +19738,9 @@ function paintTheme(){
   // With a theme on, the mode buttons show nothing pressed and the rail names
   // the theme instead: pressing a mode is how you leave it.
   const pack=typeof ROMTHEME.pack==='function'?ROMTHEME.pack():null;
+  const seasonal=typeof ROMTHEME.isSeasonal==='function'&&ROMTHEME.isSeasonal();
   const named=$('#theme-pack-name');
-  if(named){named.textContent=pack?pack.name:'';named.hidden=!pack;}
+  if(named){named.textContent=pack?(seasonal?pack.name+' · Seasonal':pack.name):'';named.hidden=!pack;}
   document.querySelectorAll('[data-theme-set]').forEach(b=>{
     const active=!pack&&b.dataset.themeSet===mode;
     b.classList.toggle('on',active);
@@ -20213,6 +20750,16 @@ CSS += """
 .theme-filter{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
 .theme-filter button[aria-pressed="true"]{border-color:var(--accent-line);color:var(--accent-text);
   background:var(--accent-soft)}
+.theme-seasonal{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+  gap:12px;padding:12px 14px;margin:0 0 14px;background:var(--surface-2);
+  border:1px solid var(--line);border-radius:var(--r-md)}
+.theme-seasonal-copy{flex:1 1 280px;min-width:0}
+.theme-seasonal-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;font-size:13.5px}
+.theme-seasonal-copy .desc{font-size:12.5px;color:var(--fg-2);line-height:1.45}
+.theme-seasonal-ctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.theme-season-label{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
+.theme-season-label select{font-size:12px;padding:4px 8px;background:var(--bg);color:var(--fg);
+  border:1px solid var(--line);border-radius:var(--r-sm)}
 .theme-share textarea{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 .theme-steps{margin:6px 0 10px 18px;line-height:1.7;color:var(--fg-2);font-size:13px}
 """

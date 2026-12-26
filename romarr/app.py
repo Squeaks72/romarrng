@@ -69,7 +69,7 @@ import unicodedata
 
 import requests
 
-from .backlog import BacklogStore, pc_intel_links
+from .backlog import BacklogStore, fetch_pc_compatibility, pc_intel_links
 from .backlog_tables import backlog_file
 from . import arcade_rebuild
 from .catalog_metadata import LaunchBoxCatalog
@@ -100,6 +100,7 @@ from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
 from . import downloader_plugins
 from . import repack_unpack
+from .completed_cleanup import delete_folder, job_folder
 from .bulk_search import BulkSearch
 from . import builtin_plugins  # add-on connections switch on here
 from .emulators import EmulatorHub
@@ -129,6 +130,7 @@ from .indexers import (
     ProwlarrConfig,
     ProwlarrDownloadError,
     parse_prowlarr_indexer_ids,
+    parse_prowlarr_search_other,
 )
 from .library import ALREADY_THERE, _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
 from .selective_import import remote_member_path, selected_import_path
@@ -188,7 +190,7 @@ from . import package_facts, update_versions
 from .game_packages import (BASE, DEFAULT_PARTS, DLC, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS,
                             PARTS, UPDATE, describe_parts, normalise_parts, real_name)
 from . import portal_player, portal_socket
-from .store import Event, QueueItem, SeerrRequest, Store, SwitchCompressionJob, now_iso, title_key
+from .store import Event, QueueItem, SeerrRequest, StateWriteUncertain, Store, SwitchCompressionJob, now_iso, title_key
 from .ui import favicon_svg as ui_favicon_svg
 from .ui import web_manifest, service_worker, app_icon
 from .ui import page as ui_page
@@ -197,7 +199,7 @@ from .ui import login_page as ui_login_page
 from .version import compare_key, derive_version, is_unknown
 from .sidecars import read_nfo
 from .build_info import get_build_info
-LIST_ACCOUNT_FIELDS = ("type", "provider", "source", "content", "profile", "url",
+LIST_ACCOUNT_FIELDS = ("type", "provider", "source", "gog_source", "content", "profile", "url",
                        "steam_id", "gog_username", *LIST_SECRETS)
 LIST_SYNC_FIELDS = ("owned_snapshot", "unmatched", "last_sync", "_epic_saved")
 
@@ -1354,6 +1356,7 @@ class ROMarr:
         self.downloads_disabled_by_policy = (
             self.app_store_mode
             or str(e.get("ROMARR_DISABLE_DOWNLOADS", "")).strip().lower() in ("1", "true", "yes")
+            or str(e.get("ROMARR_PLUGIN_DOWNLOADERS_ONLY", "")).strip().lower() in ("1", "true", "yes")
         )
         self.game_library = build_library(self.initial_library_kind, e)
         # Kept under the old name so the rest of the service, and anything that
@@ -3540,9 +3543,14 @@ class ROMarr:
                     except ValueError:
                         log.warning("Ignoring invalid stored Prowlarr indexer_ids; searching all indexers")
                         indexer_ids = ()
+                    try:
+                        search_other = parse_prowlarr_search_other(cfg.get("search_other", True))
+                    except ValueError:
+                        search_other = True
                     active_prowlarr = Prowlarr(ProwlarrConfig(
                         base_url=cfg.get("url", ""), api_key=cfg.get("api_key", ""),
-                        timeout=timeout, indexer_ids=indexer_ids))
+                        timeout=timeout, indexer_ids=indexer_ids,
+                        search_other=search_other))
                     active_prowlarr_url = cfg.get("url", "")
                     break
             if active_prowlarr is not None:
@@ -3669,7 +3677,15 @@ class ROMarr:
                 and item["epic_code"] != stored.get("epic_code")
                 and item.get("epic_refresh") == stored.get("epic_refresh")):
             item.pop("epic_refresh", None)
-        same_account = all((item.get(key) or "") == (stored.get(key) or "")
+        def _norm_account_val(rec: dict, key: str) -> str:
+            if key == "gog_source":
+                if str(rec.get("type") or "").lower() != "gog":
+                    return ""
+                src = str(rec.get("gog_source") or rec.get("source") or "owned").strip().lower()
+                return "wishlist" if src == "wishlist" else "owned"
+            return str(rec.get(key) or "")
+
+        same_account = all(_norm_account_val(item, key) == _norm_account_val(stored, key)
                            for key in LIST_ACCOUNT_FIELDS)
         for key in LIST_SYNC_FIELDS:
             item.pop(key, None)
@@ -4074,7 +4090,8 @@ class ROMarr:
                 selected_ids = parse_prowlarr_indexer_ids(cfg.get("indexer_ids"))
                 probe = Prowlarr(ProwlarrConfig(
                     base_url=url, api_key=key, timeout=indexer_timeout(cfg),
-                    indexer_ids=selected_ids))
+                    indexer_ids=selected_ids,
+                    search_other=parse_prowlarr_search_other(cfg.get("search_other", True))))
                 indexers = probe.indexers()
                 private = sum(1 for i in indexers if i.get("privacy") == "private")
                 msg = f"Connected, {len(indexers)} indexer(s), {private} private"
@@ -4610,50 +4627,48 @@ class ROMarr:
                 entry["ms"] = max(entry["ms"], elapsed_ms)
                 entry["found"] += count
 
-        def search_term(term):
-            """Query all captured indexer sources for one search string."""
-            releases = []
+        def search_one(term, label, source):
+            """Query a single indexer source for one search string."""
+            if source is not prowlarr:
+                with timing_lock:
+                    held = label in failed
+                if held:
+                    return []
+                waiting = self.indexer_status.blocked_for(label)
+                if waiting:
+                    note_left_out({label: waiting})
+                    return []
             with ExitStack() as sessions:
-                for label, source in sources:
-                    if source is not prowlarr:
-                        with timing_lock:
-                            held = label in failed
-                        if held:
-                            continue
-                        waiting = self.indexer_status.blocked_for(label)
-                        if waiting:
-                            note_left_out({label: waiting})
-                            continue
-                    client = source
-                    t0 = time.monotonic()
-                    since = self.indexer_status.now()
+                client = source
+                t0 = time.monotonic()
+                since = self.indexer_status.now()
+                try:
+                    if isinstance(source, Prowlarr) or getattr(source, "_owns_session", False):
+                        client = copy(source)
+                    if getattr(source, "_owns_session", False):
+                        client._session = sessions.enter_context(requests.Session())
+                    if isinstance(client, Prowlarr) and source is prowlarr:
+                        client._privacy = privacy
                     try:
-                        if isinstance(source, Prowlarr) or getattr(source, "_owns_session", False):
-                            client = copy(source)
-                        if getattr(source, "_owns_session", False):
-                            client._session = sessions.enter_context(requests.Session())
-                        if isinstance(client, Prowlarr) and source is prowlarr:
-                            client._privacy = privacy
-                        try:
-                            found = list(client.search(term) or [])
-                        finally:
-                            if isinstance(client, Prowlarr):
-                                note_left_out(getattr(client, "left_out", None) or {})
-                        releases.extend(found)
-                        record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
-                        if source is not prowlarr:
-                            self._note_indexer_search(label, since)
-                    except Exception as err:
-                        record_timing(label, int((time.monotonic() - t0) * 1000), 0)
-                        log.warning("%s search failed for %r: %s", label, term,
-                                    loggable_search_error(err))
-                        if source is not prowlarr and isinstance(err, requests.RequestException):
-                            with timing_lock:
-                                first = label not in failed
-                                failed.add(label)
-                            if first:
-                                self._note_indexer_search(label, since, err)
-            return releases
+                        found = list(client.search(term) or [])
+                    finally:
+                        if isinstance(client, Prowlarr):
+                            note_left_out(getattr(client, "left_out", None) or {})
+                    record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
+                    if source is not prowlarr:
+                        self._note_indexer_search(label, since)
+                    return found
+                except Exception as err:
+                    record_timing(label, int((time.monotonic() - t0) * 1000), 0)
+                    log.warning("%s search failed for %r: %s", label, term,
+                                loggable_search_error(err))
+                    if source is not prowlarr and isinstance(err, requests.RequestException):
+                        with timing_lock:
+                            first = label not in failed
+                            failed.add(label)
+                        if first:
+                            self._note_indexer_search(label, since, err)
+                    return []
 
         include_browser = bool(getattr(_SEARCH_REPORT, "include_browser", False))
 
@@ -4672,11 +4687,22 @@ class ROMarr:
             record_timing("rom-hub", int((time.monotonic() - t0) * 1000), len(found))
             return found
 
-        # Enabled ROM Hub plugins are searched alongside the indexers: the
-        # same titles, scored by the same rules, grabbable from the same
-        # Interactive Search page. One query, not per-term: the Hub's own
-        # fan-out already merges every plugin's answer for it.
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        # Enabled ROM Hub plugins and every distinct indexer source are queried
+        # concurrently so fast sources (Hydra, Redump, fast Torznab/Newznab)
+        # never sit blocked behind a slow Prowlarr fan-out. Merge order stays
+        # deterministic: bare title -> platform-qualified -> aliases -> ROM Hub.
+        terms = [game]
+        if platform is not None:
+            terms.append(f"{game} {platform.name}")
+        extra = 0
+        for alias in clean_aliases(game, self._title_aliases(game, platform)):
+            if extra >= ALIAS_SEARCH_TERMS:
+                break
+            extra += 1
+            terms.append(alias)
+
+        pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1))
+        with ThreadPoolExecutor(max_workers=pool_size) as pool:
             hub_search = pool.submit(timed_hub)
             privacy = {}
             if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
@@ -4684,19 +4710,12 @@ class ROMarr:
                     privacy = prowlarr._private_ids()
                 except Exception as err:
                     log.warning("prowlarr privacy lookup failed: %r", err)
-            searches = [pool.submit(search_term, game), hub_search]
-            if platform is not None:
-                searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))
-            # The game's other titles (#744): a German-only dump is named
-            # "Pokemon - Schwarze Edition", which no query for "Pokemon Black
-            # Version" finds. Bare titles only, at most ALIAS_SEARCH_TERMS, so
-            # one game never multiplies into a dozen queries per indexer.
-            extra = 0
-            for alias in clean_aliases(game, self._title_aliases(game, platform)):
-                if extra >= ALIAS_SEARCH_TERMS:
-                    break
-                extra += 1
-                searches.insert(-1, pool.submit(search_term, alias))
+            searches = [
+                pool.submit(search_one, term, label, source)
+                for term in terms
+                for label, source in sources
+            ]
+            searches.append(hub_search)
         seen: set[tuple[str, str, str]] = set()
         merged = []
         for search in searches:
@@ -5781,6 +5800,15 @@ class ROMarr:
             judged[:len(usable)] = [by_id[id(r)] for r in ordered]
 
         key = f"{game}|{platform.slug if platform else ''}"
+        def _safe_hub_source_id(download_url: str) -> str:
+            raw = str(download_url or "")
+            if not raw.startswith(hub.HUB_SCHEME):
+                return ""
+            try:
+                return str(hub.decode_result(raw).get("source_id") or "")
+            except ValueError:
+                return ""
+
         held = {}
         items = []
         for n, (verdict, r, fallback_rank) in enumerate(judged):
@@ -5802,6 +5830,8 @@ class ROMarr:
                 # browser may have.
                 "info_url": getattr(r, "info_url", ""),
                 "play_url": getattr(r, "play_url", ""),
+                "hub_slug": (r.indexer[4:] if str(r.indexer or "").startswith("hub:") else ""),
+                "hub_source_id": _safe_hub_source_id(r.download_url),
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
@@ -8725,7 +8755,10 @@ class ROMarr:
         # Prefer completed downloads first so an already-finished transfer can
         # be re-queued and imported immediately.
         for client in self.clients:
-            cid = str(getattr(client, "client_id", "") or getattr(client, "name", "") or "")
+            # A block records the configured client's own id; a client that
+            # came from the environment has only a name.
+            cid = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "")
+                      or getattr(client, "client_id", "") or getattr(client, "name", "") or "")
             if preferred_client and cid and cid != preferred_client:
                 continue
             try:
@@ -8738,9 +8771,14 @@ class ROMarr:
             except Exception as exc:  # noqa: BLE001 - best-effort recovery lookup
                 log.debug("unblock completed lookup failed on %s: %s", cid, exc)
             try:
-                active_fn = getattr(client, "torrents", None)
+                active_fn = (getattr(client, "active_downloads", None)
+                             or getattr(client, "torrents", None))
                 if callable(active_fn):
                     for item in active_fn() or []:
+                        # A failed Usenet job does not start again by itself.
+                        if (isinstance(item, dict) and item.get("state") == "error"
+                                and item.get("worker_active") is False):
+                            continue
                         if isinstance(item, dict) and _matches(item):
                             rid = str(item.get("id") or item.get("hash") or wanted_id or btih).lower()
                             return cid or preferred_client, rid, False
@@ -8766,8 +8804,24 @@ class ROMarr:
             client_id, dl_id, is_completed = self._find_client_download_for_block(entry)
             if client_id and dl_id:
                 with self.store._lock:
+                    def _same_job(q: QueueItem) -> bool:
+                        return (bool(q.download_id) and q.download_id.lower() == dl_id
+                                and (not q.download_client or q.download_client == client_id))
+
+                    # A failed row that was kept in the queue runs again for its own client.
+                    restored = False
+                    for q in self.queue:
+                        if q.state == "failed" and _same_job(q):
+                            q.state, q.detail, q.at = "grabbed", "re-queued after unblock", now_iso()
+                            q.waited_at = q.failure_scope = ""
+                            q.release_fault = q.blocklisted = False
+                            if not q.download_client:
+                                q.download_client = client_id
+                            restored = True
+                    if restored:
+                        self.store.save()
                     already = any(
-                        (q.download_id and q.download_id.lower() == dl_id)
+                        _same_job(q)
                         or (q.release_id and q.release_id == str(entry_id)
                             and q.state in ("queued", "grabbed", "import-review"))
                         for q in self.queue
@@ -11068,7 +11122,7 @@ class ROMarr:
                 # Games here ship as base game, update and DLC packages.
                 "parts": platform.slug in PACKAGE_PLATFORMS,
                 "extensions": list(platform.extensions),
-                "max_size_mb": platform.max_size // (1024 * 1024),
+                "max_size_mb": platform.max_release_size // (1024 * 1024),
                 "play_routes": list(routes.kinds),
                 "players": list(routes.players),
                 "plays": routes.plays_without_downloading,
@@ -15918,7 +15972,8 @@ class ROMarr:
             raise RetryJobSoon(result["message"])
         return result["message"]
 
-    def update_plugins(self, *, request_id=None, verified_offers=None) -> dict:
+    def update_plugins(self, *, request_id=None, verified_offers=None,
+                       only_slug: str | None = None) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""
         from . import lxc_update, selfupdate
 
@@ -15926,12 +15981,14 @@ class ROMarr:
             return (lxc_update.reserved() if lxc_update.supported(self.store.path)
                     else selfupdate.worker_reserved(selfupdate.detect()))
 
+        kwargs: dict = {"updater_reserved": updater_reserved}
         if verified_offers is not None:
-            return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id,
-                                      verified_offers=verified_offers)
+            kwargs["verified_offers"] = verified_offers
         if request_id:
-            return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id)
-        return hub.update_plugins(updater_reserved=updater_reserved)
+            kwargs["request_id"] = request_id
+        if only_slug:
+            kwargs["only_slug"] = only_slug
+        return hub.update_plugins(**kwargs)
 
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
@@ -17595,6 +17652,50 @@ class ROMarr:
                                     release=row.release, indexer=row.indexer, detail=detail))
         return len(dead)
 
+    def _remove_imported_job(self, row: QueueItem, job: dict, path: Path,
+                             keep: list, finished: list[dict]) -> bool:
+        """Delete an imported Usenet job's folder, then its history entry.
+
+        Anything in doubt keeps both, so a job that is still listed in the
+        client still has its files.
+        """
+        client = job.get("_romarr_client")
+        name, job_id = str(job.get("name") or ""), str(job.get("id") or "")
+        with self._lock:
+            waiting = any(
+                q is not row
+                and (not q.download_client or not row.download_client
+                     or q.download_client == row.download_client)
+                and str(q.download_id or "") == job_id
+                and q.state != "imported"
+                for q in self.queue
+            )
+        if not job_id or job_id != str(row.download_id or ""):
+            folder, why = None, "it was not matched by its id"
+        elif waiting:
+            folder, why = None, "another request still needs it"
+        else:
+            try:
+                # An entry of the same name is an earlier grab whose folder is
+                # gone: SABnzbd names a second folder "<name>.1" otherwise.
+                folder, why = job_folder(
+                    str(job.get("content_path") or ""), path, name, keep=keep,
+                    others=[str(other.get("content_path") or "") for other in finished
+                            if other.get("_romarr_client") is client and other.get("name") != name])
+                if folder is not None:
+                    delete_folder(folder)
+            except OSError as err:
+                folder, why = None, f"its folder could not be deleted: {err}"
+        if folder is None:
+            log.warning("kept the imported download %r: %s", name, why)
+            return False
+        if not client.forget_completed(job_id):
+            log.warning("deleted the imported download %r, but %s still lists it",
+                        name, getattr(client, "display_name", "") or client.name)
+            return False
+        log.info("removed the imported download %r", name)
+        return True
+
     def _import_finished(self, *, retry_failed: bool = True,
                          messages: list[Message] | None = None) -> list[dict]:
         """Import anything the download client has completed.
@@ -17623,6 +17724,7 @@ class ROMarr:
 
         results = []
         compression_candidates = []
+        imported_jobs = []
         finished = []
         for client in self.clients:
             if not getattr(client, "configured", True):
@@ -17722,6 +17824,7 @@ class ROMarr:
             raw_download_path = str(torrent.get("content_path") or torrent.get("save_path") or "")
             client_maps = self._path_mappings_for(source_client, raw_download_path)
             path = map_remote_path(raw_download_path, client_maps)
+            download_path = path
             members = None
             if (queue_item is not None and (
                     queue_item.file_selection_required
@@ -18124,6 +18227,19 @@ class ROMarr:
                             except Exception as err:
                                 log.warning("could not clean up collection torrent %r: %s",
                                             queue_item.download_id, err)
+            if (all_ok and queue_item is not None and queue_item.state == "imported"
+                    and getattr(source_client, "remove_completed", False) is True
+                    and not queue_item.import_intent):
+                keep_roots = [self.library_root(target_cfg), self.library]
+                for lib_cfg in (self.store.list_items("libraries") or []):
+                    try:
+                        root_p = self.library_root(lib_cfg)
+                        if root_p:
+                            keep_roots.append(root_p)
+                    except Exception:
+                        pass
+                keep_roots.extend(o.destination for o in outcomes if getattr(o, "destination", None))
+                imported_jobs.append((queue_item, torrent, download_path, keep_roots))
             if all_ok:
                 kind = "romm_import" if isinstance(target_lib, Romm) else "import"
                 self.discord_bot.publish(kind, game_title, platform.slug)
@@ -18186,10 +18302,12 @@ class ROMarr:
         # Save the import paths before a worker can replace their files. A
         # partial queue-backed import publishes no paths, so it waits for retry.
         try:
-            self.store.save(raise_on_error=bool(compression_candidates))
+            self.store.save(raise_on_error=bool(compression_candidates or imported_jobs))
         except OSError:
-            log.warning("compress: import state could not be saved; keeping originals")
+            log.warning("import state could not be saved; keeping originals and downloads")
         else:
+            for job in imported_jobs:
+                self._remove_imported_job(*job, finished)
             for candidate in compression_candidates:
                 self._compress_after_import(*candidate)
         return results
@@ -20425,11 +20543,47 @@ def make_handler(service: ROMarr):
                     return self._json(200, res)
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/insights":
+                try:
+                    cached = getattr(service, "_library_cache", None)
+                    shelf_games = (cached[0] if cached and cached[0] else [])
+                    shelf_rows = [
+                        {
+                            "id": getattr(g, "id", ""),
+                            "source": getattr(g, "source", ""),
+                            "library_id": getattr(g, "library_id", ""),
+                            "name": getattr(g, "name", ""),
+                            "platform": service._slug_of(g),
+                            "cover": getattr(g, "cover", ""),
+                            "year": getattr(g, "year", 0),
+                            "genres": getattr(g, "genres", ()),
+                        }
+                        for g in shelf_games
+                    ]
+                    lim = int((query.get("limit") or ["6"])[0] or 6)
+                    data = service.backlog_store().insights(
+                        shelf_rows,
+                        journal_daily=service.play_journal().daily_aggregates(),
+                        game_meta=service.store.all_game_meta(),
+                        limit_recommended=lim,
+                    )
+                    return self._json(200, data)
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/pc-intel":
+                title_q = (query.get("title") or [""])[0]
+                plat_q = (query.get("platform") or [""])[0]
+                appid_q = (query.get("steam_appid") or [""])[0]
+                if (query.get("live") or [""])[0] == "1":
+                    return self._json(200, fetch_pc_compatibility(
+                        title_q,
+                        platform=plat_q,
+                        steam_appid=appid_q,
+                    ))
                 return self._json(200, pc_intel_links(
-                    (query.get("title") or [""])[0],
-                    platform=(query.get("platform") or [""])[0],
-                    steam_appid=(query.get("steam_appid") or [""])[0],
+                    title_q,
+                    platform=plat_q,
+                    steam_appid=appid_q,
                 ))
             if route.path == "/api/v1/upgrades/revisions":
                 shelf_rows = [
@@ -20944,13 +21098,22 @@ def make_handler(service: ROMarr):
                     "downloads_allowed": service.downloads_allowed(),
                     "registered_client_types": sorted(CLIENT_TYPES.keys()),
                 })
+            if route.path == "/api/v1/hub/safety":
+                from . import payload_guard
+                return self._json(200, {
+                    **payload_guard.safety_status(),
+                    "clamav_enabled": bool(service.store.settings.get("clamav_enabled")),
+                    "dats_loaded": len(getattr(service.dats, "dats", {}) or {}),
+                })
             if route.path in ("/api/v1/hub/plugin/detail", "/api/v1/hub/plugin/sync"):
                 slug = (query.get("slug") or [""])[0].strip()
                 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
                     return self._json(400, {"error": "a plugin slug is required"})
                 if route.path == "/api/v1/hub/plugin/sync":
                     return self._json(200, plugin_dashboard.sync_status(slug))
-                result = plugin_dashboard.detail(slug)
+                _, jd_name = plugin_dashboard._find_jdownloader_client(service)
+                result = plugin_dashboard.detail(
+                    slug, settings=service.store.settings, jdownloader_name=jd_name)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
                 job_id = (query.get("job_id") or [""])[0].strip()
@@ -22623,7 +22786,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/importlist":
                 cfg = {k: body.get(k, "") for k in
                        ("id", "name", "type", "platform", "content", "url",
-                        "steam_id", "profile", "api_key", "source",
+                        "steam_id", "profile", "api_key", "source", "gog_source",
                         "gog_username", "openxbl_key", "npsso", "itchio_key",
                         "epic_code", "ea_token", "battlenet_json",
                         "humble_cookie", "battlenet_cookie", "provider")}
@@ -22635,6 +22798,11 @@ def make_handler(service: ROMarr):
                         "known": sorted(LIST_TYPES)})
                 provider = str(cfg.get("provider") or "")
                 cfg["provider"] = provider if cfg["type"] == "paste" and provider in OWNED_PROVIDERS else ""
+                if cfg["type"] == "gog":
+                    raw_gog_src = str(cfg.get("gog_source") or cfg.get("source") or "owned").strip().lower()
+                    cfg["gog_source"] = "wishlist" if raw_gog_src == "wishlist" else "owned"
+                else:
+                    cfg["gog_source"] = ""
                 # Take the whole document a person pasted, not just the
                 # bare value: every token page is JSON and select-all-copy
                 # is what actually happens.
@@ -22682,7 +22850,7 @@ def make_handler(service: ROMarr):
                 from .lists import fetch_entries as _fetch_entries
                 preview_cfg = {k: body.get(k) or ""
                                for k in ("type", "content", "url", "steam_id",
-                                         "profile", "api_key", "source",
+                                         "profile", "api_key", "source", "gog_source",
                                          "gog_username", "openxbl_key",
                                          "npsso", "itchio_key", "epic_code",
                                          "ea_token", "battlenet_json",
@@ -23012,6 +23180,56 @@ def make_handler(service: ROMarr):
                     email=payload.get("email", ""), password=payload.get("password", ""),
                     clear=payload.get("clear", False))
                 return self._json(200 if result.get("ok") else 400, result)
+            if route.path == "/api/v1/hub/plugin/update-all":
+                payload = body if isinstance(body, dict) else {}
+                if "slug" in payload and payload["slug"] is not None:
+                    raw_slug = payload["slug"]
+                    if not isinstance(raw_slug, str):
+                        return self._json(400, {"error": "invalid plugin slug"})
+                    only_slug = raw_slug.strip()
+                    if not only_slug or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", only_slug):
+                        return self._json(400, {"error": "invalid plugin slug"})
+                else:
+                    only_slug = ""
+                result = service.change_hub_plugin(
+                    lambda: service.update_plugins(only_slug=only_slug or None)
+                )
+                return self._json(200 if result.get("ok") else 500, result)
+            if route.path == "/api/v1/hub/plugin/delivery":
+                payload = body if isinstance(body, dict) else {}
+                slug = str(payload.get("slug") or "").strip()
+                mode = str(payload.get("mode") or "auto").strip().lower()
+                if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+                    return self._json(400, {"error": "a plugin slug is required"})
+                if mode not in plugin_dashboard.DELIVERY_MODES:
+                    return self._json(400, {"error": "mode must be auto, direct, jdownloader, or browser"})
+                with service._metadata_lock:
+                    prev_prefs = dict(service.store.settings.get("hub_plugin_delivery") or {})
+                    prefs = dict(prev_prefs)
+                    if mode == "auto":
+                        prefs.pop(slug, None)
+                    else:
+                        prefs[slug] = mode
+                    service.store.settings["hub_plugin_delivery"] = prefs
+                    try:
+                        service.store.save(raise_on_error=True)
+                    except StateWriteUncertain as exc:
+                        # Replacement already happened on disk; keep in-memory state aligned.
+                        return self._json(500, {"ok": False, "uncertain": True, "error": f"Delivery mode written with uncertain durability: {exc}"})
+                    except OSError as exc:
+                        service.store.settings["hub_plugin_delivery"] = prev_prefs
+                        return self._json(500, {"ok": False, "error": f"Could not save delivery mode: {exc}"})
+                return self._json(200, {"ok": True, "slug": slug, "mode": mode})
+            if route.path == "/api/v1/hub/plugin/deliver":
+                payload = body if isinstance(body, dict) else {}
+                slug = str(payload.get("slug") or "").strip()
+                if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+                    return self._json(400, {"error": "a plugin slug is required"})
+                result = plugin_dashboard.deliver(
+                    service, slug, str(payload.get("mode") or ""),
+                    payload.get("item") if isinstance(payload.get("item"), dict) else {})
+                code = 200 if result.get("ok") else (403 if result.get("code") == "download_plugin_required" else 400)
+                return self._json(code, result)
             if route.path in ("/api/v1/hub/plugin/config", "/api/v1/hub/plugin/run",
                               "/api/v1/hub/plugin/sync-start"):
                 payload = body if isinstance(body, dict) else {}
@@ -23275,6 +23493,9 @@ def make_handler(service: ROMarr):
                             merged["timeout"] = indexer_timeout(merged)
                             if str(merged.get("type") or "").lower() == "prowlarr":
                                 parse_prowlarr_indexer_ids(merged.get("indexer_ids"))
+                                merged["search_other"] = parse_prowlarr_search_other(
+                                    merged.get("search_other", True)
+                                )
                         except ValueError as err:
                             return self._json(400, {"error": str(err)})
                     else:
