@@ -108,6 +108,8 @@ FOREIGN_PLATFORM_MARKERS = {
     "android", "apk", "ios",
     "pc", "windows", "steam", "gog", "repack",
     "dreamcast", "saturn", "psvr",
+    "3do", "3do interactive", "panasonic 3do", "apple ii", "apple 2",
+    "zx spectrum", "speccy", "amstrad cpc", "cpc",
     # Repackaged for a console that is not this one. A Wii Virtual Console WAD
     # of a Genesis game is not a Genesis cartridge: it cannot be played as one,
     # and it cannot even be imported, since no Genesis extension appears among
@@ -513,6 +515,9 @@ class Release:
     # Safe https:// browser instant-play URL offered by a StreamProvider plugin
     # (for example Vimm.net's hosted EmulatorJS player page).
     play_url: str = ""
+    # Why only a person may choose this release, or "". `best_release` skips
+    # it, so no request, sweep or RSS grab takes it; see `platform_evidence`.
+    manual_only: str = ""
 
 
 def resolve_collection_folder(folder: str):
@@ -576,7 +581,40 @@ def is_other_release(release: Release) -> bool:
         c in OTHER_CATEGORIES or c in PC_GENERIC_CATEGORIES for c in release.categories)
 
 
-def other_has_rom_evidence(release: Release, platform) -> bool:
+_AMBIGUOUS_PC_EXTENSIONS = frozenset({
+    ".iso", ".bin", ".img", ".cue", ".gz", ".zip", ".7z", ".rar", ".tar", ".dmg", ".exe", ".pkg",
+})
+
+
+def _has_explicit_console_evidence(release: Release, platform, *, wanted: str = "") -> bool:
+    """Whether a release's title explicitly proves a non-PC console platform.
+
+    Used for console disc images filed under PC (4000), PC/ISO (4020), or
+    PC/Games (4050) on indexers such as NZBGeek that lack dedicated console
+    subcategories. Requires an explicit platform name/alias or a non-generic
+    console ROM/disc extension (never bare `.iso`/`.bin`/`.zip`/`.pkg`), and
+    refuses any release carrying PC scene/repack markers or non-game markers.
+    """
+    if platform is None or platform.slug == "win":
+        return False
+    lowered = (release.title or "").lower()
+    spaced = re.sub(r"[._\-]+", " ", lowered)
+    if any(_mentions(spaced, m) for m in _NOT_A_GAME_MARKERS):
+        return False
+    if any(_mentions_beyond_title(lowered, wanted, marker) for marker in (*PC_RELEASE_MARKERS, *_PC_REPACKERS)):
+        return False
+    console_exts = tuple(e for e in _evidence_extensions(platform) if e.lower() not in _AMBIGUOUS_PC_EXTENSIONS)
+    if console_exts and _has_extension(lowered, console_exts):
+        return True
+    if _mentions(lowered, platform.slug.lower()) or _mentions(lowered, platform.name.lower()):
+        return True
+    return any(
+        _mentions(lowered, a) for a in platform.aliases
+        if a.lower() not in _NON_SCORING_ALIASES
+    )
+
+
+def other_has_rom_evidence(release: Release, platform, *, wanted: str = "") -> bool:
     """Whether an "Other" release's title proves it is a ROM for `platform`.
 
     A ROM extension of that platform, its name or a scoring alias, or a
@@ -590,7 +628,7 @@ def other_has_rom_evidence(release: Release, platform) -> bool:
     if any(_mentions(spaced, m) for m in _NOT_A_GAME_MARKERS):
         return False
     if any(c in PC_GENERIC_CATEGORIES for c in release.categories) and platform.slug != "win":
-        return False
+        return _has_explicit_console_evidence(release, platform, wanted=wanted)
     if platform.slug == "win":
         if any(_mentions(spaced, m) for m in _OTHER_OS_MARKERS):
             return False
@@ -1104,6 +1142,27 @@ MAX_ALIAS_TITLES = 16
 _MIN_ALIAS_CHARS = 4
 
 
+#: Latin letters that do not split into a plain letter and an accent.
+_PLAIN_LETTERS = str.maketrans({"\u00df": "ss", "\u00e6": "ae", "\u00c6": "AE",
+                                "\u0153": "oe", "\u0152": "OE", "\u00f8": "o",
+                                "\u00d8": "O", "\u0142": "l", "\u0141": "L"})
+_ACCENTED_LATIN = re.compile(r"([A-Za-z])[\u0300-\u036f]+")
+
+
+def search_spellings(title: str) -> tuple[str, ...]:
+    """How to ask an indexer for `title`: without accents first, then as written.
+
+    Release names are nearly always plain: "Viva Pi\u00f1ata" found no usable
+    Xbox 360 copy where "Viva Pinata" found nine. Only Latin letters change,
+    as the marks of other scripts are part of the letter.
+    """
+    split = unicodedata.normalize("NFD", title or "")
+    plain = unicodedata.normalize("NFC", _ACCENTED_LATIN.sub(r"\1", split))
+    plain = plain.translate(_PLAIN_LETTERS)
+    written = unicodedata.normalize("NFC", title or "")
+    return (title,) if plain == written else (plain, title)
+
+
 def clean_aliases(wanted: str, aliases=None) -> tuple[str, ...]:
     """The alias titles worth matching against, in order (#744).
 
@@ -1500,11 +1559,12 @@ def judge(release: Release, wanted: str,
         if refusal:
             return Judgement(-900, verdict=refusal)
     if not is_game_release(release) and not (
-            is_other_release(release) and other_has_rom_evidence(release, platform)):
+            is_other_release(release) and other_has_rom_evidence(release, platform, wanted=wanted)):
         return Judgement(-1000, verdict="not a game release (wrong category)")
     if platform is not None and platform.media != "digital" and release.categories:
         if all(4000 <= c < 5000 for c in release.categories):
-            return Judgement(-300, verdict="a PC release (PC categories)")
+            if not _has_explicit_console_evidence(release, platform, wanted=wanted):
+                return Judgement(-300, verdict="a PC release (PC categories)")
     packaged = platform is not None and platform.slug in PACKAGE_PLATFORMS
     named = matched_title(release.title, wanted, aliases, packaged=packaged)
     longer_name = not named and browsing and bool(_extra_word(release.title, wanted))
@@ -2022,6 +2082,17 @@ def infer_platform(release: Release) -> Platform | None:
            if {p.slug for p in owners} == {"switch", "switch-2"}):
         return resolve("switch")
 
+    # Shared non-PC ROM extensions (e.g. `.nib` owned by C64 and Apple II)
+    # are ambiguous between those systems and must not fall through to Windows
+    # solely because an indexer filed them under a PC category. Generic disc
+    # image extensions (`.img`, `.ccd`) stay eligible for PC fallback.
+    if any(_has_extension(text, (ext,)) for ext, owners in ext_owners.items()
+           if len(owners) > 1
+           and ext not in _AMBIGUOUS_PC_EXTENSIONS
+           and ext != ".ccd"
+           and "win" not in {p.slug for p in owners}):
+        return None
+
     # 4. PC repack / scene markers or PC Torznab category (4050)
     if any(_mentions(lowered, marker) for marker in PC_RELEASE_MARKERS):
         return resolve("win")
@@ -2139,8 +2210,10 @@ def best_release(releases: list[Release], wanted: str,
     `aliases` are the game's other titles, and `owned` what the library has of
     its updates; see `judge`. Of the same update in several versions the newest
     goes first (`newest_first`), because an older one would only be replaced.
+    A release marked `manual_only` is never the pick.
     """
     aliases = clean_aliases(wanted, aliases)
+    releases = [r for r in releases if not getattr(r, "manual_only", "")]
     ranked = [(judge(r, wanted, platform, profile=profile,
                      blocklist=blocklist, parts=parts,
                      preferred_group=preferred_group,
