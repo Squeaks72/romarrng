@@ -265,6 +265,9 @@ class QueueItem:
     # the queue after a set time (#548). Empty on rows imported before this
     # field existed; those age from `at`.
     imported_at: str = ""
+    # How many times a direct download (ROM Hub, a ROM site) arrived as a
+    # damaged archive and was fetched again for this row.
+    damaged_fetches: int = 0
     # What the Queue page and the API name this row by. A position is not a
     # name: a sweep that drops an earlier row moves every later one. Rows
     # stored before this field existed are given one when they are loaded.
@@ -549,6 +552,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_standard_strict": False,
     "preferred_formats": {},
     "platform_profiles": {},         # slug -> {min_size_mb, max_size_mb, ...}
+    "platform_sources": {},          # slug -> [allowed source ids: "prowlarr", "indexer:<id>", "indexer-type:<type>", "hub:<plugin>"]
     "protocol": "torrent",       # Legacy settings API key. Grabs use the release protocol.
     # Remote path mappings, the same concept Radarr and Sonarr expose.
     #
@@ -594,6 +598,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # clamav.py). The address is clamd's: tcp://host:3310, or a socket path.
     "clamav_enabled": False,
     "clamav_address": "",
+    # Allow non-executable data files (e.g. >4 GiB PC repack .bin blobs or disc
+    # images) that exceed ClamAV's StreamMaxLength / 4 GiB hard ceiling to
+    # import after all scannable files (including executables) pass ClamAV.
+    "clamav_skip_oversized": False,
     "scanner_defender_enabled": False,
     "scanner_mwm_enabled": False,
     "scanner_mwm_url": "",
@@ -2189,6 +2197,27 @@ class Store:
             if not 0 <= hours <= 8760:
                 raise ValueError("auto_clear_imported_queue_hours must be between 0 and 8760")
             patch = dict(patch, auto_clear_imported_queue_hours=hours)
+        if "platform_sources" in patch:
+            raw_sources = patch["platform_sources"]
+            if raw_sources is None:
+                raw_sources = {}
+            if not isinstance(raw_sources, dict):
+                raise ValueError("platform_sources must be a mapping of platform slug to list of source IDs")
+            cleaned: dict[str, list[str]] = {}
+            for slug, entries in raw_sources.items():
+                key = str(slug or "").strip().lower()
+                if not key or len(key) > 64:
+                    continue
+                if isinstance(entries, str):
+                    entries = [s.strip() for s in entries.split(",") if s.strip()]
+                if not isinstance(entries, (list, tuple)):
+                    raise ValueError(f"platform_sources[{key!r}] must be a list of source IDs")
+                items = list(dict.fromkeys(
+                    str(s or "").strip().lower() for s in entries if str(s or "").strip()
+                ))
+                if items:
+                    cleaned[key] = items
+            patch = dict(patch, platform_sources=cleaned)
         if "ui_language" in patch:
             from . import i18n
             value = str(patch["ui_language"] or "").strip().lower()

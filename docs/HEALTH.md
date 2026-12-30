@@ -28,6 +28,16 @@ Health checks share a 25-second probe budget. A prior check that is still runnin
 * `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false}`: run one fix.
 * `GET /api/v1/health/support-bundle`: download the redacted support bundle (zip).
 
+Health requests that reach the server record one outcome with elapsed time in Logs. Identical report outcomes (automatic or manual) and repeated access denials are coalesced for five minutes; explicit scans, repairs and backups record their results individually. An HTTP 200 scan is recorded as a warning when the response identifies unavailable or incomplete data. A revision scan with no cached library data returns an empty result without that indication, so its outcome can be logged as completed. Request details, credentials and raw exception tracebacks are not included in these operation summaries.
+
+## Library Doctor
+
+Library Doctor is an explicit, read-only scan. It inventories every enabled configured library with one shared limit before estimating duplicate or compression savings. CUE, GDI and M3U/M3U8 references may identify tracks in another configured library; the scan uses pinned directory and file identities and never follows links or reads an unconfigured folder. The CUE findings remain in the legacy response field; missing GDI tracks and M3U/M3U8 entries are reported separately as disc set issues.
+
+The Doctor lists one possible compression candidate per complete, unambiguous CUE/GDI disc set or standalone ISO, rather than counting its tracks separately. It does not estimate savings for shared tracks, hardlinked files or descriptor references outside the descriptor's own folder (which Conversion does not support). Large BIN, IMG, MDF and NRG files not accounted for by a CUE/GDI disc set are shown under Files Requiring Format Review, without savings estimates. These extensions do not establish disc geometry or conversion compatibility. Actual compatibility, tool availability and conversion output must still be checked in the Conversion preview. The savings are estimates, not a promise or permission to remove files.
+
+A truncated or incomplete inventory leaves duplicate and compression estimates unavailable (null), not zero. Known empty files, missing references and files checked remain visible. This cannot initiate a repair or conversion.
+
 ## One-click fixes
 
 Safe fixes run on one click and only repeat something you could do by hand:
@@ -47,7 +57,7 @@ The bundle is a zip with `report.json`, `status.json`, `settings.json`, `tasks.j
 
 1. Any field whose **name** says it is a credential (password, API key, token, secret, cookie, authorization, passkey...) is masked.
 2. Credentials **inside strings** are masked: `user:pass@host` in URLs, `?apikey=` style parameters, `Authorization:` headers, JWTs, common vendor token formats and 32-character hex keys.
-3. The service's own stored secrets are removed **verbatim** wherever they appear.
+3. The service's own stored secrets, including nested credentials, are masked by value in raw form and the URL-encoded forms produced by `quote` and `quote_plus` with an empty safe set or preserved slashes. Percent-escape hex digits may use either case, spaces may use `+` or `%20`, and slashes may use `/` or `%2F`, including mixtures within one value. Other encodings are not guaranteed to be masked.
 4. Configured library, data and download folders become placeholders (`<library-1>`, `<data>`, `<downloads-1>`); home directories keep their shape but lose the account name (`C:\Users\<user>`, `/home/<user>`); UNC paths become `\\<host>\<share>`; e-mail addresses become `<email>`.
 
-The settings database file itself is never included. Please read a bundle before sharing it: redaction is automatic, but you are the last check. The redaction is tested with fixtures that contain made-up secrets (`tests/test_support_bundle.py`).
+Each collection section is bounded, and an unavailable section or incomplete report is recorded with a sanitized warning before recent logs are collected. If redaction metadata cannot be collected, potentially sensitive sections are omitted rather than exported with incomplete redaction. The download's own completion is visible in live Logs, not the ZIP being generated. The settings database file itself is never included. Please read a bundle before sharing it: redaction is automatic, but you are the last check. The redaction is tested with fixtures that contain made-up secrets (`tests/test_support_bundle.py`).

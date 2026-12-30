@@ -469,6 +469,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/search/bulk": ("GET", "The bulk search running now, or how the last one went: scope, total, done, grabbed, not_found, skipped, current and message."),
     "/api/v1/search/bulk/cancel": ("POST", "Stop the bulk search after the game it is on."),
+    "/api/v1/search/sources": ("GET", "Configured search sources (Prowlarr, direct indexers, Hydra group, and ROM Hub search plugins) available for per-platform restrictions."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
                                     "{state} (e.g. failed or imported)."),
     "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),
@@ -734,10 +735,11 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/repairs": ("GET", "Repair cases: library files RetroAchievements does not support and the supported releases that would replace them, from ROMarr's own check and the saved RAChecker handoff, each with its state and recent History. With RetroAchievements compatibility off, answers {\"enabled\": false, \"cases\": []} without checking anything."),
     "/api/v1/repairs/handoff": ("POST", "Save a version 1 RAChecker handoff (up to 4 MiB of JSON) for the repairs page; its files are matched to the library by RetroAchievements hash."),
     "/api/v1/repairs/handoff/clear": ("POST", "Forget the saved RAChecker handoff."),
+    "/api/v1/repairs/remove-copy": ("POST", "For a case (key) whose supported copy is already in the same library: delete the case's own unsupported file through the verified retire path, never the supported copy, and end any replacement request pointing at it. Refused (409) for any other case, or while RetroAchievements compatibility is off."),
     "/api/v1/repairs/repair": ("POST", "Repair one case (key) with one of its releases (hash): an unpatched release is searched for; a patched one is built from its clean base, patched in place in a folder library or downloaded and patched on import. The old file is deleted only after the new one has the exact hash. Refused (409) while RetroAchievements compatibility is off."),
     "/api/v1/upgrades/revisions": ("GET", "Scan the library for ROM tier and revision upgrade opportunities (Beta/Proto -> Retail, Rev 1 -> Rev 2). With retroachievements=1, RetroAchievements compatibility on, and the server's RetroAchievements key, a file RetroAchievements supports is kept and an unsupported one gets the supported release the criteria rank first as target_release."),
     "/api/v1/upgrades/compare": ("GET", "Compare two ROM filenames to check whether a candidate is a strict quality or revision upgrade. With platform and game (a RetroAchievements game ID or link), RetroAchievements support decides: a supported release is never advised away."),
-    "/api/v1/doctor/scan": ("GET", "Run a read-only Library Doctor health and storage savings audit (broken .cue sets, empty files, duplicates, CHD/RVZ savings)."),
+    "/api/v1/doctor/scan": ("GET", "Run a read-only Library Doctor health and storage savings audit (broken CUE/GDI/M3U/M3U8 sets, empty files, duplicates, CHD/RVZ savings)."),
     "/api/v1/hub/status": ("GET", "Whether ROM Hub is installed and reachable, plus connection status for the optional Discord bot."),
     "/api/v1/moonlight": ("GET", "The configured Moonlight host (Wolf, "
                                  "Sunshine or Steam Headless): whether it "
@@ -1221,7 +1223,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         },
     }}}
     _guide_contracts(paths)
-    paths["/api/v1/doctor/scan"]["get"]["responses"]["200"]["description"] = "Scan results across distinct enabled library folders (the default folder when no libraries are configured or an enabled library has an empty path), with a shared scan limit. When roots is present, each entry records path, coverage_complete, ok, files_checked (null if unavailable), and any error. If coverage_complete is false, the scan did not cover every source."
+    paths["/api/v1/doctor/scan"]["get"]["responses"]["200"]["description"] = "Scan results across distinct enabled library folders (the default folder when no libraries are configured or an enabled library has an empty path), with a shared scan limit. When roots is present, each entry records path, coverage_complete, ok, files_checked (null if unavailable), and any error. The legacy broken_cues count/list covers CUE sheets; broken_descriptors covers GDI and M3U/M3U8 missing references. If coverage_complete is false, the scan did not cover every source; duplicate and compression estimates and compression_review_file_count are null, and their examples are empty until disc ownership can be established. compression_review_files lists up to 200 large BIN, IMG, MDF and NRG files not accounted for by a CUE or GDI disc set. Their extensions do not establish compatibility, and their sizes are excluded from savings estimates."
 
     return {
         "openapi": VERSION,

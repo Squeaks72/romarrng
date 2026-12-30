@@ -45,6 +45,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
+import math
 from typing import Iterator, NamedTuple
 import os
 import platform as host_platform
@@ -68,6 +69,7 @@ import time
 import unicodedata
 
 import requests
+import zlib
 
 from .backlog import BacklogStore, fetch_pc_compatibility, pc_intel_links
 from .backlog_tables import backlog_file
@@ -830,6 +832,7 @@ class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
     QUEUE_PROBE_TIMEOUT = 5.0
+    QUEUE_PREVIEW_PROBE_TIMEOUT = 25.0
 
 
     SOUNDTRACK_CATEGORY = "romarr-soundtracks"
@@ -3715,6 +3718,8 @@ class ROMarr:
                     log.warning("Skipping stored indexer with invalid configuration")
                     continue
                 if indexer is not None:
+                    indexer._romarr_config_id = str(cfg.get("id") or "").strip()
+                    indexer._romarr_type = str(cfg.get("type") or "").strip().lower()
                     direct.append(indexer)
             self.indexers = direct
 
@@ -4551,7 +4556,7 @@ class ROMarr:
         include_browser = bool(include_browser or getattr(_SEARCH_REPORT, "include_browser", False))
         hub_enabled = self._hub_enabled()
         ready_without_hub: set[str] = set()
-        if only is None and not hub_enabled:
+        if not hub_enabled:
             searchable = hub.searchable_plugins()
             ready: list[str] = []
             if self._minerva_search_ready(searchable):
@@ -4559,12 +4564,19 @@ class ROMarr:
             if self._repacks_search_ready(searchable):
                 ready.append("repacks")
             ready_without_hub = set(ready)
-            if not include_browser:
-                if not ready:
+            if only is None:
+                if not include_browser:
+                    if not ready:
+                        return []
+                    only = ready[0] if len(ready) == 1 else tuple(ready)
+                elif not searchable:
                     return []
-                only = ready[0] if len(ready) == 1 else tuple(ready)
-            elif not searchable:
-                return []
+            elif not include_browser:
+                requested = (only,) if isinstance(only, str) else tuple(only)
+                allowed_ready = tuple(p for p in requested if p in ready_without_hub)
+                if not allowed_ready:
+                    return []
+                only = allowed_ready[0] if len(allowed_ready) == 1 else allowed_ready
         from .selection import Release
         try:
             search_options = {"only": only} if only else {}
@@ -4725,6 +4737,62 @@ class ROMarr:
             ))
         return out
 
+    def available_search_sources(self) -> list[dict]:
+        """Every configured search source (Prowlarr, direct indexers, ROM Hub plugins)."""
+        out: list[dict] = []
+        prowlarr = getattr(self, "prowlarr", None)
+        if isinstance(prowlarr, Prowlarr) and getattr(getattr(prowlarr, "_config", None), "base_url", ""):
+            out.append({"id": "prowlarr", "label": "Prowlarr", "kind": "prowlarr"})
+        has_hydra = False
+        for cfg in self.store.list_items("indexers"):
+            if not cfg.get("enable", True):
+                continue
+            itype = str(cfg.get("type") or "").strip().lower()
+            if itype == "prowlarr":
+                continue
+            if itype == "hydra":
+                has_hydra = True
+            cfg_id = str(cfg.get("id") or "").strip()
+            name = str(cfg.get("name") or cfg_id or itype or "Indexer").strip()
+            sid = f"indexer:{cfg_id}".lower() if cfg_id else f"indexer:{name}".lower()
+            label = f"{name} ({itype})" if itype else name
+            out.append({"id": sid, "label": label, "kind": "indexer", "type": itype})
+        if has_hydra:
+            out.append({"id": "indexer-type:hydra", "label": "All Hydra sources", "kind": "group", "type": "hydra"})
+        try:
+            plugins = list(hub.searchable_plugins() or [])
+        except Exception:
+            plugins = []
+        for slug in sorted(plugins):
+            out.append({"id": f"hub:{slug}".lower(), "label": f"ROM Hub: {slug}", "kind": "hub"})
+        return out
+
+    def _allowed_sources_for(self, platform) -> set[str] | None:
+        """Allowed search source IDs for `platform`, or None when unrestricted."""
+        if platform is None:
+            return None
+        mapping = self.store.settings.get("platform_sources") or {}
+        if not isinstance(mapping, dict):
+            return None
+        slug = str(getattr(platform, "slug", "") or "").strip().lower()
+        entries = mapping.get(slug)
+        if not entries:
+            return None
+        return {str(s).strip().lower() for s in entries if str(s).strip()}
+
+    @staticmethod
+    def _indexer_allowed(label: str, client: object, allowed: set[str]) -> bool:
+        """True when a direct indexer matches the platform's allowed source set."""
+        cfg_id = str(getattr(client, "_romarr_config_id", "") or "").strip().lower()
+        itype = str(getattr(client, "_romarr_type", "") or "").strip().lower()
+        lbl = str(label or getattr(client, "name", "") or "").strip().lower()
+        candidates = {lbl, f"indexer:{lbl}"}
+        if cfg_id:
+            candidates.add(f"indexer:{cfg_id}")
+        if itype:
+            candidates.add(f"indexer-type:{itype}")
+        return bool(candidates & allowed)
+
     def _search_releases(self, game: str, platform) -> list:
         """Find releases for a game, favouring recall over a tidy query.
 
@@ -4748,9 +4816,29 @@ class ROMarr:
         # limited or mid-login is the normal case across a dozen trackers, not
         # an outage worth abandoning the search for.
         prowlarr = self.prowlarr
-        sources: list[tuple[str, object]] = [("prowlarr", prowlarr)]
+        allowed_sources = self._allowed_sources_for(platform)
+        sources: list[tuple[str, object]] = []
+        use_prowlarr = allowed_sources is None or "prowlarr" in allowed_sources
+        if use_prowlarr:
+            sources.append(("prowlarr", prowlarr))
         searchable = self._searchable_indexers()
+        if allowed_sources is not None:
+            searchable = [
+                (label, client) for label, client in searchable
+                if self._indexer_allowed(label, client, allowed_sources)
+            ]
         sources += searchable
+        allowed_hub: tuple[str, ...] | None = None
+        use_hub = True
+        if allowed_sources is not None:
+            hub_plugins = tuple(
+                s.split(":", 1)[1] for s in sorted(allowed_sources)
+                if s.startswith("hub:") and s.split(":", 1)[1]
+            )
+            if hub_plugins:
+                allowed_hub = hub_plugins
+            else:
+                use_hub = False
         timing_lock = threading.Lock()
         by_source: dict[str, dict] = {}
         # Direct indexers that refused or failed during this search. Its
@@ -4771,7 +4859,8 @@ class ROMarr:
         asked = {id(client) for _, client in searchable}
         note_left_out({getattr(i, "name", "indexer"):
                        self.indexer_status.blocked_for(getattr(i, "name", ""))
-                       for i in getattr(self, "indexers", []) if id(i) not in asked})
+                       for i in getattr(self, "indexers", [])
+                       if id(i) not in asked and self.indexer_status.blocked_for(getattr(i, "name", ""))})
 
         def record_timing(label: str, elapsed_ms: int, count: int) -> None:
             with timing_lock:
@@ -4830,7 +4919,10 @@ class ROMarr:
             if include_browser:
                 _SEARCH_REPORT.include_browser = True
             try:
-                found = list(self._hub_releases(query, platform) or [])
+                if allowed_hub is not None:
+                    found = list(self._hub_releases(query, platform, only=allowed_hub) or [])
+                else:
+                    found = list(self._hub_releases(query, platform) or [])
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
@@ -4864,9 +4956,9 @@ class ROMarr:
 
         pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1 + len(named)))
         with ThreadPoolExecutor(max_workers=pool_size) as pool:
-            hub_search = pool.submit(timed_hub)
+            hub_search = pool.submit(timed_hub) if use_hub else None
             privacy = {}
-            if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
+            if use_prowlarr and isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
                 try:
                     privacy = prowlarr._private_ids()
                 except Exception as err:
@@ -4876,8 +4968,9 @@ class ROMarr:
                 for term in terms
                 for label, source in sources
             ]
-            searches.append(hub_search)
-            searches.extend(pool.submit(timed_hub, title) for title in named)
+            if hub_search is not None:
+                searches.append(hub_search)
+                searches.extend(pool.submit(timed_hub, title) for title in named)
         seen: set[tuple[str, str, str]] = set()
         merged = []
         for search in searches:
@@ -6240,7 +6333,7 @@ class ROMarr:
         except (TypeError, ValueError):
             return False
 
-    def _call_with_timeout(self, client, fn, timeout: float):
+    def _call_with_timeout(self, client, fn, timeout: float, *, scope=None):
         """Run a completion probe within a wall-clock wait, capping to one in-flight probe per client."""
         lock = getattr(self, "_probe_lock", None)
         inflight = getattr(self, "_inflight_probes", None)
@@ -6250,36 +6343,65 @@ class ROMarr:
             self._probe_lock = lock
             self._inflight_probes = inflight
         key = id(client)
-        with lock:
-            existing = inflight.get(key)
-            if existing is not None and existing[0] is client:
-                entry = existing
-                spawn = False
-            else:
-                entry = (client, threading.Event(), {})
-                inflight[key] = entry
-                spawn = True
-        if spawn:
-            def _runner():
-                """Execute the client probe and publish its outcome to its single-flight entry."""
-                _, done_ev, box = entry
-                try:
-                    box["value"] = fn()
-                except BaseException as exc:
-                    box["exc"] = exc
-                finally:
-                    with lock:
-                        done_ev.set()
-                        if inflight.get(key) is entry:
-                            inflight.pop(key, None)
+        want = float(timeout)
+        if not math.isfinite(want) or want < 0.01:
+            want = float(self.QUEUE_PROBE_TIMEOUT)
+        want = min(want, 600.0)
+        want_scope = frozenset(scope) if scope is not None else None
+        deadline = time.monotonic() + want
+        while True:
+            remaining = max(0.01, deadline - time.monotonic())
+            with lock:
+                existing = inflight.get(key)
+                if existing is not None and existing[0] is client:
+                    entry = existing
+                    spawn = False
+                else:
+                    entry = (client, threading.Event(), {}, remaining, want_scope)
+                    inflight[key] = entry
+                    spawn = True
+            if spawn:
+                def _runner(e=entry):
+                    """Execute the client probe and publish its outcome to its single-flight entry."""
+                    _, done_ev, box, _, _ = e
+                    try:
+                        box["value"] = fn()
+                    except BaseException as exc:
+                        box["exc"] = exc
+                    finally:
+                        with lock:
+                            done_ev.set()
+                            if inflight.get(key) is e:
+                                inflight.pop(key, None)
 
-            threading.Thread(target=_runner, daemon=True).start()
-        _, done_ev, box = entry
-        if not done_ev.wait(timeout=max(0.01, float(timeout))):
-            raise TimeoutError("client completed() probe timed out")
-        if "exc" in box:
-            raise box["exc"]  # type: ignore[misc]
-        return box["value"]
+                threading.Thread(target=_runner, daemon=True).start()
+            _, done_ev, box, orig_timeout, orig_scope = entry
+            if not done_ev.wait(timeout=max(0.01, deadline - time.monotonic())):
+                raise TimeoutError("client completed() probe timed out")
+            # If we waited on an in-flight probe that did not cover our requested
+            # rows (e.g. a background poll excluding a failed row), run our own
+            # probe once the slot clears.
+            scope_missed = (
+                not spawn
+                and want_scope is not None
+                and (orig_scope is None or not (want_scope <= orig_scope))
+            )
+            if scope_missed and (deadline - time.monotonic()) > 0.05:
+                continue
+            if "exc" in box:
+                # If we joined an earlier, shorter probe (e.g. a 5s background
+                # poll) that failed/timed out, retry once with our remaining
+                # preview budget instead of inheriting the short probe's timeout.
+                if not spawn and orig_timeout < want and (deadline - time.monotonic()) > 0.05:
+                    continue
+                raise box["exc"]  # type: ignore[misc]
+            value = box["value"]
+            # Some clients (qBittorrent/SABnzbd) catch timeouts and return [];
+            # if a shorter shared probe returned empty, run a fresh probe with
+            # our remaining preview budget.
+            if not spawn and orig_timeout < want and not value and (deadline - time.monotonic()) > 0.05:
+                continue
+            return value
 
     def _completed_queue_downloads(self, items, *, ownership=None, timeout: float | None = None):
         """Yield `(client, completed_rows)` for queue preview checks without fetch or repair writes."""
@@ -6297,7 +6419,8 @@ class ROMarr:
                     if budget_exhausted:
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6327,7 +6450,10 @@ class ROMarr:
                             return selective
 
                     candidates = (
-                        self._call_with_timeout(client, _probe_selective, bounded)
+                        self._call_with_timeout(
+                            client, _probe_selective, bounded,
+                            scope=[id(it) for it in items],
+                        )
                         if deadline is not None else _probe_selective()
                     )
                 elif isinstance(client, DebridClient):
@@ -6335,7 +6461,8 @@ class ROMarr:
                         candidates = client.completed(fetch=False, timeout=0.0)
                     else:
                         raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                        probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                        cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                        probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                         if remaining is not None:
                             probe_timeout = min(probe_timeout, remaining)
                         bounded = max(0.01, probe_timeout)
@@ -6367,7 +6494,8 @@ class ROMarr:
                     if not callable(completed_fn):
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6414,6 +6542,18 @@ class ROMarr:
         from .queue_progress import annotate
         return annotate(self, rows)
 
+    def _queue_preview_probe_timeout(self) -> float:
+        """Timeout for interactive import-plan probes; large torrents need more than 5s."""
+        raw = str(self._env.get("ROMARR_QUEUE_PROBE_TIMEOUT", "") or "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if math.isfinite(val) and 1.0 <= val <= 600.0:
+                    return val
+            except ValueError:
+                pass
+        return float(self.QUEUE_PREVIEW_PROBE_TIMEOUT)
+
     def queue_import_plan(self, index: int, body: dict, row_id: str = "") -> dict:
         """Build or confirm an interactive import plan for one queued release.
 
@@ -6440,7 +6580,7 @@ class ROMarr:
         torrent = None
         source_client = None
         for client, candidates in self._completed_queue_downloads(
-                [item], ownership=ownership, timeout=self.QUEUE_PROBE_TIMEOUT):
+                [item], ownership=ownership, timeout=self._queue_preview_probe_timeout()):
             client_id = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "") or "")
             client_protocol = str(getattr(client, "protocol", "") or "")
             for candidate in candidates:
@@ -8535,6 +8675,10 @@ class ROMarr:
                 summary["skipped"] += 1
                 continue
             named = self._ra_catalogue.games_named(f["platform"], key, f["name"])
+            if named.get("status") not in ("available", "no_match"):
+                # Not known yet, not known to be fine: the answer is incomplete.
+                summary["skipped"] += 1
+                continue
             if named.get("status") != "available" or len(named["games"]) != 1:
                 continue
             game = named["games"][0]
@@ -8584,23 +8728,37 @@ class ROMarr:
                 title = self._ra_catalogue.title(case.platform, key, case.game_id) or title
             ranked, hidden = self._repair_candidates(case)
             row = case.to_dict()
+            known = resolve(case.platform)
             row.update(title=title, hidden=hidden,
+                       # Every supported release, including any your criteria hide.
+                       supported_hashes=[c.hash for c in case.candidates],
+                       # The platform as ROMarr names it, for searching: a handoff
+                       # may say `sfc` where ROMarr says `snes`. "" when unknown.
+                       search_platform=known.slug if known is not None else "",
                        also_at=also_at.get((case.platform, case.current_hash), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
                                                 requested=requested),
-                       candidates=[{**{k: c[k] for k in ("name", "hash", "english", "patch_url",
-                                                         "patch_base_hash")},
-                                    "bases": [{"name": b.name, "hash": b.hash}
-                                              for b in repairs.bases_for(case, c["hash"])],
-                                    **({"patch_base": {"id": str(base.id), "library_id": str(base.library_id or ""),
-                                                       "source": str(base.source or "")}}
-                                       if (base := bases.get((case.platform, c["patch_base_hash"])))
-                                       is not None else {})}
-                                   for c in ranked],
+                       candidates=[self._repair_candidate(case, c, bases) for c in ranked],
                        history=self._repair_history(recent, case, title))
             out.append(row)
         return {"retroachievements": "available" if key else "disabled", "summary": summary,
                 "handoff": handoff, "cases": out}
+
+    def _repair_candidate(self, case: "repairs.Case", c: dict, owned: dict) -> dict:
+        """One release of a repair case for the page: its clean bases, and the one in the library."""
+        row = {k: c[k] for k in ("name", "hash", "english", "patch_url", "patch_base_hash")}
+        row["bases"] = [{"name": b.name, "hash": b.hash} for b in repairs.bases_for(case, c["hash"])]
+        row["bases_from"] = "listed" if row["bases"] else ""
+        if c["patch_url"] and not row["bases"]:
+            # RetroAchievements named no base: a loaded DAT may name the original.
+            row["bases"] = self._dat_bases(case.platform, c["name"])
+            row["bases_from"] = "dat" if row["bases"] else ""
+        base_hash = c["patch_base_hash"] or (row["bases"][0]["hash"] if len(row["bases"]) == 1 else "")
+        base = owned.get((case.platform, base_hash)) if base_hash else None
+        if base is not None:
+            row["patch_base"] = {"id": str(base.id), "library_id": str(base.library_id or ""),
+                                 "source": str(base.source or "")}
+        return row
 
     def _patchable_in_place(self, base: dict) -> bool:
         """Whether a case's clean base is a game in a folder library, which ROMarr can patch."""
@@ -8640,6 +8798,13 @@ class ROMarr:
             code, out = self.request_replacement(game, case["platform"], case["current_file"],
                                                  [pick["hash"]], names=[pick["name"]], search=True)
             return self._repair_outcome(code, out, "search", f"the release {pick['name']}")
+        if not pick.get("patch_base_hash") and pick.get("bases_from") != "listed":
+            # No base named by RetroAchievements or a handoff, only the DAT name's
+            # guess or none at all: the patch itself says.
+            checked = self._bases_by_patch(case, pick)
+            if isinstance(checked, tuple):
+                return checked
+            pick = checked
         base = pick.get("patch_base")
         if base and self._patchable_in_place(base):
             try:
@@ -8656,7 +8821,8 @@ class ROMarr:
             if replaced and not replaced.get("ok"):
                 message += f" The old file was kept: {replaced.get('detail', '')}"
             return 200, {**out, "action": "patch", "message": message}
-        if not pick["bases"]:
+        if not pick["bases"] or case["current_hash"] in {b["hash"] for b in pick["bases"]}:
+            # No base to download, or the library's own file is the base.
             return self._patch_current_file(case, pick, game)
         # A request takes up to 64 names, and the release itself is one of them.
         bases = pick["bases"][:63]
@@ -8666,6 +8832,141 @@ class ROMarr:
                                              bases=[b["hash"] for b in bases], search=True)
         what = "the clean base " + " or ".join(names) if names else "the clean base"
         return self._repair_outcome(code, out, "base-and-patch", what + ", to patch on import")
+
+    def _bases_by_patch(self, case: dict, pick: dict):
+        """The release to build `pick` from, by the patch's own record of its base.
+
+        BPS and UPS patches record the size and CRC32 of the ROM they are made
+        for. When one of them is the case's own file, that file is patched;
+        when one is a DAT entry for the platform, that entry is the base to
+        download, whatever the release's name suggests. When the patch names
+        a ROM neither is, the repair stops here and says so, before anything
+        is downloaded. A patch that records nothing (IPS), or a fetch that
+        fails, leaves the choice as it was. Returns the pick to go on with,
+        or the (status, answer) to return.
+        """
+        slug = case["platform"]
+        try:
+            fetched, _ = self._fetch_retroachievements_patches(slug, pick["hash"])
+        except (rom_patches.PatchError, BlockingIOError):
+            return pick
+        records = [rom_patches.source_of(blob, Path(str(name)).suffix) for name, blob in fetched]
+        sources = {found for found in records if found}
+        unrecorded = any(found is None for found in records)  # an IPS member, say
+        if not sources:
+            return pick
+        try:
+            current = replacement.replacement_target(case["current_file"], self._replacement_roots())
+            held = retroachievements.rom_bytes(current, slug, rom_patches.MAX_ROM)
+        except ValueError:
+            held = None
+        if held is not None and (len(held[1]), zlib.crc32(held[1]) & 0xffffffff) in sources:
+            return dict(pick, bases=[], patch_base=None)  # the case's own file is the base
+        bases = self._dat_bases_by_crc(slug, sources)
+        if bases:
+            return dict(pick, bases=bases, patch_base=self._owned_base(slug, bases))
+        if unrecorded or self._unchecked_dat_bases(slug, pick.get("bases") or []):
+            # A member that records no base (IPS), or a DAT entry with no CRC32 to
+            # check against: the exact output hash still decides, as before.
+            return pick
+        wanted = " or ".join(f"CRC32 {crc:08x} ({size:,} bytes)" for size, crc in sorted(sources))
+        return 409, {"ok": False, "error": (
+            f"RetroAchievements' patch for {pick['name']} is made for a ROM with {wanted}, which is "
+            "neither your file nor a release in your loaded DATs, so ROMarr cannot build it. "
+            "Nothing was downloaded. Another release of this case may be buildable.")}
+
+    def _owned_base(self, slug: str, bases: list[dict]) -> dict | None:
+        """The library file holding one of these bases, as a repair's `patch_base`, or None."""
+        wanted = {b["hash"] for b in bases}
+        for found in self._library_ra_files():
+            if found["platform"] == slug and found["hash"] in wanted:
+                row = found["row"]
+                return {"id": str(row.id), "library_id": str(row.library_id or ""),
+                        "source": str(row.source or "")}
+        return None
+
+    def _unchecked_dat_bases(self, slug: str, bases: list[dict]) -> bool:
+        """Whether a loaded DAT lists one of these bases without a CRC32 to check it by."""
+        wanted = self._retired_platform(slug)
+        for dat in getattr(self._dats_now(), "dats", None) or ():
+            if self._retired_platform(self._dat_platform(dat.name)) != wanted:
+                continue
+            for base in bases:
+                game = dat.games.get(base.get("name", ""))
+                if game is not None and game.roms and not str(game.roms[0].crc or "").strip():
+                    return True
+        return False
+
+    def _dat_bases_by_crc(self, slug: str, sources: set) -> list[dict]:
+        """The DAT entries for a platform with one of these (size, CRC32)s, as [{"name", "hash"}]."""
+        wanted = self._retired_platform(slug)
+        found = []
+        for dat in getattr(self._dats_now(), "dats", None) or ():
+            if self._retired_platform(self._dat_platform(dat.name)) != wanted:
+                continue
+            for size, crc in sorted(sources):
+                match = dat.lookup(crc=f"{crc:08x}", size=size)
+                rom = match.rom if match.ok else None
+                if rom is None or int(rom.size or 0) != size:
+                    continue
+                digest = str(rom.md5 or "").lower()
+                if (retroachievements.HASH.fullmatch(digest)
+                        and not (wanted in ("nes", "snes") and size % 1024)
+                        and all(b["hash"] != digest for b in found)):
+                    found.append({"name": match.game, "hash": digest})
+        return found
+
+    def remove_unsupported_copy(self, key) -> tuple[int, dict]:
+        """Delete a case's unsupported file when a supported copy is already beside it.
+
+        Only for a case that is both-present: a release RetroAchievements
+        supports is in the same library as the case's own file. The file goes
+        through the verified retire path (never the supported copy, never
+        outside the library root, never through a symlink), RomM's entry for
+        it is cleaned up as after a repair, and a Wanted replacement request
+        that still points at it ends.
+        """
+        if not isinstance(key, str) or len(key) > 200:
+            return 400, {"ok": False, "error": "key is required"}
+        case = next((c for c in self.repair_cases()["cases"] if c["key"] == key), None)
+        if case is None:
+            return 404, {"ok": False, "error": "That repair case is no longer listed."}
+        if case["state"] != "both-present" or not case["current_file"]:
+            return 409, {"ok": False, "error": "Only a file whose supported copy is already in the "
+                                               "library can be removed this way."}
+        try:
+            current = replacement.replacement_target(case["current_file"], self._replacement_roots())
+        except ValueError as err:
+            return 409, {"ok": False, "error": f"The file cannot be removed: {err}."}
+        roots = sorted((r.resolve() for r in self._replacement_roots() if current.is_relative_to(r.resolve())),
+                       key=lambda r: len(r.parts), reverse=True)
+        if not roots:
+            return 409, {"ok": False, "error": "The file is not inside a library."}
+        root = roots[0]
+        hashes = set(case.get("supported_hashes") or ()) | {c["hash"] for c in case["candidates"]}
+        kept = [Path(f["path"]) for f in self._library_ra_files()
+                if f["platform"] == case["platform"] and f["hash"] in hashes
+                and Path(f["path"]).resolve().is_relative_to(root)
+                and Path(f["path"]).resolve() != current]
+        if not kept:
+            return 409, {"ok": False, "error": "The supported copy is not in the same library as this "
+                                               "file, so it is kept."}
+        cfg, backend = next(((c, lib) for c, lib in self.game_libraries
+                             if self.library_root(c).resolve() == root), ({}, None))
+        game = case["title"] or Path(case["current_name"]).stem
+        retired = self._retire_file(current, kept, root, game=game, slug=case["platform"],
+                                    label=str(cfg.get("name") or ""), release=kept[0].name)
+        if not retired.ok:
+            return 409, {"ok": False, "error": f"The file was kept: {retired.detail}."}
+        for wanted in list(self.store.wanted):
+            if wanted.replaces and Path(wanted.replaces) == current:
+                self.store.fulfil(wanted.game, wanted.platform)
+        if backend is not None and self.store.settings.get("rescan_after_import", True):
+            self._rescan_library(backend, cfg, case["platform"],
+                                 platform_folders=self.platform_folders(cfg))
+        return 200, {"ok": True, "removed": str(current), "kept": [str(k) for k in kept],
+                     "message": f"Removed {current.name}. {kept[0].name}, which RetroAchievements "
+                                "supports, stays."}
 
     def _repair_staging_dir(self) -> Path:
         folder = self.store.path.parent / "cache" / "repair-staging"
@@ -9403,6 +9704,7 @@ class ROMarr:
             client_protocol = str(getattr(client, "protocol", "") or "")
             if collection and (not row.download_client or client_id != row.download_client):
                 continue
+            completed_errored = False
             try:
                 completed = getattr(client, "completed", None)
                 if callable(completed):
@@ -9417,7 +9719,23 @@ class ROMarr:
                         if matches(item, client_id, client_protocol):
                             return True
                     if getattr(client, "_last_api_error", False):
-                        errored = True
+                        completed_errored = True
+                # Direct per-job lookup (e.g. SABnzbd history?nzo_ids=...) so
+                # a finished job past a truncated history page is never retired
+                # as stalled, while a definitive False supersedes a truncated
+                # bulk-history walk.
+                job_lookup = getattr(client, "job_completed", None)
+                if callable(job_lookup) and getattr(row, "download_id", ""):
+                    if not row.download_client or client_id == row.download_client:
+                        direct = job_lookup(row.download_id)
+                        if direct is True:
+                            return True
+                        if direct is False:
+                            completed_errored = False
+                        elif direct is None:
+                            errored = True
+                if completed_errored:
+                    errored = True
             except Exception:
                 errored = True
             try:
@@ -9603,6 +9921,13 @@ class ROMarr:
         requeued = False
         returned_wanted = False
         imported = 0
+        if isinstance(entry, dict) and entry.get("refused_hash"):
+            # Refused for its RetroAchievements hash: a known wrong release for the
+            # request that fetched it. Recovering it could only file the copy the
+            # repair turned down, or search for the game with no hash required.
+            return {"deleted": True, "requeued": False, "imported": 0, "wanted": False,
+                    "message": "Removed from blocklist. It was refused for its RetroAchievements "
+                               "hash, so it is not imported or searched for again."}
         if isinstance(entry, dict):
             title = str(entry.get("title") or "").strip()
             game = str(entry.get("game") or title).strip()
@@ -10949,6 +11274,43 @@ class ROMarr:
         if not names:
             return None
         return lambda title: str(title or "").strip().casefold() in names
+
+    def _dat_bases(self, slug: str, patched_name: str) -> list[dict]:
+        """The clean release a loaded DAT names for a patched release, as [{"name", "hash"}], or [].
+
+        RetroAchievements links a translation or fix patch without saying
+        which clean ROM it applies to, and supports only the patched release.
+        No-Intro names the original: `Tomato Adventure (Japan) (En) (v1.1.1)
+        (Translator)` is patched from `Tomato Adventure (Japan)`. The longest
+        run of the name's leading tags that is exactly a DAT entry for this
+        platform, in any loaded DAT, wins; the patched name itself never does.
+        For cartridges a No-Intro ROM's MD5 is its RetroAchievements hash, but
+        for NES and SNES only without a header (iNES, or a 512-byte copier
+        header), so a headered entry is not used. The base and the patched output are still checked by hash
+        before anything is filed. Never waits for DATs still loading.
+        """
+        dats = getattr(self._dats_now(), "dats", None) or ()
+        stem = replacement.without_suffix(patched_name).strip()
+        title = stem.split("(", 1)[0].strip()
+        if not dats or not title or slug not in retroachievements.CARTRIDGES:
+            return []
+        ends = [m.end() for m in re.finditer(r"\s*\([^()]*\)", stem[len(title):])]
+        names = [name for name in (stem[:len(title) + end].strip() for end in reversed(ends))
+                 if name != stem]
+        wanted = self._retired_platform(slug)
+        mine = [dat for dat in dats if self._retired_platform(self._dat_platform(dat.name)) == wanted]
+        for name in names:
+            for dat in mine:
+                game = dat.games.get(name)
+                if game is None or len(game.roms) != 1:
+                    continue
+                rom = game.roms[0]
+                if wanted in ("nes", "snes") and int(rom.size or 0) % 1024:
+                    continue  # an iNES or copier header in the DAT's file: not the RetroAchievements hash
+                digest = str(rom.md5 or "").lower()
+                if retroachievements.HASH.fullmatch(digest):
+                    return [{"name": name, "hash": digest}]
+        return []
 
     def _dat_platform(self, dat_name: str) -> str:
         """The platform slug a DAT most likely covers, or "" (a UI default)."""
@@ -18191,9 +18553,58 @@ class ROMarr:
                                             f"Base SHA-256: {hashlib.sha256(base).hexdigest()}; "
                                             f"Output SHA-256: {hashlib.sha256(result).hexdigest()}")))
             return name
+        # The base itself is the right one: its block carries its hash, so a later
+        # request that wants this base (another release patched from it) lifts it.
         refuse(f"The clean base {digest} arrived, but no RetroAchievements patch turns it into "
-               f"a release this request requires: {'; '.join(reasons) or 'no patch listed'}.", True)
+               f"a release this request requires: {'; '.join(reasons) or 'no patch listed'}.", True,
+               digest)
         raise AssertionError("unreachable")
+
+    #: Times one row's direct download is fetched again after arriving damaged.
+    MAX_DAMAGED_FETCHES = 2
+
+    def _settle_damaged_import(self, queue_item, client, path, outcomes) -> None:
+        """Damage the preview could not see (a member failing its CRC while it is
+        copied) is handled as a damaged download, when nothing of it imported."""
+        if any(o.ok for o in outcomes):
+            return
+        damage = next((o.reason for o in outcomes if _damaged_archive(o.reason)), None)
+        if damage is None:
+            return
+        queue_item.detail = f"could not import: {damage}"
+        self._settle_damaged_download(queue_item, client, path, damage)
+
+    def _settle_damaged_download(self, queue_item, client, path, exc) -> None:
+        """Decide what a download that arrived as a damaged archive means.
+
+        A torrent or Usenet client checks every piece it downloads, so a
+        damaged archive from one is the upload itself: the release's fault,
+        which the dead-download sweep blocklists and replaces. A direct
+        download (ROM Hub, a ROM site) is checked by nothing; a short or
+        cut-off transfer looks complete. Its client fetches the same file
+        again, a few times, before the release is blamed. Any other client
+        keeps the row as a failed import, as before.
+        """
+        protocol = str(getattr(client, "protocol", "") or "")
+        if protocol in ("torrent", "usenet"):
+            queue_item.release_fault = True
+            queue_item.detail += (f". The {protocol} client checked every piece it downloaded, "
+                                  "so the upload itself is damaged")
+            return
+        fetch_again = getattr(client, "fetch_again", None)
+        if not callable(fetch_again):
+            return
+        tries = int(getattr(queue_item, "damaged_fetches", 0) or 0)
+        if tries >= self.MAX_DAMAGED_FETCHES:
+            queue_item.release_fault = True
+            queue_item.detail += f". The archive was damaged again after {tries} fresh download(s)"
+            return
+        why = f"the download arrived damaged ({exc}); fetching it again"
+        if fetch_again(str(path), why):
+            queue_item.damaged_fetches = tries + 1
+            queue_item.state = "grabbed"
+            queue_item.download_complete = False
+            queue_item.detail = f"{why} (attempt {tries + 1} of {self.MAX_DAMAGED_FETCHES})"
 
     def _retire_replaced(self, queue_item, platform, outcomes, target_cfg, label: str) -> None:
         """After a verified import for a replacement request, delete the file it replaces.
@@ -19157,6 +19568,8 @@ class ROMarr:
                     queue_item.state = "import-failed"
                     queue_item.release_fault = False
                     queue_item.detail = f"could not preview import: {exc}"
+                    if _damaged_archive(exc):
+                        self._settle_damaged_download(queue_item, source_client, path, exc)
                     self.store.record(Event(kind="failed", game=queue_item.game,
                                             platform=platform.slug, detail=queue_item.detail))
                     results.append({"name": name, "ok": False, "reason": queue_item.detail})
@@ -19344,6 +19757,7 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                self._settle_damaged_import(queue_item, source_client, path, outcomes)
                 if all_ok:
                     queue_item.imported_at = now_iso()
                     self._note_import_success(queue_item.game, queue_item.platform)
@@ -19515,6 +19929,34 @@ class ROMarr:
 
 
 # -- HTTP ------------------------------------------------------------------
+
+def _damaged_archive(failure) -> bool:
+    """Whether an import failure (an exception, or an outcome's reason) says the archive is damaged.
+
+    Only a zip, 7z or RAR that is cut off or fails its checks: never an
+    archive ROMarr cannot open by design (a missing tool, an unsupported
+    format or nesting). A file name never decides it, so quoted names are
+    dropped before the text is read, and a tool's own diagnostics are read
+    instead of its command line.
+    """
+    import subprocess
+    import zipfile
+    import zlib
+    from .library import MissingArchiveTool, UnsupportedNestedArchive
+    if isinstance(failure, (MissingArchiveTool, UnsupportedNestedArchive)):
+        return False
+    if isinstance(failure, (zipfile.BadZipFile, EOFError, zlib.error)):
+        return True
+    text = str(failure)
+    if isinstance(failure, subprocess.CalledProcessError):
+        said = failure.stderr or failure.output or ""
+        text = said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text).casefold()
+    return any(sign in text for sign in (
+        "end-of-central-directory", "end of central directory", "truncated", "unexpected end",
+        "unexpected eof", "bad crc", "crc error", "crc failed", "crc mismatch", "data error",
+        "damaged archive", "corrupt archive", "corrupted archive", "archive is corrupt"))
+
 
 def _patched_release_name(listed: str, staged: Path) -> str:
     """A file name for a patched base: RetroAchievements' release name with the staged suffix."""
@@ -19858,6 +20300,8 @@ def make_handler(service: ROMarr):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 # Navigation can cancel an in-flight fetch before its reply.
                 self.close_connection = True
+                if getattr(self, "_health_operation", None):
+                    self._health_outcome = "cancelled"
 
         def _send_peer_file(self, fpath: Path, plat_slug: str):
             """Stream one shared file to a peer, honouring `Range` and `If-Range`.
@@ -19923,6 +20367,16 @@ def make_handler(service: ROMarr):
             return None
 
         def _json(self, code: int, payload):
+            if getattr(self, "_health_operation", None) and isinstance(payload, dict):
+                if payload.get("ok") is False:
+                    self._health_outcome = "unavailable" if self._health_operation.endswith("scan") else "failed"
+                elif payload.get("coverage_complete") is False or payload.get("truncated"):
+                    self._health_outcome = "partial"
+                elif self._health_operation == "report":
+                    if payload.get("status") in ("warning", "error"):
+                        self._health_outcome = payload["status"]
+                    elif support_bundle.report_incomplete(payload):
+                        self._health_outcome = "partial"
             self._send(code, json.dumps(payload).encode(), "application/json")
 
         def _host_companion(self):
@@ -20246,8 +20700,19 @@ def make_handler(service: ROMarr):
             try:
                 return handler()
             except Exception as exc:
-                log.exception("%s %s failed", self.command,
-                              redact_query_credentials(self.path))
+                if getattr(self, "_health_operation", None):
+                    # The operation summary is emitted once at the request boundary.
+                    # Exception messages and tracebacks can contain raw credentials.
+                    self._health_outcome = "failed"
+                    if self._health_status is not None:
+                        # Do not append a second HTTP response to an incomplete
+                        # response (especially a partially transferred ZIP).
+                        self._health_delivery_failed = True
+                        self.close_connection = True
+                        return None
+                else:
+                    log.exception("%s %s failed", self.command,
+                                  redact_query_credentials(self.path))
                 return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
         #: Paths that answer without a credential, and nothing else.
@@ -20735,6 +21200,10 @@ def make_handler(service: ROMarr):
             return service.auth.authorised(self.headers, query, cookies)
 
         def _gate(self, handler):
+            """Keep the authorization gate at the request boundary."""
+            return self._health_request(handler)
+
+        def _gate_inner(self, handler):
             """Refuse before doing anything, unless the path is open.
 
             Wrapped around every verb rather than checked inside each route:
@@ -20856,6 +21325,67 @@ def make_handler(service: ROMarr):
                           "Authorization: Bearer, or as ?apikey=. Find it "
                           "under Settings -> General, or set ROMARR_API_KEY.",
             })
+
+        _HEALTH_OPERATIONS = {
+            ("GET", "/api/v1/health/report"): "report",
+            ("GET", "/api/v1/health/support-bundle"): "support bundle",
+            ("POST", "/api/v1/health/fix"): "repair",
+            ("GET", "/api/v1/doctor/scan"): "Library Doctor scan",
+            ("GET", "/api/v1/upgrades/revisions"): "Revision Upgrades scan",
+        }
+
+        def _health_request(self, handler):
+            """Record one outcome at the server boundary, without request data."""
+            operation = self._HEALTH_OPERATIONS.get((self.command, urlparse(self.path).path))
+            if operation is None:
+                return self._gate_inner(handler)
+            self._health_operation = operation
+            self._health_outcome = None
+            self._health_status = None
+            self._health_started = time.monotonic()
+            self._health_delivery_failed = False
+            try:
+                return self._gate_inner(handler)
+            finally:
+                self._log_health_outcome()
+                self._health_operation = None
+
+        def _log_health_outcome(self):
+            """Use only fixed labels, status and elapsed time; never request content."""
+            operation = self._health_operation
+            status = self._health_status
+            outcome = self._health_outcome
+            if self._health_delivery_failed:
+                outcome = "failed"
+            elif status in (401, 403, 429):
+                outcome = {401: "unauthorised", 403: "denied", 429: "rate limited"}[status]
+            elif status is None or status >= 500:
+                outcome = "failed"
+            elif status >= 400:
+                outcome = outcome or "refused"
+            outcome = outcome or "completed"
+            level = logging.INFO if outcome in ("completed", "cancelled") else logging.WARNING
+            if self._health_delivery_failed or outcome == "error" or (status is not None and status >= 500 and not operation.endswith("scan")):
+                level = logging.ERROR
+            # Remember the last emitted outcome for each fixed operation,
+            # including manual results, so a returning denial is not hidden.
+            with service._lock:
+                now = time.monotonic()
+                recent = service.__dict__.setdefault("_health_log_recent", {})
+                previous = recent.get(operation)
+                if (operation == "report" or status in (401, 403, 429)) and (
+                    previous is not None and previous[0] == outcome and now - previous[1] < 300
+                ):
+                    return
+                recent[operation] = (outcome, now)
+                log.log(level, "Health %s %s (%d ms)", operation, outcome,
+                        int((now - self._health_started) * 1000))
+
+        def send_response(self, code, message=None):
+            """Capture the status; log only when the response attempt finishes."""
+            if getattr(self, "_health_operation", None):
+                self._health_status = code
+            return super().send_response(code, message)
 
         def do_GET(self):
             return self._gate(self._get)
@@ -21053,6 +21583,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, {"items": service.store.missing()})
             if route.path == "/api/v1/search/bulk":
                 return self._json(200, service.bulk_search.status())
+            if route.path == "/api/v1/search/sources":
+                return self._json(200, {"sources": service.available_search_sources()})
             if route.path == "/api/v1/queue/import-plan":
                 if not service.downloads_allowed():
                     return self._downloads_blocked_error()
@@ -21848,18 +22380,10 @@ def make_handler(service: ROMarr):
                     }
                     for g in library_rows
                 ]
-                started = time.monotonic()
-                try:
-                    report = scan_upgrade_candidates(
-                        shelf_rows, **({"retroachievements": ra_support} if ra_support is not None else {}))
-                    if ra_summary is not None:
-                        report["retroachievements"] = ra_summary
-                except Exception:
-                    log.warning("Health Revision Upgrades scan failed (%d ms)",
-                                int((time.monotonic() - started) * 1000))
-                    raise
-                log.info("Health Revision Upgrades scan completed (%d ms)",
-                         int((time.monotonic() - started) * 1000))
+                report = scan_upgrade_candidates(
+                    shelf_rows, **({"retroachievements": ra_support} if ra_support is not None else {}))
+                if ra_summary is not None:
+                    report["retroachievements"] = ra_summary
                 return self._json(200, report)
             if route.path == "/api/v1/repairs":
                 if not service.retroachievements_compatibility():
@@ -21917,7 +22441,6 @@ def make_handler(service: ROMarr):
                     nonlocal walk_incomplete
                     walk_incomplete = True
 
-                started = time.monotonic()
                 configs = service.store.list_items("libraries")
                 roots = []
                 selection_errors = []
@@ -21945,13 +22468,10 @@ def make_handler(service: ROMarr):
                         roots, max_files=max_files, on_walk_error=record_walk_error,
                         selection_errors=tuple(selection_errors)
                     )
-                elapsed_ms = int((time.monotonic() - started) * 1000)
                 if report.get("ok") is not True:
-                    log.warning("Health Library Doctor scan unavailable (%d ms)", elapsed_ms)
-                elif report.get("truncated") or walk_incomplete or report.get("coverage_complete") is False:
-                    log.warning("Health Library Doctor scan partial (%d ms)", elapsed_ms)
-                else:
-                    log.info("Health Library Doctor scan completed (%d ms)", elapsed_ms)
+                    self._health_outcome = "unavailable"
+                elif walk_incomplete or report.get("coverage_complete") is False:
+                    self._health_outcome = "partial"
                 return self._json(200, report)
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
@@ -21984,7 +22504,9 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/health/support-bundle":
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
                 return self._send(
-                    200, support_bundle.build_bundle(service), "application/zip",
+                    200, support_bundle.build_bundle(
+                        service, on_partial=lambda: setattr(self, "_health_outcome", "partial")),
+                    "application/zip",
                     (("Content-Disposition",
                       f'attachment; filename="romarr-support-{stamp}.zip"'),
                      ("Cache-Control", "no-store")))
@@ -23255,6 +23777,12 @@ def make_handler(service: ROMarr):
                     return self._json(409, {"ok": False, "error": "Turn on RetroAchievements compatibility "
                                                                    "in Media Management to repair files."})
                 code, result = service.repair_case(body.get("key"), body.get("hash"))
+                return self._json(code, result)
+            if route.path == "/api/v1/repairs/remove-copy":
+                if not service.retroachievements_compatibility():
+                    return self._json(409, {"ok": False, "error": "Turn on RetroAchievements compatibility "
+                                                                   "in Media Management to repair files."})
+                code, result = service.remove_unsupported_copy(body.get("key"))
                 return self._json(code, result)
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})
@@ -25248,6 +25776,8 @@ def make_handler(service: ROMarr):
                 fix_id = str(body.get("id") or "").strip()
                 if not fix_id:
                     return self._json(400, {"error": "id is required"})
+                if fix_id == "create-backup":
+                    self._health_operation = "backup"
                 result = health.apply_fix(
                     service, fix_id, confirm=body.get("confirm") is True)
                 return self._json(200 if result.get("ok") else 409, result)
@@ -25532,6 +26062,9 @@ def make_handler(service: ROMarr):
             return self._json(404, {"error": "not found"})
 
         def log_message(self, fmt, *args):
+            if getattr(self, "_health_operation", None):
+                # The bounded outcome replaces this raw access line for Health.
+                return
             # BaseHTTPRequestHandler logs the complete request target. The
             # GG Requestz credential has to live in that target because the
             # sender cannot attach an authentication header, so redact it

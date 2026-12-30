@@ -26,6 +26,7 @@ import rel_versions  # noqa: E402
 from rel_versions import ReleaseError  # noqa: E402
 
 DEFAULT_REPO = rel_sources.REPO
+OFFICIAL_TAG_REMOTE = f"https://github.com/{DEFAULT_REPO}.git"
 
 
 def emit(**values) -> None:
@@ -60,12 +61,26 @@ def cmd_resolve(args) -> None:
     """Validate the tag and the tagged source, then publish the facts later jobs need."""
     parts = rel_versions.parse_tag(args.tag)
     root = Path(args.root)
-    previous = rel_versions.previous_stable_tag(rel_versions.git_tags(root), parts["version"])
-    previous_gradle = rel_versions.git_show(root, previous, rel_versions.GRADLE) if previous else None
+    if args.official_tags:
+        previous, previous_gradle = official_previous_release(root, parts["version"])
+    else:
+        previous = rel_versions.previous_stable_tag(rel_versions.git_tags(root), parts["version"])
+        previous_gradle = rel_versions.git_show(root, previous, rel_versions.GRADLE) if previous else None
     checked = rel_versions.check_versions(root, parts["version"], previous_gradle)
     print(f"PASS: {args.tag} matches {rel_versions.CSPROJ} and {rel_versions.GRADLE}"
           f" (versionCode {checked['version_code']}, previous release {previous or 'none'}).")
     emit(version=parts["version"], prerelease=parts["prerelease"], version_code=checked["version_code"])
+
+
+def cmd_source_tag(args) -> None:
+    """Resolve the candidate's version without consulting mutable fork tags."""
+    root = Path(args.root)
+    version = rel_versions.csproj_version(rel_versions.read(root, rel_versions.CSPROJ))
+    tag = "v" + (version or "")
+    parts = rel_versions.parse_tag(tag)
+    checked = rel_versions.check_versions(root, parts["version"])
+    emit(tag=tag, version=parts["version"], prerelease=parts["prerelease"],
+         version_code=checked["version_code"])
 
 
 def cmd_release_info(args) -> None:
@@ -252,23 +267,55 @@ def cmd_notes(args) -> None:
     print(text)
 
 
-def remote_tags(root: Path) -> list[str]:
-    """v* tags on origin, without needing them in a shallow checkout."""
-    run = subprocess.run(["git", "-C", str(root), "ls-remote", "--tags", "--refs", "origin", "v*"],
+def remote_tags(root: Path, remote: str = "origin") -> list[str]:
+    """v* tags on the selected remote, without needing them in a shallow checkout."""
+    run = subprocess.run(["git", "-C", str(root), "-c", "http.followRedirects=false", "ls-remote",
+                          "--tags", "--refs", remote, "v*"],
                          capture_output=True, text=True)
     if run.returncode != 0:
-        raise ReleaseError(f"cannot list release tags on origin: {run.stderr.strip()}")
+        raise ReleaseError(f"cannot list release tags on selected remote: {run.stderr.strip()}")
     return [line.split("refs/tags/", 1)[1] for line in run.stdout.splitlines() if "refs/tags/" in line]
+
+
+def fetch_tag_gradle(root: Path, remote: str, tag: str) -> str | None:
+    """Read the fetched tag without trusting or replacing a local tag of the same name."""
+    subprocess.run(["git", "-C", str(root), "-c", "http.followRedirects=false", "fetch", "-q",
+                    "--no-tags", "--depth", "1", remote, f"refs/tags/{tag}"], check=True)
+    return rel_versions.git_show(root, "FETCH_HEAD", rel_versions.GRADLE)
+
+
+def official_gradle(root: Path, tag: str) -> str:
+    """Require readable, matching version metadata from an authoritative stable tag."""
+    text = fetch_tag_gradle(root, OFFICIAL_TAG_REMOTE, tag)
+    name, code = rel_versions.gradle_defaults(text or "")
+    if text is None or name != tag[1:] or code is None:
+        raise ReleaseError(f"cannot verify Android version metadata for official tag {tag}")
+    return text
+
+
+def official_previous_release(root: Path, version: str) -> tuple[str | None, str | None]:
+    """Check the latest official release and return the previous stable release's metadata."""
+    tags = remote_tags(root, OFFICIAL_TAG_REMOTE)
+    latest = rel_versions.latest_stable_tag(tags)
+    if latest is None:
+        raise ReleaseError("cannot verify the latest official stable release")
+    latest_gradle = official_gradle(root, latest)
+    problems = rel_versions.check_forward(rel_versions.read(root, rel_versions.CSPROJ),
+                                          rel_versions.read(root, rel_versions.GRADLE), latest, latest_gradle)
+    if problems:
+        raise ReleaseError("Version mismatch:\n  - " + "\n  - ".join(problems))
+    previous = rel_versions.previous_stable_tag(tags, version)
+    previous_gradle = None
+    if previous:
+        previous_gradle = latest_gradle if previous == latest else official_gradle(root, previous)
+    return previous, previous_gradle
 
 
 def cmd_check_bump(args) -> None:
     root = Path(args.root).resolve()
-    latest = rel_versions.latest_stable_tag(remote_tags(root))
-    latest_gradle = None
-    if latest:
-        subprocess.run(["git", "-C", str(root), "fetch", "-q", "--depth", "1", "origin",
-                        f"refs/tags/{latest}:refs/tags/{latest}"], check=True)
-        latest_gradle = rel_versions.git_show(root, latest, rel_versions.GRADLE)
+    remote = OFFICIAL_TAG_REMOTE if args.official_tags else "origin"
+    latest = rel_versions.latest_stable_tag(remote_tags(root, remote))
+    latest_gradle = fetch_tag_gradle(root, remote, latest) if latest else None
     problems = rel_versions.check_forward(rel_versions.read(root, rel_versions.CSPROJ),
                                           rel_versions.read(root, rel_versions.GRADLE), latest, latest_gradle)
     if problems:
@@ -297,7 +344,11 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument(flag, **options)
         command.set_defaults(handler=handler)
 
-    add("resolve", cmd_resolve)
+    add("resolve", cmd_resolve, ("--official-tags", {"action": "store_true",
+                                                    "help": "compare with official stable release tags"}))
+    source = sub.add_parser("source-tag")
+    source.add_argument("--root", default=".")
+    source.set_defaults(handler=cmd_source_tag)
     add("release-info", cmd_release_info, ("--repo", {"default": DEFAULT_REPO}),
         ("--wait-minutes", {"type": float, "default": 0}), ("--out", {"required": True}))
     add("bump", cmd_bump, ("--release-dir", {"required": True}))
@@ -306,6 +357,7 @@ def parser() -> argparse.ArgumentParser:
         ("--render", {"action": "store_true"}), ("--check-zip", {"action": "store_true"}))
     check = sub.add_parser("check-bump")
     check.add_argument("--root", default=".")
+    check.add_argument("--official-tags", action="store_true", help="compare with the official release tags")
     check.set_defaults(handler=cmd_check_bump)
     nxt = sub.add_parser("next")
     nxt.add_argument("--root", default=".")

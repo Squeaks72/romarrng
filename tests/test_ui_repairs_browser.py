@@ -7,7 +7,8 @@ import pytest
 from romarr import ui
 
 CASE = {
-    "key": "snes:case", "title": "Final Fantasy Tactics Advance", "platform": "gba", "state": "open",
+    "key": "snes:case", "title": "Final Fantasy Tactics Advance", "platform": "gba", "search_platform": "gba",
+    "state": "open",
     "current_file": "/romm/library/roms/gba/Final Fantasy Tactics Advance (USA, Australia) (Rev 1).gba",
     "current_name": "Final Fantasy Tactics Advance (USA, Australia) (Rev 1).gba",
     "current_hash": "0123456789abcdef0123456789abcdef", "sources": ["romarr"], "history": [],
@@ -184,3 +185,166 @@ def test_a_late_release_lookup_does_not_replace_a_newer_one(managed_chromium):
       return [...box.querySelectorAll('option')].map(o => o.textContent);
     }""")
     assert any("New Platform Game" in n for n in names) and not any("Old Platform" in n for n in names), names
+
+
+def test_a_platform_change_drops_a_picked_hash_even_mid_lookup(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+
+    def fixture(route):
+        path = urlsplit(route.request.url).path
+        if path == "/":
+            return route.fulfill(content_type="text/html", body=ui.page(retroachievements=True))
+        if path == "/api/v1/retroachievements/releases":
+            return route.fulfill(json={"status": "available", "game_id": 1, "title": "Game",
+                                       "releases": [{"name": "Game (USA)", "hash": "1" * 32,
+                                                     "english": "explicit", "patch_url": ""}]})
+        if path.startswith("/api/"):
+            return route.fulfill(json={})
+        return route.abort()
+
+    page.route("**/*", fixture)
+    page.goto("http://romarr.test/#calendar")
+    left = page.evaluate("""async () => {
+      const box = document.createElement('div'), input = document.createElement('input');
+      document.body.append(box, input);
+      await raChooseRelease(box, input, 'snes',
+        async () => ({status: 'available', games: [{game_id: 1, title: 'Game'}]}));
+      const pick = box.querySelector('select');
+      pick.value = '1'.repeat(32);
+      pick.onchange();
+      const picked = input.value;
+      raChooseRelease(box, input, 'snes', () => new Promise(() => {}));  // a lookup still running
+      raForget(box, input);
+      const cleared = input.value;
+      const typed = document.createElement('input');
+      typed.value = 'f'.repeat(32);
+      raForget(document.createElement('div'), typed);
+      // Picked, then edited by hand, even back to the same hash: the user's own now.
+      const edited = [];
+      for (const value of ['e'.repeat(32), '1'.repeat(32)]) {
+        await raChooseRelease(box, input, 'snes',
+          async () => ({status: 'available', games: [{game_id: 1, title: 'Game'}]}));
+        const again = box.querySelector('select');
+        again.value = '1'.repeat(32);
+        again.onchange();
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        raForget(box, input);
+        edited.push(input.value);
+      }
+      return [picked, cleared, typed.value, ...edited];
+    }""")
+    assert left[:3] == ["1" * 32, "", "f" * 32], left
+    assert left[3:] == ["e" * 32, "1" * 32], "a hash edited by hand survives a platform change"
+
+
+def test_show_releases_opens_interactive_search_for_the_case(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page)
+    page.route("**/api/platforms", lambda route: route.fulfill(json=[{"slug": "gba", "name": "Game Boy Advance"}]))
+    searched = []
+    page.on("request", lambda r: searched.append(r.url) if "/api/v1/release?" in r.url else None)
+    page.goto("http://romarr.test/#repairs")
+    page.locator(".repair-case").get_by_role("button", name="Show Releases", exact=True).click()
+    pw.expect(page.locator("#s-name")).to_have_value("Final Fantasy Tactics Advance")
+    pw.expect(page.locator("#s-plat")).to_have_value("gba")
+    page.wait_for_timeout(300)
+    assert any("game=Final+Fantasy+Tactics+Advance" in u or "game=Final%20Fantasy%20Tactics%20Advance" in u
+               for u in searched), searched
+
+
+def test_show_releases_is_offered_when_criteria_hide_every_release(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "candidates": [], "hidden": 3},))
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.get_by_role("button", name="Show Releases", exact=True)).to_be_visible()
+    pw.expect(card.get_by_role("button", name="Repair With This Release", exact=True)).to_have_count(0)
+
+
+def _search_page(page, platforms):
+    page.route("**/api/platforms", lambda route: route.fulfill(json=platforms))
+    searched = []
+    page.on("request", lambda r: searched.append(r.url) if "/api/v1/release?" in r.url else None)
+    return searched
+
+
+def test_show_releases_searches_a_handoff_alias_under_its_platform(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "platform": "sfc", "search_platform": "snes"},))
+    searched = _search_page(page, [{"slug": "snes", "name": "SNES"}])
+    page.goto("http://romarr.test/#repairs")
+    page.locator(".repair-case").get_by_role("button", name="Show Releases", exact=True).click()
+    pw.expect(page.locator("#s-plat")).to_have_value("snes")
+    page.wait_for_timeout(300)
+    assert searched and all("platform=snes" in u for u in searched), searched
+
+
+def test_show_releases_never_searches_every_platform_for_an_unknown_one(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "platform": "mystery", "search_platform": ""},))
+    searched = _search_page(page, [{"slug": "snes", "name": "SNES"}])
+    page.goto("http://romarr.test/#repairs")
+    page.locator(".repair-case").get_by_role("button", name="Show Releases", exact=True).click()
+    pw.expect(page.locator("#s-name")).to_have_value("Final Fantasy Tactics Advance")
+    page.wait_for_timeout(300)
+    assert searched == [], "no search across every platform"
+
+
+def test_show_releases_with_downloads_off_shows_the_notice_without_an_error(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    _serve(page)
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card).to_have_count(1)
+    page.evaluate("document.querySelector('#page').dataset.downloadsEnabled='0'")
+    card.get_by_role("button", name="Show Releases", exact=True).click()
+    pw.expect(page.locator("#page")).to_contain_text("Download Plugin Required")
+    page.wait_for_timeout(200)
+    assert errors == [], errors
+
+
+def test_a_both_present_case_offers_to_remove_only_its_own_file(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "state": "both-present"},))
+    posted = []
+    page.on("request", lambda r: posted.append((r.url, r.post_data))
+            if r.method == "POST" and "/api/v1/repairs/remove-copy" in r.url else None)
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.message), dialog.accept()))
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Remove the Unsupported Copy", exact=True).click()
+    pw.expect(card.locator(".repair-result")).to_have_text("Removed.")
+    assert asked and CASE["current_name"] in asked[0], asked
+    assert posted and '"key":"snes:case"' in posted[0][1].replace(" ", ""), posted
+
+
+def test_an_open_case_has_no_remove_button(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page)
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card).to_have_count(1)
+    pw.expect(card.get_by_role("button", name="Remove the Unsupported Copy", exact=True)).to_have_count(0)
+
+
+def test_remove_is_offered_when_the_criteria_hide_every_release(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "state": "both-present", "candidates": [], "hidden": 2},))
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Remove the Unsupported Copy", exact=True).click()
+    pw.expect(card.locator(".repair-result")).to_have_text("Removed.")

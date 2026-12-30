@@ -87,6 +87,48 @@
   </keywords>
 
   <releases>
+    <release version="1.32.5" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.5</url>
+      <description>
+        <ul>
+          <li>Settings → Media Management → Per-platform allowed indexers &amp; plugins: Restrict any platform (e.g. Windows PC) to search only selected indexers (including an All Hydra sources group) and/or specific ROM Hub plugins (such as \ROM Hub: repacks\), skipping noisy indexers in both Interactive Search and automated Wanted searches.</li>
+          <li>API: Added \GET /api/v1/search/sources\ (documented in OpenAPI) returning all configured search sources.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.32.4" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.4</url>
+      <description>
+        <ul>
+          <li>Full SABnzbd history paging: \SABnzbd.completed()\ and \SABnzbd._jobs()\ now page through the full category history (\start\ / \limit=100\, bounded by configured timeout) instead of stopping at the newest 100 entries.</li>
+          <li>Direct per-job liveness lookup: \_download_liveness()\ now checks \SABnzbd.job_completed(nzo_id)\ (\history?nzo_ids=...\) before retiring a row as stalled, so completed downloads behind a large backlog are never blocklisted, while genuinely missing jobs still retire normally.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.32.3" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.3</url>
+      <description>
+        <ul>
+          <li>Switch \.nsz\ / \.xcz\ in RomM review import (#879): Compressed Switch packages (\.nsz\ and \.xcz\) now route cleanly through RomM review import and are detected as existing base games for subsequent updates and DLC.</li>
+          <li>Multi-side / multi-disk auto-import (#877, #879): Distinct sides, disks, discs, and tapes of the same game (including per-disk archives) now auto-select and import together without pausing in \import-review\.</li>
+          <li>All-or-nothing multi-part verification (#877, #879): If any disk or side of a multi-part game fails DAT verification or staged checks, newly published parts are rolled back (preserving any pre-existing library files) and the game stays wanted.</li>
+          <li>Configurable interactive preview probe timeout (#877, #879): \GET /api/v1/queue/import-plan\ now uses a 25s timeout (configurable via \ROMARR_QUEUE_PROBE_TIMEOUT\, up to 600s) instead of being clamped to the 5s background queue timeout, and retries if it joined a shorter background poll.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.32.2" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.2</url>
+      <description>
+        <ul>
+          <li>ArrDock &amp; *arr Companion Compatibility (#867): Exposes games_count, wanted_count, and queue_count on GET /api/v1/system/status and summary.total_speed_bps + summary.total_count on GET /api/v1/downloads/monitor so ArrDock and companion dashboards show live counts and multi-downloader speeds out of the box.</li>
+          <li>Archive.org Search &amp; Accented Titles (#870): Finds Archive.org games for platforms it cannot emulate and normalizes accented titles cleanly in search.</li>
+          <li>ROM Hub Tag Updates &amp; Honest Toasts (#866, #863): Advances tag-installed catalog plugins to newer catalog releases instead of reinstalling the old tag, and reports accurate toast messages across all Hub update buttons when nothing changed.</li>
+          <li>RetroAchievements Review Follow-Ups (#864): Hardens RetroAchievements compatibility mode, Repairs UI, and file retirement edge cases.</li>
+          <li>Health, Windows Library Doctor &amp; Settings Save (#862, #869): Corrects Windows Library Doctor counts for shared physical folders, fixes Settings Save edge cases, and improves setup diagnostics and portable backup checks.</li>
+          <li>Release CI Reliability (#868, #865): Raises the ci_evidence full-suite timeout from 20m to 40m so 12,100+ test runs complete reliably without timing out on release tags.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.32.0" date="2026-12-27">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.0</url>
       <description>

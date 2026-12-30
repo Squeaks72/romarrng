@@ -1,3 +1,15 @@
+1.32.5
+- Update ROMarr to 1.32.5.
+
+1.32.4
+- Update ROMarr to 1.32.4.
+
+1.32.3
+- Update ROMarr to 1.32.3.
+
+1.32.2
+- Update ROMarr to 1.32.2.
+
 1.32.0
 - Update ROMarr to 1.32.0.
 

@@ -5320,6 +5320,8 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
   // for a platform since changed (raForget), changes nothing.
   const lookup=box.raLookup={};
   const live=mine=>box.isConnected&&box.raLookup===mine;
+  // Typing in the field makes the hash the user's own (setting .value does not fire this).
+  if(!input.raWatched){input.raWatched=true;input.addEventListener('input',()=>{delete input.dataset.raPicked;});}
   const message=document.createElement('span');
   message.className='help';
   message.setAttribute('role','status');
@@ -5360,6 +5362,8 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
       action.replaceChildren();
       const release=got.releases.find(r=>r.hash===pick.value);
       input.value=release?release.hash:'';
+      // Remembered apart from the list, which a later lookup replaces.
+      input.dataset.raPicked=input.value;
       let host='';
       try{host=release?.patch_url?new URL(release.patch_url).host:'';}catch(_){host='';}
       patch.hidden=!host;
@@ -5425,9 +5429,10 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
 function raForget(box,input){
   if(!box)return;
   box.raLookup=null;
-  const picked=box.querySelector('select');
   box.replaceChildren();
-  if(picked&&input)input.value='';
+  // Only a hash a lookup filled in; one typed by hand is the user's own.
+  if(input&&input.dataset.raPicked&&input.value===input.dataset.raPicked)input.value='';
+  if(input)delete input.dataset.raPicked;
 }
 function gamePatchCard(d){
   if(!d.patchable)return '';
@@ -5915,6 +5920,9 @@ RENDER.repairs=async()=>{
   const card=(c,i)=>{
     // Any state with the old file still present can be acted on.
     const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
+    // Both on every case where they apply, including one whose releases your criteria all hide.
+    const remove=c.state==='both-present'?'<button class="btn ghost" data-repair-remove title="A release RetroAchievements supports is already in this library">Remove the Unsupported Copy</button>':'';
+    const releases='<button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>';
     const picks=c.candidates.map((x,k)=>`<label class="repair-candidate" style="display:block;margin:3px 0">
         <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
         ${esc(x.name)} <span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
@@ -5934,9 +5942,12 @@ RENDER.repairs=async()=>{
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
       ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
         <button class="btn" data-repair-act="repair">Repair With This Release</button>
+        ${remove}
+        ${releases}
         <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
         <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
-        <p class="help repair-result" role="status"></p>`:''}
+        <p class="help repair-result" role="status"></p>`:`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">${remove}${releases}</div>
+        ${c.state==='both-present'?'<p class="help repair-result" role="status"></p>':''}`}
       ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
   };
   $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
@@ -5967,6 +5978,41 @@ RENDER.repairs=async()=>{
   };
   const clear=$('#repair-handoff-clear');
   if(clear)clear.onclick=async()=>{await send('/api/v1/repairs/handoff/clear',{});if(here())go('repairs');};
+  // Interactive Search for the case's game, to tell a source with no fitting
+  // release from a release ROMarr turned down.
+  $('#page').querySelectorAll('[data-repair-releases]').forEach(btn=>btn.onclick=()=>{
+    const c=d.cases[Number(btn.closest('[data-repair]').dataset.repair)];
+    go('search');
+    // Interactive Search shows a notice instead of its form when downloads are off.
+    if(!$('#s-name')||!$('#s-plat')||!$('#s-go'))return;
+    $('#s-name').value=c.title;
+    $('#s-plat').value=c.search_platform||'';
+    if(!c.search_platform||$('#s-plat').value!==c.search_platform){
+      // Never quietly widen the search to every platform.
+      toast('ROMarr does not know the platform "'+c.platform+'". Choose one, then search.');
+      return;
+    }
+    $('#s-plat').dispatchEvent(new Event('change'));
+    $('#s-go').click();
+  });
+  // A supported copy is already beside this file: delete only this one, after asking.
+  $('#page').querySelectorAll('[data-repair-remove]').forEach(btn=>btn.onclick=async()=>{
+    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
+    if(!confirm('Delete '+c.current_name+'?\n\nA release RetroAchievements supports is already in this library and stays.'))return;
+    const out=box.querySelector('.repair-result');
+    btn.disabled=true;
+    let r;
+    try{r=await send('/api/v1/repairs/remove-copy',{key:c.key});}
+    catch(_){r={ok:false,message:'The request failed. Try again.'};}
+    if(!here())return;
+    btn.disabled=false;
+    if(out)out.textContent=r.ok?(r.message||'Removed.'):(r.message||'Refused.');
+    if(r.ok){
+      box.dataset.done='1';
+      box.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+      setTimeout(()=>box.remove(),8000);
+    }
+  });
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
     const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
@@ -6121,32 +6167,48 @@ RENDER.missing=async()=>{
   const searchFailed=$('#w-failed'), searchPicked=$('#w-bulk-search');
   if(searchFailed) searchFailed.onclick=()=>startBulkSearch('missing',{scope:'wanted-failed'});
   if(searchPicked) searchPicked.onclick=()=>{
-    const items=selBoxes.filter(cb=>cb.checked).map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
-    if(!items.length) return;
+    const limit=5000;
     const picked=selBoxes.filter(cb=>cb.checked);
+    if(!picked.length) return;
+    const batchBoxes=picked.slice(0,limit);
+    const items=batchBoxes.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
     // Kept until ROMarr takes the job, so a refusal costs nobody their ticks.
     return startBulkSearch('missing',{scope:'wanted-selected',items},()=>{
-      picked.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+      batchBoxes.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+      const remaining=selBoxes.filter(cb=>cb.checked).length;
+      if(remaining>0) toast(`Started search for the first ${limit} selected games (${remaining} remain ticked)`);
     });
   };
   if(typeof showBulkSearch==='function') showBulkSearch('missing');
   if(bulkDrop) bulkDrop.onclick=async()=>{
+    const limit=5000;
     const picked=selBoxes.filter(cb=>cb.checked);
     if(!picked.length) return;
     const scope=MISSING_VIEW==='wishlist'?'Wishlist':MISSING_VIEW==='monitored'?'Monitored':'Wanted';
     if(!confirm(`Remove ${picked.length} selected game(s) from ${scope}?`)) return;
     bulkDrop.disabled=true; bulkDrop.textContent='Removing…';
     const items=picked.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
-    let r=null;
-    try{
-      r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
-        headers:{'content-type':'application/json'},body:JSON.stringify({items})});
-    }catch(_err){
-      r=null;
+    let totalDeleted=0, errMsg='';
+    for(let off=0; off<items.length; off+=limit){
+      const chunk=items.slice(off,off+limit);
+      if(items.length>limit) bulkDrop.textContent=`Removing… (${off}/${items.length})`;
+      let r=null;
+      try{
+        r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
+          headers:{'content-type':'application/json'},body:JSON.stringify({items:chunk})});
+      }catch(_err){
+        r=null;
+      }
+      if(r&&r.ok){ totalDeleted+=(r.deleted??chunk.length); }
+      else { errMsg=(r&&r.error)||'Could not remove selected items'; break; }
     }
+    if(totalDeleted>0) refreshCounts();
+    if(!errMsg) toast(`Removed ${totalDeleted} game(s)`);
+    else if(totalDeleted>0) toast(`Removed ${totalDeleted} game(s) before error: ${errMsg}`);
+    else toast(errMsg);
     if(version!==pageVersion||activePage!=='missing')return;
-    if(r&&r.ok){ toast(`Removed ${r.deleted??picked.length} game(s)`); go('missing'); refreshCounts(); }
-    else { bulkDrop.disabled=false; syncSel(); toast((r&&r.error)||'Could not remove selected items'); }
+    if(!errMsg||totalDeleted>0) go('missing');
+    else { bulkDrop.disabled=false; syncSel(); }
   };
   const b=$('#w-all'); if(b) b.onclick=async()=>{
     // The bulk search's status must not enable this again while it runs.
@@ -12227,6 +12289,19 @@ RENDER.media=()=>settingsPage('Media Management',
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        Optional per-platform directory names under your library root (e.g. <code>win = Windows</code>).
        Defaults to RomM's canonical filesystem slugs when blank.</div></div>`
+  +`<div class="field" id="psrc-wrap"><label>Per-platform allowed indexers &amp; plugins</label>
+     <div style="color:var(--dim);font-size:11.5px;margin-bottom:6px">
+       Restrict a platform (e.g. Windows PC) to search only specific indexers or ROM Hub plugins
+       such as Hydra sources and <code>ROM Hub: repacks</code>. Platforms not listed search all enabled sources.</div>
+     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+       <select id="psrc-platform" style="min-width:220px"></select>
+       <button type="button" class="btn small" id="psrc-save">Save platform sources</button>
+       <button type="button" class="btn small ghost" id="psrc-clear">Allow all sources</button>
+     </div>
+     <div id="psrc-checks" style="display:flex;flex-wrap:wrap;gap:8px 16px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;min-height:36px">
+       <span class="muted">Loading configured sources…</span>
+     </div>
+     <div id="psrc-summary" style="color:var(--dim);font-size:11.5px;margin-top:6px"></div></div>`
   +chk('overwrite_existing','Overwrite an existing file',SETTINGS.overwrite_existing)
   +chk('reconcile_after_import','Reconcile Wanted aliases against verified library files after an import',SETTINGS.reconcile_after_import!==false)
   +`</details>`
@@ -12259,6 +12334,7 @@ RENDER.media=()=>settingsPage('Media Management',
   +chk('clamav_enabled','Scan downloads with ClamAV before importing them',SETTINGS.clamav_enabled)
   +fld('clamav_address','ClamAV address',SETTINGS.clamav_address||'','text',
      'placeholder="tcp://clamav:3310 or /run/clamav/clamd.sock"')
+  +chk('clamav_skip_oversized','Skip oversized ROM/game-data files over ClamAV’s StreamMaxLength / 4 GiB limit (oversized executables/scripts are still refused)',SETTINGS.clamav_skip_oversized)
   +`<div style="color:var(--dim);font-size:11.5px;margin:-6px 0 12px">
      An infected download is refused and blocklisted; while ClamAV cannot be
      reached, finished downloads wait instead of going in unscanned. System &rarr;
@@ -12302,11 +12378,83 @@ RENDER.media=()=>settingsPage('Media Management',
   ()=>{
     // XCI compression usually fails its round-trip; say so when it is ticked.
     const box=document.querySelector('[data-k="compress_switch_xci"]');
-    if(!box) return;
-    box.onchange=()=>{
-      $('#s-xci-warn').style.display=box.checked?'':'none';
-      if(box.checked) toast(XCI_WARNING);
+    if(box){
+      box.onchange=()=>{
+        $('#s-xci-warn').style.display=box.checked?'':'none';
+        if(box.checked) toast(XCI_WARNING);
+      };
+    }
+    // Per-platform allowed indexers & plugins (#889).
+    const selEl=$('#psrc-platform'), chkEl=$('#psrc-checks'), sumEl=$('#psrc-summary');
+    const saveBtn=$('#psrc-save'), clearBtn=$('#psrc-clear');
+    if(!selEl||!chkEl||!saveBtn||!clearBtn) return;
+    let allSources=[], discovered=false, saving=false;
+    saveBtn.disabled=true;
+    const curMap=()=>Object.assign({},SETTINGS.platform_sources||{});
+    const renderPlatforms=()=>{
+      const m=curMap(), prev=selEl.value||'win';
+      const plats=(typeof PLATFORMS!=='undefined'&&PLATFORMS.length)?PLATFORMS:[{slug:'win',name:'Windows'}];
+      selEl.innerHTML=plats.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)} (${esc(p.slug)})${m[p.slug]&&m[p.slug].length?' ★':''}</option>`).join('');
+      if(plats.some(p=>p.slug===prev)) selEl.value=prev;
     };
+    const renderChecks=()=>{
+      const m=curMap(), slug=selEl.value, chosen=new Set(m[slug]||[]);
+      const knownIds=new Set(allSources.map(s=>s.id));
+      const extras=[...chosen].filter(id=>!knownIds.has(id)).map(id=>({id,label:`${id} (disabled/saved)`}));
+      const list=[...allSources,...extras];
+      if(!list.length){
+        chkEl.innerHTML='<span class="muted">No indexers or ROM Hub search plugins configured yet.</span>';
+      }else{
+        chkEl.innerHTML=list.map(s=>`<label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:normal"><input type="checkbox" class="psrc-box" value="${esc(s.id)}"${chosen.has(s.id)?' checked':''}> ${esc(s.label)}</label>`).join('');
+      }
+      const entries=Object.entries(m).filter(([,v])=>Array.isArray(v)&&v.length);
+      sumEl.innerHTML=entries.length
+        ? 'Active restrictions: '+entries.map(([k,v])=>`<code>${esc(k)}</code> &rarr; ${v.map(esc).join(', ')}`).join(' · ')
+        : 'No per-platform source restrictions set (every platform searches all enabled sources).';
+    };
+    const saveMap=async(next,msg)=>{
+      if(saving) return;
+      saving=true; saveBtn.disabled=true; clearBtn.disabled=true;
+      try{
+        const patch={}; patch.platform_sources=next;
+        const r=await outcome(j('/api/v1/config',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(patch)}),msg);
+        if(r&&document.contains(chkEl)){
+          SETTINGS.platform_sources=r.platform_sources||next;
+          renderPlatforms(); renderChecks();
+        }
+      }finally{
+        saving=false;
+        if(document.contains(chkEl)){ saveBtn.disabled=!discovered; clearBtn.disabled=false; }
+      }
+    };
+    selEl.onchange=()=>{ if(discovered) renderChecks(); };
+    saveBtn.onclick=()=>{
+      if(!discovered||saving) return;
+      const slug=selEl.value;
+      const picked=[...chkEl.querySelectorAll('.psrc-box:checked')].map(el=>el.value);
+      const next=curMap();
+      if(picked.length) next[slug]=picked; else delete next[slug];
+      saveMap(next,picked.length?`Restricted ${slug} to ${picked.length} source(s)`:`Cleared restriction for ${slug}`);
+    };
+    clearBtn.onclick=()=>{
+      if(saving) return;
+      const slug=selEl.value, next=curMap();
+      delete next[slug];
+      saveMap(next,`Cleared source restriction for ${slug}`);
+    };
+    renderPlatforms();
+    j('/api/v1/search/sources').then(d=>{
+      if(!document.contains(chkEl)) return;
+      allSources=(d&&d.sources)||[];
+      discovered=true;
+      saveBtn.disabled=false;
+      renderChecks();
+    }).catch(()=>{
+      if(!document.contains(chkEl)) return;
+      discovered=false;
+      saveBtn.disabled=true;
+      chkEl.innerHTML='<span class="muted">Could not load search sources.</span>';
+    });
   });
 
 // Switch package tools on the Switch page: per-file actions and the job list
@@ -16447,12 +16595,16 @@ RENDER.conversion=()=>{
       ${ready?'<div class="row"><button type="button" id="cv-all" class="btn ghost">Select all ready</button><button type="button" id="cv-run" class="btn" disabled>Run selected conversions</button></div>':''}`;
     plans.querySelectorAll('.cv-source').forEach(c=>c.onchange=sync);
     const all=q('#cv-all');
-    if(all)all.onclick=()=>{plans.querySelectorAll('.cv-source').forEach(c=>{c.checked=true;});sync();};
+    if(all)all.onclick=()=>{plans.querySelectorAll('.cv-source').forEach(c=>{if(items[Number(c.dataset.index)].kind!=='raw-cd')c.checked=true;});sync();};
     const run=q('#cv-run');
     if(run)run.onclick=()=>{
       if(!current()||ticket!==planSeq||conversionWork||Boolean(conversionCleanup))return;
       const only=[...plans.querySelectorAll('.cv-source:checked')].map(c=>items[Number(c.dataset.index)].source);
       if(!only.length)return;
+      const selected=new Set(only);
+      for(const item of items.filter(i=>selected.has(i.source)&&i.kind==='raw-cd')){
+        if(!confirm(item.source+' has no original cue sheet. Proceed with a one-data-track trial only if you have confirmed the disc layout. The original will be kept.'))return;
+      }
       plans.innerHTML='';
       messages.textContent='Conversion request in progress. The server does not report per-file progress. Originals are kept.';
       const work=post('run',{...body,only,dry_run:false}).finally(()=>{if(conversionWork===work)conversionWork=null;});
@@ -17393,17 +17545,26 @@ RENDER.health=async()=>{
     const candidateLabel=candidates.length<candidateCount?fmt(candidates.length)+' '+t('of')+' '+fmt(candidateCount):fmt(candidates.length);
     const candidateRows=candidates.map(r=>{const path=String(r.path||'');const split=Math.max(path.lastIndexOf('/'),path.lastIndexOf(String.fromCharCode(92)));return detailRow(path.slice(split+1),split>=0?path.slice(0,split)||'/':'','~'+fmtBytes(r.estimated_savings_bytes||0));}).join('');
     const savingsValue='<span class="doctor-compression-value"><b>~'+esc(fmtBytes(s.estimated_compression_savings_bytes||0))+'</b><span>'+esc(t('Estimated compression savings'))+'</span><span>'+esc(fmt(candidateCount))+' '+esc(t('discs'))+' · CHD or RVZ</span></span>';
-    const compressionPanel=candidateCount>0?'<details class="doctor-compression"><summary class="doctor-compression-row">'+savingsValue+'<span class="btn ghost"><span class="doctor-compression-show">'+esc(t('Review Compression'))+'</span><span class="doctor-compression-hide">'+esc(t('Hide Compression'))+'</span></span></summary>'
+    const unavailableSavings=s.estimated_compression_savings_bytes===null;
+    const compressionPanel=unavailableSavings?'<p class="help health-result">'+esc(t('Estimated compression savings'))+': '+esc(t('Unavailable'))+'.</p>':candidateCount>0?'<details class="doctor-compression"><summary class="doctor-compression-row">'+savingsValue+'<span class="btn ghost"><span class="doctor-compression-show">'+esc(t('Review Compression'))+'</span><span class="doctor-compression-hide">'+esc(t('Hide Compression'))+'</span></span></summary>'
       +'<div class="doctor-eligible"><div class="doctor-eligible-title">'+esc(t('Discs That Can Be Compressed'))+' ('+esc(candidateLabel)+')</div><p class="help">'+esc(t('Check eligibility in the Conversion preview.'))+'</p>'
       +(candidateRows?'<ul class="health-detail-list">'+candidateRows+'</ul>':'<p class="help">'+esc(t('No disc details were returned. Scan again.'))+'</p>')+'<a class="doctor-open-conversion" href="#conversion">'+esc(t('Go to Conversion'))+'</a></div></details>':'';
-    const broken=detailList('Disc Set Issues',d.broken_cues,r=>'<code>'+esc(r.cue)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')));
+    // A possible image extension is not proof that a file is a convertible disc.
+    const reviewFiles=!isPartial&&Array.isArray(d.compression_review_files)?d.compression_review_files.filter(r=>r&&typeof r.path==='string'&&Number.isInteger(r.size_bytes)&&r.size_bytes>0).slice(0,200):[];
+    const reviewCount=Math.max(reviewFiles.length,Number.isInteger(s.compression_review_file_count)?s.compression_review_file_count:0);
+    const formatReview=reviewFiles.length?'<details class="doctor-detail"><summary>'+esc(t('Files Requiring Format Review'))+' ('+esc(fmt(reviewFiles.length))+(reviewCount>reviewFiles.length?' '+esc(t('of'))+' '+esc(fmt(reviewCount)):'')+')</summary>'
+      +'<p class="help">'+esc(t('These files require format or disc-set verification before compression. Savings are not estimated.'))+'</p><ul class="health-detail-list">'+reviewFiles.map(r=>detailRow(String(r.path||''),'',fmtBytes(r.size_bytes||0))).join('')+'</ul></details>':'';
+    const hasDiscSets=Number.isInteger(s.broken_descriptors)&&s.broken_descriptors>=0;
+    // Each descriptor category has its own 200-example server budget.
+    const discIssues=[...d.broken_cues.slice(0,200),...(Array.isArray(d.broken_descriptors)?d.broken_descriptors.slice(0,200):[])];
+    const broken=detailList('Disc Set Issues',discIssues,r=>'<code>'+esc(r.cue||r.descriptor)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')),400);
     const duplicates=detailList('Possible Duplicates',d.duplicate_groups,g=>'<b>'+esc(g.platform)+'</b> — '+esc(g.title)+' ('+esc(fmt(g.count))+' files, ~'+esc(fmtBytes(g.reclaimable_bytes||0))+'): '+(g.files||[]).map(f=>'<code>'+esc(f)+'</code>').join(', '),50);
     const empty=detailList('Empty Files',d.empty_files,r=>'<code>'+esc(r)+'</code>');
     out.innerHTML=truncBanner+(checked===0?statusMarkup('info','No files were checked.',''):'')
       +'<div class="status-metrics doctor-summary">'+score+metric('Files Checked',fmt(checked))+'</div><div class="status-metrics doctor-issues">'
-      +issue('Broken Cue Sheets',s.broken_cues)+issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
+      +issue(hasDiscSets?'Disc Set Issues':'Broken Cue Sheets',hasDiscSets&&Number.isInteger(s.broken_cues)?s.broken_cues+s.broken_descriptors:s.broken_cues)+issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
       +(s.duplicate_reclaimable_bytes?'<p class="help health-result">Possible duplicate savings: ~'+esc(fmtBytes(s.duplicate_reclaimable_bytes))+'.</p>':'')
-      +scannedMeta()+compressionPanel+broken+duplicates+empty+root;
+      +scannedMeta()+compressionPanel+formatReview+broken+duplicates+empty+root;
   });
   bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions?retroachievements=1','Revision Scan Failed',(out,u)=>{
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
