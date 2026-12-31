@@ -608,6 +608,106 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none !important;animation:none !important}
 }
+
+/* Logs: compact, single-line table with an independently scrolling viewport. */
+#main:has(#page > .logs-card){display:flex;flex-direction:column;height:100vh;height:100dvh;min-height:0}
+#main:has(#page > .logs-card) > #top{flex:none}
+#page:has(> .logs-card){max-width:1200px;display:flex;flex-direction:column;flex:1;min-height:0;width:100%}
+#page .logs-card{--logs-message-font-size:13px;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;margin-bottom:0}
+.logs-card>div:not(.logs-scroll){flex:none}
+.logs-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.logs-heading>div:first-child{min-width:0;flex:1}
+.logs-heading h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
+#page .logs-heading p.help{margin:6px 0 0;font-size:12px;line-height:1.45}
+.logs-heading p.help{margin:0;max-width:none}
+.logs-state{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex:none;font-size:12px;color:var(--fg-2);text-align:right}
+#lg-status{font-weight:650;white-space:nowrap}
+#lg-status::before{content:'●';margin-right:6px;color:var(--dim)}
+#lg-status[data-state=live]::before{color:var(--ok)}
+#lg-status[data-state=paused]::before{color:var(--warn)}
+#lg-status[data-state=reconnecting]::before,#lg-status[data-state=unauthorized]::before,#lg-status[data-state=forbidden]::before{color:var(--bad)}
+#lg-status-note{font-size:11px;overflow-wrap:anywhere;max-width:160px}
+.logs-filters{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:14px;align-items:end}
+.logs-filters>label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px;font-weight:600;color:var(--fg-2);margin:0}
+.logs-filters input,.logs-filters select{width:100%;min-width:0;margin:0}
+.logs-toolbar,.logs-reset,.logs-controls,.logs-actions{display:flex;align-items:center;gap:10px}
+.logs-toolbar{justify-content:space-between;flex-wrap:wrap;margin-top:12px}
+.logs-reset,.logs-controls{min-width:0;flex-wrap:wrap}
+.logs-controls{margin-left:auto;justify-content:flex-end}
+.logs-actions{flex:none;gap:8px}
+.logs-controls .check{margin:0;white-space:nowrap;min-height:38px}
+#lg-pause{width:94px;min-width:94px;max-width:94px;text-align:center;padding-inline:6px}
+.logs-search-label{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+#lg-count{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-weight:400}
+.logs-feedback{margin-top:8px}
+.logs-feedback textarea{width:100%;resize:vertical}
+.logs-scroll{margin-top:10px;flex:1 1 180px;min-height:180px;overflow:auto;overscroll-behavior:contain;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm)}
+.logs-columns,.logs-row,.logs-detail{display:grid;grid-template-columns:158px 86px minmax(112px,.8fr) minmax(160px,2fr);gap:8px;padding:0 var(--logs-table-inset);align-items:center;width:100%;min-width:560px}
+.logs-columns{height:36px;position:sticky;top:0;z-index:1;background:var(--surface-2);color:var(--fg-2);font-size:12px;font-weight:650;border-bottom:1px solid var(--line)}
+#lg-sort{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;cursor:pointer}
+#lg-sort-arrow{font-size:8px;line-height:1}
+#lg-sort:hover{color:var(--accent-text)}
+.logs-entry{min-width:560px;border-bottom:1px solid var(--line-soft)}
+.logs-row{height:38px;min-height:38px;font-size:var(--logs-message-font-size);line-height:1.4}
+.logs-row>*{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logs-time{font-variant-numeric:tabular-nums;font-size:12px;color:var(--fg-2)}
+.logs-level{font-weight:650;font-size:12px;color:var(--dim)}
+.logs-level[data-severity=info]{color:var(--info)}
+.logs-level[data-severity=warning]{color:var(--warn)}
+.logs-level[data-severity=error]{color:var(--bad)}
+.logs-source{color:var(--fg-2);font-size:12px}
+.logs-message{display:flex;align-items:center;gap:8px}
+.logs-card{--logs-table-inset:10px;--logs-message-inset:clamp(4px,calc(1vw - 2px),14px)}
+.logs-columns>span:last-child,.logs-message{padding-inline-start:var(--logs-message-inset)}
+.logs-message-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.logs-chevron{min-height:0;border-radius:0;font-weight:400;flex:none;width:10px;padding:0;border:0;background:transparent;text-align:center;color:var(--dim);font-size:16px;line-height:1;cursor:pointer}
+.logs-expandable{cursor:pointer}
+.logs-expandable:hover,.logs-expandable.logs-open{background:var(--surface-2)}
+.logs-expandable:focus-within{outline:2px solid var(--accent-text);outline-offset:-2px}
+.logs-detail{font-size:var(--logs-message-font-size);padding-block:6px;border-top:1px solid var(--line-soft);background:var(--surface);overflow-wrap:anywhere}
+.logs-detail-body{grid-column:1/-1;min-width:0;border-inline-start:2px solid var(--line);padding-inline-start:10px;line-height:1.55}
+@media(min-width:921px) and (hover:hover) and (pointer:fine){
+  .logs-detail{background:transparent;padding-block:0}
+  .logs-detail-body{position:relative;grid-column:4;margin-inline-start:var(--logs-message-inset);padding-block:6px;background:var(--surface)}
+  .logs-detail-body::after{content:"";position:absolute;inset-block:0;inset-inline-start:100%;inline-size:var(--logs-table-inset);background:inherit;pointer-events:none}
+}
+.logs-detail-label{color:var(--fg-2);font-size:inherit;font-weight:650;margin:0 0 4px}
+.logs-detail-text{font-size:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
+.logs-raw-source{font-size:inherit;color:var(--dim);overflow-wrap:anywhere}
+.logs-empty{padding:32px 12px;text-align:center;color:var(--dim)}
+@media(max-width:920px){.logs-columns,.logs-row,.logs-detail{grid-template-columns:150px 72px minmax(75px,.7fr) minmax(108px,1fr);min-width:450px;gap:8px}.logs-entry{min-width:450px}}
+@media(hover:hover) and (pointer:fine){
+  #page .logs-card{--logs-message-font-size:10px}
+  .logs-columns,.logs-row{height:26px;min-height:26px}
+  #lg-sort{min-height:25px}
+  .logs-time,.logs-level,.logs-source{font-size:9px}
+  .logs-columns,.logs-row,.logs-detail{grid-template-columns:144px 76px clamp(108px,14%,155px) minmax(108px,1fr);column-gap:clamp(8px,calc(1.6vw - 8px),18px)}
+  .logs-columns>span:nth-child(3),.logs-source{padding-inline-start:max(0px,calc((100% - 76px)/2))}
+}
+@media(min-width:1600px) and (hover:hover) and (pointer:fine){
+  .logs-columns,.logs-row,.logs-detail{
+    --logs-severity-width:clamp(76px,calc(4.5vw + 4px),88px);
+    grid-template-columns:clamp(144px,calc(5.8vw + 51px),160px) var(--logs-severity-width) clamp(155px,calc(7.8vw + 30px),175px) minmax(108px,1fr);
+    column-gap:clamp(18px,calc(3.125vw - 32px),32px);
+  }
+  .logs-columns>span:nth-child(3),.logs-source{padding-inline-start:max(0px,calc((100% - var(--logs-severity-width))/2))}
+}
+@media(max-width:700px){
+  .logs-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .logs-filters>label:first-child{grid-column:1/-1}
+  .logs-toolbar,.logs-controls{gap:8px}
+  .logs-controls .check{min-height:44px}
+}
+@media(max-width:540px){.logs-controls{width:100%;justify-content:flex-start}.logs-actions{margin-left:auto}.logs-state{max-width:115px}#lg-status-note{white-space:normal}}
+@media(max-width:360px){.logs-controls{flex-wrap:wrap}.logs-actions{margin-left:auto}}
+
+/* On short screens, scroll past the filters to place the full log viewport
+   below the top bar. Within that viewport the column headings stay pinned. */
+@media(max-height:600px){
+  #main:has(#page > .logs-card){height:auto;min-height:100dvh}
+  .logs-scroll{flex:none;height:max(180px,calc(100dvh - var(--logs-viewport-inset,112px)));overscroll-behavior-y:auto}
+}
+
 /* ---- responsive category navigation ---- */
 #rail{width:222px;min-height:0}
 #navwrap{flex:1 1 auto;min-height:0;overscroll-behavior:contain}
@@ -2757,6 +2857,7 @@ function go(pageSpec){
   if(typeof RENDER!=='undefined'&&RENDER._dlMonitorTimer){clearInterval(RENDER._dlMonitorTimer);RENDER._dlMonitorTimer=null;}
   if(RENDER._libraryTimer){clearTimeout(RENDER._libraryTimer);RENDER._libraryTimer=null;}
   if(activePage==='themes'&&page!=='themes'&&typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
+  RENDER._logsDispose?.();
   activePage=page;
   ++pageVersion;
   metadataLookup?.abort();
@@ -5886,18 +5987,87 @@ async function gameJournal(d,current){
 }
 // Repairs: library files RetroAchievements does not support, each with the
 // supported releases that would replace it (docs/RETROACHIEVEMENTS.md).
-// What a repair is doing now, in words, from its case's newest History event.
-const REPAIR_STEP={wanted:'Requested; searching for the release',grabbed:'Downloading',patched:'Patched the clean base',
-  imported:'Imported',replaced:'Replaced the old file',cleaned:'Tidied RomM',failed:'Not repaired yet',ignored:'Skipped'};
-function repairStatus(c){
-  const e=(c.history||[])[0];
-  if(!e)return '';
-  let text=REPAIR_STEP[e.kind]||e.kind;
-  if(e.kind==='grabbed'&&e.release)text+=' '+e.release;
-  if((e.kind==='failed'||e.kind==='ignored')&&e.detail)text+=': '+e.detail;
-  return `${esc(text)} <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span>`;
+// A case's steps come from the server, read from its History
+// (repairs.progress); the page draws them and says where a repair stopped.
+const REPAIR_ICON={done:'✓',active:'',failed:'✕',warn:'!',pending:'',skipped:'–'};
+const REPAIR_WORD={done:'Done',active:'In progress',failed:'Stopped here',warn:'Needs a look',pending:'Not started',skipped:'Not needed'};
+// Where a case stands, in a word or two, coloured like Queue's pills.
+function repairPill(c){
+  const o=(c.progress||{}).outcome;
+  if(c.state==='confirmed')return ['Repaired','imported'];
+  if(c.state==='missing')return ['Not in This Library',''];
+  if(c.state==='both-present')return ['Supported Copy Present','queued'];
+  if(o&&o.status==='failed')return ['Needs Attention','failed'];
+  if(o&&o.status==='warn')return ['Retrying','queued'];
+  if(c.state==='requested')return ['In Progress','grabbed'];
+  return ['Open',''];
+}
+function setRepairPill(card,c){
+  const pill=card.querySelector('.repair-state');
+  if(!pill)return;
+  const [text,tone]=repairPill(c);
+  pill.className='pill repair-state'+(tone?' '+tone:'');
+  pill.textContent=text;
+}
+// The steps as boxes, and the text behind the selected one. `pick` is the
+// selected step's id; undefined selects the one that stopped or is running.
+function repairSteps(c,pick){
+  const p=c.progress||{stages:[]};
+  const chosen=pick===undefined?(p.current||''):pick;
+  const boxes=(p.stages||[]).map((s,n)=>`<li class="repair-step is-${esc(s.status)}"><button type="button" data-step="${esc(s.id)}" aria-pressed="${s.id===chosen}"
+      aria-label="Step ${n+1}, ${esc(s.label)}: ${esc(REPAIR_WORD[s.status]||s.status)}${s.summary?', '+esc(s.summary):''}">
+      <span class="repair-step-head"><span class="repair-step-icon" aria-hidden="true">${REPAIR_ICON[s.status]||n+1}</span>${esc(s.label)}</span>
+      <span class="repair-step-sum">${esc(s.summary||REPAIR_WORD[s.status]||'')}</span></button></li>`).join('');
+  const s=(p.stages||[]).find(x=>x.id===chosen), o=p.outcome;
+  const panel=s?`<div class="repair-step-detail is-${esc(s.status)}">
+      <div class="repair-step-title"><b>${esc(s.label)}</b><span>${esc(REPAIR_WORD[s.status]||s.status)}</span>${s.at?`<span class="repair-when">${esc(fmtDate(s.at))}</span>`:''}</div>
+      <p>${esc(s.detail)}</p>
+      ${o&&o.stage===s.id&&o.hint?`<p class="repair-hint">${esc(o.hint)}</p>`:''}
+      ${s.raw&&s.raw!==s.detail?`<details class="repair-raw"><summary>As Recorded in History</summary><code>${esc(s.raw)}</code></details>`:''}</div>`:'';
+  return `<ol class="repair-steps" aria-label="Repair steps">${boxes}</ol><div class="repair-status" role="status" aria-live="polite">${panel}</div>`;
+}
+// Draw a card's steps again, keeping the step the user selected.
+function drawRepairSteps(card,c){
+  const box=card.querySelector('.repair-progress');
+  if(!box)return;
+  const pick=card.dataset.step;
+  box.innerHTML=repairSteps(c,pick===undefined?undefined:pick);
+  box.querySelectorAll('[data-step]').forEach(btn=>btn.onclick=()=>{
+    const id=btn.dataset.step;
+    card.dataset.step=btn.getAttribute('aria-pressed')==='true'?'':id;
+    card.dataset.picked='1';
+    drawRepairSteps(card,c);
+    const again=box.querySelector(`[data-step="${id}"]`);
+    if(again)again.focus();
+  });
+}
+// A request the server refused never reaches History: show it on a step.
+function repairRefused(c,stage,message,hint){
+  const p=JSON.parse(JSON.stringify(c.progress||{stages:[]}));
+  const at=new Date().toISOString();
+  let seen=false;
+  (p.stages||[]).forEach(s=>{
+    if(s.id===stage){seen=true;Object.assign(s,{status:'failed',summary:'Refused',detail:message,raw:'',at});}
+    else if(seen&&s.status!=='skipped')Object.assign(s,{status:'pending',summary:'',at:''});
+  });
+  p.outcome={stage,status:'failed',message,hint:hint||''};
+  p.current=stage;
+  return {...c,progress:p};
+}
+// Every step done: the supported release is in, the old file gone.
+function repairDone(c,detail){
+  const p=JSON.parse(JSON.stringify(c.progress||{stages:[]}));
+  (p.stages||[]).forEach(s=>{if(s.status!=='skipped')Object.assign(s,{status:'done',summary:s.status==='done'?s.summary:'Done'});});
+  const last=(p.stages||[])[p.stages.length-1];
+  if(last)Object.assign(last,{summary:'Repaired',detail,raw:''});
+  return {...c,state:'confirmed',progress:{...p,outcome:null,current:last?last.id:''}};
 }
 let REPAIR_WATCH=null;
+// The status the list is filtered to, kept across visits; 'all' shows every case.
+let REPAIR_VIEW='all';
+// Every status a case can show, in the order the filter lists them.
+const REPAIR_VIEWS=[['Needs Attention','failed'],['Retrying','queued'],['In Progress','grabbed'],['Supported Copy Present','queued'],
+  ['Open',''],['Repaired','imported'],['Not in This Library','']];
 RENDER.repairs=async()=>{
   const version=pageVersion;
   $('#page').innerHTML='<div class="empty">Checking the library for repairs&hellip;</div>';
@@ -5908,8 +6078,8 @@ RENDER.repairs=async()=>{
     return;
   }
   if(!d||!Array.isArray(d.cases)){$('#page').innerHTML='<div class="empty">Repairs could not be loaded. Try again.</div>';return;}
-  const STATE={open:'Open',requested:'Requested','both-present':'A supported copy is already in the library',confirmed:'Confirmed',missing:'Not in this library'};
   const ENGLISH={explicit:'English (tagged)',region:'English (region)'};
+  const FROM={romarr:'Found by ROMarr',handoff:'From a RAChecker handoff'};
   const h=d.handoff||{};
   const handoff=h.loaded?`RAChecker handoff: ${esc(fmt(h.items))} file(s)${h.skipped?`, ${esc(fmt(h.skipped))} skipped`:''}, saved ${esc(fmtDate(h.saved_at))}.`
     :(h.error?esc(h.error):'');
@@ -5920,46 +6090,121 @@ RENDER.repairs=async()=>{
   const card=(c,i)=>{
     // Any state with the old file still present can be acted on.
     const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
-    // Both on every case where they apply, including one whose releases your criteria all hide.
+    const [pill,tone]=repairPill(c);
     const remove=c.state==='both-present'?'<button class="btn ghost" data-repair-remove title="A release RetroAchievements supports is already in this library">Remove the Unsupported Copy</button>':'';
     const releases='<button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>';
-    const picks=c.candidates.map((x,k)=>`<label class="repair-candidate" style="display:block;margin:3px 0">
-        <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
-        ${esc(x.name)} <span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
+    const picks=c.candidates.map((x,k)=>`<label class="repair-candidate">
+        <input type="radio" name="repair-pick-${i}" value="${esc(x.hash)}"${k===0?' checked':''}${live?'':' disabled'}>
+        <span class="repair-candidate-body"><span class="repair-candidate-name">${esc(x.name)}</span>
+        <span class="repair-candidate-tags"><span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
         ${x.patch_url?`<span class="pill" title="${esc(x.patch_url)}">Patch</span>`:''}
         ${x.patch_base?'<span class="pill queued" title="The clean base is in the library">Base in library</span>'
           :(x.patch_url&&(x.bases||[]).length?`<span class="pill" title="${esc('Downloads '+x.bases.map(b=>b.name||b.hash).join(' or ')+', then applies the patch')}">Built from the clean base</span>`:'')}
-        <code style="color:var(--dim)">${esc(x.hash)}</code></label>`).join('');
+        <code class="repair-hash" title="RetroAchievements hash">${esc(x.hash)}</code></span></span></label>`).join('');
     const log=(c.history||[]).map(e=>`<li><b>${esc(e.kind)}</b> <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span> ${esc(e.detail)}</li>`).join('');
-    return `<div class="card repair-case" data-repair="${i}" data-key="${esc(c.key)}" style="margin-bottom:12px">
-      <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(c.title||c.current_name)}</b>
-        <span class="pill repair-state${c.state==='confirmed'?'':' queued'}">${esc(STATE[c.state]||c.state)}</span>
-        <span class="help" style="margin:0">${esc(c.platform)} · ${esc((c.sources||[]).join(' + '))}</span></div>
-      <p class="help">Current file: <code>${esc(c.current_file||c.current_name)}</code> · RetroAchievements hash <code>${esc(c.current_hash)}</code></p>
-      <p class="help repair-status" role="status" aria-live="polite">${live?repairStatus(c):''}</p>
-      ${(c.also_at||[]).length?`<p class="help">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
-      ${picks||'<p class="help">Your release criteria hide every supported release for this file.</p>'}
+    const name=c.title||c.current_name;
+    const plat=c.platform_label||c.platform;
+    return `<div class="card repair-case" data-repair="${i}" data-key="${esc(c.key)}">
+      <div class="repair-head">
+        <div class="repair-art${c.cover?'':' empty'}"${c.cover?` style="background-image:url('${esc(c.cover)}')"`:''} role="img" aria-label="${esc(c.cover?'Cover of '+name:'No cover for '+name)}">${c.cover?'':`<span title="${esc(plat)}">${esc(String(c.search_platform||c.platform||'').toUpperCase())}</span>`}</div>
+        <div class="repair-main">
+          <div class="repair-title-row"><h4 class="repair-title">${esc(name)}</h4>
+            <span class="pill repair-state${tone?' '+tone:''}">${esc(pill)}</span></div>
+          <div class="repair-meta">${esc(plat)} · ${esc((c.sources||[]).map(x=>FROM[x]||x).join(' and '))}</div>
+          <div class="repair-file"><span class="repair-label">Current File</span> <code>${esc(c.current_name||c.current_file)}</code></div>
+          <div class="repair-file"><span class="repair-label">RetroAchievements Hash</span> <code class="repair-hash">${esc(c.current_hash)}</code> <span class="repair-nomatch">not supported</span></div>
+          ${(c.also_at||[]).length?`<p class="help repair-also">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
+        </div>
+      </div>
+      ${picks?`<div class="repair-label repair-section">Replace With</div><div class="repair-candidates" role="radiogroup" aria-label="Supported releases for ${esc(name)}">${picks}</div>`
+        :'<p class="help">Your release criteria hide every supported release for this file.</p>'}
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
-      ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
-        <button class="btn" data-repair-act="repair">Repair With This Release</button>
-        ${remove}
-        ${releases}
-        <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
-        <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
-        <p class="help repair-result" role="status"></p>`:`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">${remove}${releases}</div>
-        ${c.state==='both-present'?'<p class="help repair-result" role="status"></p>':''}`}
-      ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
+      <div class="row repair-actions">
+        ${live&&picks?'<button class="btn" data-repair-act="repair">Repair With This Release</button>':''}
+        ${remove}${releases}</div>
+      ${live&&picks?`<details class="disclosure repair-staged-box"><summary>Import a Staged File Instead</summary>
+        <p class="help">A file you already have on the server. It is filed only if it has the selected release's exact hash.</p>
+        <div class="row"><input class="repair-staged" placeholder="Path of a staged file on the server" aria-label="Path of a staged file on the server">
+        <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div></details>`:''}
+      <div class="repair-progress"></div>
+      ${log?`<details class="repair-log"><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
   };
-  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
-    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
-      <span class="help" style="margin:0">${ra} ${handoff}</span></div>
+  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash. The steps at the bottom of each case show how far a repair got; select one for the details.</p>
+    <div class="row repair-summary"><span class="help" style="margin:0">${ra} ${handoff}</span></div>
+    ${d.cases.length?'<div class="row repair-filters" id="repair-filters" role="group" aria-label="Show cases by status"></div>':''}
     ${d.library_reading?'<p class="panel-note">ROMarr is still reading the library, so some cases may be missing. Reopen Repairs in a minute.</p>':''}
     <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add Cases from a RAChecker Report (Optional)</summary>
       <p class="help">ROMarr finds cases by itself. A RAChecker handoff JSON can add files it reports, matched to the library by RetroAchievements hash.</p>
       <div class="row" style="gap:8px;flex-wrap:wrap">
       <label class="btn ghost" style="cursor:pointer">Import a RAChecker Handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
       ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the Handoff</button>':''}</div></details>
-    ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
+    ${d.cases.length?d.cases.map(card).join('')+'<div class="empty" id="repair-filter-empty" hidden></div>':'<div class="empty">Nothing to repair.</div>'}`;
+  // Each card's case as last drawn: the poller and the actions update it.
+  const shown=new Map(d.cases.map(c=>[c.key,c]));
+  document.querySelectorAll('.repair-case[data-key]').forEach(el=>{
+    const c=shown.get(el.dataset.key);
+    el.dataset.current=(c.progress||{}).current||'';
+    drawRepairSteps(el,c);
+  });
+  const caseOf=box=>shown.get(box.dataset.key);
+  // The status chips, counted from the cards on the page, and the cards they show.
+  // Drawn again whenever a case changes, so a count and the list follow a repair.
+  const drawFilters=()=>{
+    const bar=$('#repair-filters');
+    // Only this visit's page: an older visit's cards are gone.
+    if(!bar||version!==pageVersion||activePage!=='repairs')return;
+    const boxes=[...document.querySelectorAll('.repair-case[data-key]')];
+    const counts=new Map();
+    boxes.forEach(el=>{const c=shown.get(el.dataset.key);if(c){const k=repairPill(c)[0];counts.set(k,(counts.get(k)||0)+1);}});
+    if(REPAIR_VIEW!=='all'&&!REPAIR_VIEWS.some(([k])=>k===REPAIR_VIEW))REPAIR_VIEW='all';
+    const focused=bar.contains(document.activeElement)?document.activeElement.dataset.rview:null;
+    const chip=(key,tone,n)=>`<button type="button" class="chip${REPAIR_VIEW===key?' on':''}" data-rview="${esc(key)}" aria-pressed="${REPAIR_VIEW===key}">`
+      +(key==='all'?'':`<span class="repair-dot${tone?' '+tone:''}" aria-hidden="true"></span>`)
+      +`${esc(key==='all'?'All':key)}<span class="n">${esc(fmt(n))}</span></button>`;
+    // Only statuses some case has, and the chosen one even when it empties.
+    bar.innerHTML=chip('all','',boxes.length)+REPAIR_VIEWS.filter(([k])=>counts.has(k)||k===REPAIR_VIEW)
+      .map(([k,tone])=>chip(k,tone,counts.get(k)||0)).join('');
+    bar.querySelectorAll('[data-rview]').forEach(b=>b.onclick=()=>{REPAIR_VIEW=b.dataset.rview;drawFilters();});
+    if(focused){const again=bar.querySelector(`[data-rview="${CSS.escape(focused)}"]`);if(again)again.focus();}
+    let showing=0;
+    boxes.forEach(el=>{
+      const c=shown.get(el.dataset.key);
+      const on=REPAIR_VIEW==='all'||(c&&repairPill(c)[0]===REPAIR_VIEW);
+      el.hidden=!on;
+      if(on)showing++;
+    });
+    const empty=$('#repair-filter-empty');
+    if(empty){
+      empty.hidden=showing>0;
+      empty.textContent=REPAIR_VIEW==='all'?'Nothing to repair.':`No cases are ${REPAIR_VIEW==='Repaired'?'repaired':'"'+REPAIR_VIEW+'"'} right now.`;
+    }
+  };
+  // A refusal the server never recorded, kept over each poll until the user
+  // acts again or the server's own steps move on: key -> {seen, stage, message, hint}.
+  const refusals=new Map();
+  const served=new Map(d.cases.map(c=>[c.key,c]));
+  const stepsSeen=c=>JSON.stringify([c&&c.state,((c&&c.progress)||{stages:[]}).stages.map(x=>[x.id,x.status,x.at])]);
+  const refuse=(box,stage,message,hint)=>{
+    const c=served.get(box.dataset.key)||caseOf(box);
+    refusals.set(c.key,{seen:stepsSeen(c),stage,message,hint});
+    redraw(box,repairRefused(c,stage,message,hint));
+  };
+  const fromServer=(box,c)=>{
+    served.set(c.key,c);
+    const kept=refusals.get(c.key);
+    if(kept&&kept.seen===stepsSeen(c))return redraw(box,repairRefused(c,kept.stage,kept.message,kept.hint));
+    refusals.delete(c.key);
+    redraw(box,c);
+  };
+  const redraw=(box,c)=>{
+    // When the repair moves on, follow it, unless a step was picked since it last moved.
+    const now=(c.progress||{}).current||'';
+    if(box.dataset.current!==undefined&&box.dataset.current!==now&&!box.dataset.picked)delete box.dataset.step;
+    box.dataset.current=now;
+    shown.set(c.key,c);setRepairPill(box,c);drawRepairSteps(box,c);
+    drawFilters();
+  };
+  drawFilters();
   // Whether the user is still on this visit to Repairs, after an await.
   const here=()=>activePage==='repairs'&&version===pageVersion;
   const send=async(url,body)=>{
@@ -5981,7 +6226,7 @@ RENDER.repairs=async()=>{
   // Interactive Search for the case's game, to tell a source with no fitting
   // release from a release ROMarr turned down.
   $('#page').querySelectorAll('[data-repair-releases]').forEach(btn=>btn.onclick=()=>{
-    const c=d.cases[Number(btn.closest('[data-repair]').dataset.repair)];
+    const c=caseOf(btn.closest('[data-repair]'));
     go('search');
     // Interactive Search shows a notice instead of its form when downloads are off.
     if(!$('#s-name')||!$('#s-plat')||!$('#s-go'))return;
@@ -5995,32 +6240,39 @@ RENDER.repairs=async()=>{
     $('#s-plat').dispatchEvent(new Event('change'));
     $('#s-go').click();
   });
+  const finish=(box,c,detail)=>{
+    box.dataset.done='1';
+    delete box.dataset.step;
+    redraw(box,repairDone(c,detail));
+    box.querySelectorAll('.repair-actions button,.repair-candidates input,.repair-staged-box button,.repair-staged-box input').forEach(el=>el.disabled=true);
+    setTimeout(()=>{box.remove();drawFilters();},8000);
+  };
   // A supported copy is already beside this file: delete only this one, after asking.
-  $('#page').querySelectorAll('[data-repair-remove]').forEach(btn=>btn.onclick=async()=>{
-    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
+  const wireRemove=btn=>btn.onclick=async()=>{
+    const box=btn.closest('[data-repair]'), c=caseOf(box);
     if(!confirm('Delete '+c.current_name+'?\n\nA release RetroAchievements supports is already in this library and stays.'))return;
-    const out=box.querySelector('.repair-result');
     btn.disabled=true;
     let r;
     try{r=await send('/api/v1/repairs/remove-copy',{key:c.key});}
     catch(_){r={ok:false,message:'The request failed. Try again.'};}
     if(!here())return;
     btn.disabled=false;
-    if(out)out.textContent=r.ok?(r.message||'Removed.'):(r.message||'Refused.');
-    if(r.ok){
-      box.dataset.done='1';
-      box.querySelectorAll('button,input').forEach(el=>el.disabled=true);
-      setTimeout(()=>box.remove(),8000);
-    }
-  });
+    delete box.dataset.step;delete box.dataset.picked;
+    if(r.ok)finish(box,c,r.message||'Removed. The supported copy stays in the library.');
+    else refuse(box,'replace',r.message||'Refused.');
+  };
+  $('#page').querySelectorAll('[data-repair-remove]').forEach(wireRemove);
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
-    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
-    const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
-    const out=box.querySelector('.repair-result');
+    const box=btn.closest('[data-repair]'), c=caseOf(box);
+    // The release is the one whose hash is checked, wherever a later ranking put it.
+    const checked=(box.querySelector('.repair-candidates input[type=radio]:checked')||{}).value;
+    const pick=c.candidates.find(x=>x.hash===checked)||c.candidates[0];
+    const staged=btn.dataset.repairAct!=='repair';
     let r;
-    btn.disabled=true;out.textContent='Working…';
+    btn.disabled=true;
+    btn.setAttribute('aria-busy','true');
     try{
-      if(btn.dataset.repairAct==='repair'){
+      if(!staged){
         r=await send('/api/v1/repairs/repair',{key:c.key,hash:pick.hash});
       }else{
         const path=box.querySelector('.repair-staged').value.trim();
@@ -6029,25 +6281,37 @@ RENDER.repairs=async()=>{
           expected_retroachievements_hash:pick.hash,replaces:c.current_file});
       }
     }catch(_){r={ok:false,message:'The request failed. Try again.'};}
-    finally{btn.disabled=false;}
-    out.textContent=r.ok?(r.message||'Done.'):(r.message||'Refused.');
-    if(r.ok){
-      const pill=box.querySelector('.repair-state');
-      if(pill)pill.textContent=STATE.requested;
-      watch();
+    finally{btn.disabled=false;btn.removeAttribute('aria-busy');}
+    if(!here())return;
+    delete box.dataset.step;delete box.dataset.picked;
+    if(!r.ok){
+      refuse(box,staged?'verify':'request',r.message||'Refused.',
+        staged?'Check the path, and that the file is the selected release.':'');
+      return;
     }
+    refusals.delete(c.key);
+    // The answer is the Request step's detail until History catches up.
+    const p=JSON.parse(JSON.stringify(c.progress||{stages:[]}));
+    (p.stages||[]).forEach((s,n)=>{
+      if(s.id==='request')Object.assign(s,{status:'done',summary:'Approved',detail:r.message||'Approved.',raw:'',at:new Date().toISOString()});
+      else if(n===1&&!staged)Object.assign(s,{status:'active',summary:'Searching'});
+      else Object.assign(s,{status:'pending',summary:'',raw:'',at:''});
+    });
+    redraw(box,{...c,state:'requested',progress:{...p,outcome:null,current:staged?'request':'find'}});
+    watch(true);
   });
   // While a repair runs, check every few seconds and update each card in
   // place: a finished one says so and leaves the list, no reload needed, and
   // a choice or path being typed elsewhere on the page is kept. Each visit
   // owns its timer; a timer left from an earlier visit is stopped.
-  function watch(){
-    if(!here()||(REPAIR_WATCH&&REPAIR_WATCH.version===version))return;
+  function watch(soon){
+    if(!here())return;
+    if(REPAIR_WATCH&&REPAIR_WATCH.version===version){if(soon)REPAIR_WATCH.poll();return;}
     if(REPAIR_WATCH)clearInterval(REPAIR_WATCH.timer);
     let rounds=0;
     const mine={version};
     const stop=()=>{clearInterval(mine.timer);if(REPAIR_WATCH===mine)REPAIR_WATCH=null;};
-    mine.timer=setInterval(async()=>{
+    mine.poll=async()=>{
       if(!here()||++rounds>225){stop();return;}
       const now=await j('/api/v1/repairs').catch(()=>null);
       if(!here()){stop();return;}
@@ -6060,25 +6324,33 @@ RENDER.repairs=async()=>{
       const complete=!now.library_reading&&now.retroachievements==='available'&&!sum.skipped&&!sum.deferred;
       const byKey=new Map(now.cases.map(x=>[x.key,x]));
       let busy=false;
-      document.querySelectorAll('.repair-case[data-key]').forEach(card=>{
-        if(card.dataset.done)return;
-        const c=byKey.get(card.dataset.key), status=card.querySelector('.repair-status');
+      document.querySelectorAll('.repair-case[data-key]').forEach(box=>{
+        if(box.dataset.done)return;
+        const c=byKey.get(box.dataset.key);
         if(!c&&!complete){busy=true;return;}
         if(!c||c.state==='confirmed'){
-          card.dataset.done='1';
-          if(status)status.innerHTML='<b>Repaired.</b> The supported release is in the library and the old file is gone.';
-          card.querySelectorAll('button,input').forEach(el=>el.disabled=true);
-          setTimeout(()=>card.remove(),8000);
+          finish(box,c||caseOf(box),'Repaired. The supported release is in the library and the old file is gone.');
           return;
         }
-        if(status)status.innerHTML=repairStatus(c);
-        const pill=card.querySelector('.repair-state');
-        if(pill)pill.textContent=STATE[c.state]||c.state;
+        fromServer(box,c);
+        // A supported copy arrived while the page was open: offer to remove this one.
+        const shows=box.querySelector('[data-repair-releases]');
+        if(c.state==='both-present'&&shows&&!box.querySelector('[data-repair-remove]')){
+          const btn=document.createElement('button');
+          btn.className='btn ghost';
+          btn.dataset.repairRemove='';
+          btn.title='A release RetroAchievements supports is already in this library';
+          btn.textContent='Remove the Unsupported Copy';
+          shows.before(btn);
+          wireRemove(btn);
+        }
         if(c.state==='requested')busy=true;
       });
       if(!busy)stop();
-    },8000);
+    };
+    mine.timer=setInterval(mine.poll,8000);
     REPAIR_WATCH=mine;
+    if(soon)mine.poll();
   }
   if(d.cases.some(c=>c.state==='requested'))watch();
 };
@@ -17558,13 +17830,20 @@ RENDER.health=async()=>{
     // Each descriptor category has its own 200-example server budget.
     const discIssues=[...d.broken_cues.slice(0,200),...(Array.isArray(d.broken_descriptors)?d.broken_descriptors.slice(0,200):[])];
     const broken=detailList('Disc Set Issues',discIssues,r=>'<code>'+esc(r.cue||r.descriptor)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')),400);
+    const corruptList=detailList('Corrupt Files',Array.isArray(d.corrupt_files)?d.corrupt_files:[],r=>'<b>'+esc(r.platform||'')+'</b> <code>'+esc(r.path||'')+'</code> — '+esc(r.reason||''),200);
+    const convList=detailList('Needs Conversion',Array.isArray(d.needs_conversion_files)?d.needs_conversion_files:[],r=>'<b>'+esc(r.platform||'')+'</b> <code>'+esc(r.path||'')+'</code> — '+esc(r.reason||''),200);
     const duplicates=detailList('Possible Duplicates',d.duplicate_groups,g=>'<b>'+esc(g.platform)+'</b> — '+esc(g.title)+' ('+esc(fmt(g.count))+' files, ~'+esc(fmtBytes(g.reclaimable_bytes||0))+'): '+(g.files||[]).map(f=>'<code>'+esc(f)+'</code>').join(', '),50);
     const empty=detailList('Empty Files',d.empty_files,r=>'<code>'+esc(r)+'</code>');
+    const hasIntegrity=Number.isInteger(s.corrupt_files)&&s.corrupt_files>=0;
+    const hasPlayability=Number.isInteger(s.playable_files)&&Number.isInteger(s.needs_conversion_files);
     out.innerHTML=truncBanner+(checked===0?statusMarkup('info','No files were checked.',''):'')
-      +'<div class="status-metrics doctor-summary">'+score+metric('Files Checked',fmt(checked))+'</div><div class="status-metrics doctor-issues">'
-      +issue(hasDiscSets?'Disc Set Issues':'Broken Cue Sheets',hasDiscSets&&Number.isInteger(s.broken_cues)?s.broken_cues+s.broken_descriptors:s.broken_cues)+issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
+      +'<div class="status-metrics doctor-summary">'+score+metric('Files Checked',fmt(checked))
+      +(hasPlayability?metric('Playable Now',fmt(s.playable_files),'ok')+issue('Needs Conversion',s.needs_conversion_files):'')+'</div><div class="status-metrics doctor-issues">'
+      +issue(hasDiscSets?'Disc Set Issues':'Broken Cue Sheets',hasDiscSets&&Number.isInteger(s.broken_cues)?s.broken_cues+s.broken_descriptors:s.broken_cues)
+      +(hasIntegrity?issue('Corrupt Files',s.corrupt_files):'')
+      +issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
       +(s.duplicate_reclaimable_bytes?'<p class="help health-result">Possible duplicate savings: ~'+esc(fmtBytes(s.duplicate_reclaimable_bytes))+'.</p>':'')
-      +scannedMeta()+compressionPanel+formatReview+broken+duplicates+empty+root;
+      +scannedMeta()+compressionPanel+formatReview+corruptList+convList+broken+duplicates+empty+root;
   });
   bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions?retroachievements=1','Revision Scan Failed',(out,u)=>{
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
@@ -17645,7 +17924,7 @@ RENDER.tasks=async()=>{
   });
 };
 
-let LOG_TIMER=null;
+let LOG_TIMER=null, LOG_ABORT=null;
 RENDER.update=async()=>{
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
   const updateRequest=async(url,options,timeout=60000)=>{
@@ -20125,47 +20404,398 @@ RENDER.update=async()=>{
 
 };
 
+// Log sources are presentation labels only; the original record is kept intact.
+const LOG_SOURCES={
+  Application:['romarr','romarr.app','romarr.__main__'],
+  'Scheduled Tasks':['romarr.scheduler'],
+  'DAT Catalogue':['romarr.dat','romarr.hashes'],
+  Library:['romarr.library','romarr.libraries','romarr.library_rename','romarr.selective_import','romarr.reconcile_hashes'],
+  Indexers:['romarr.indexers','romarr.indexer_status','romarr.hydra','romarr.bulk_search','romarr.selection'],
+  'Download Clients':['romarr.clients','romarr.downloaders','romarr.download_monitor','romarr.downloader_plugins','romarr.extension_downloads','romarr.dl_easydebrid','romarr.dl_gopeed','romarr.dl_highway','romarr.dl_jdownloader','romarr.dl_megadebrid','romarr.dl_pyload','romarr.dl_qnap','romarr.dl_rqbit','romarr.dl_tribler'],
+  'ROM Hub':['romarr.hub','romarr.plugin_dashboard','romarr.preinstalled_plugins'],
+  Health:['romarr.health','romarr.health_fixes','romarr.support_bundle'],
+  Metadata:['romarr.metadata','romarr.catalog_metadata','romarr.retro_metadata','romarr.github_metadata','romarr.folder_covers'],
+  'Cloud & File Hosts':['romarr.cloud_jobs','romarr.cloud_native','romarr.cloud_rclone','romarr.cloud_routes','romarr.cloud_storage','romarr.hosters','romarr.premium_hosts'],
+  Storage:['romarr.store','romarr.state_db','romarr.state_tables','romarr.moved_files','romarr.moved_sqlite'],
+  Update:['romarr.upgrade','romarr.update_safety'],
+  Conversion:['romarr.conversion_api','romarr.compressatorium','romarr.compressatorium_plugin','romarr.format_convert','romarr.switch_compress','romarr.switch_nsz','romarr.decompress','romarr.decompress_local'],
+  Connections:['romarr.connect','romarr.connectors','romarr.connectors._base','romarr.connectors.prowl','romarr.connectors.smtp','romarr.notify','romarr.discord_bot','romarr.discord_presence'],
+  Profiles:['romarr.profiles'], Lists:['romarr.lists'], Soundtracks:['romarr.soundtracks','romarr.soundtrack_records'],
+  'Send to devices':['romarr.targets','romarr.targets.engine','romarr.targets.service','romarr.targets_routes'],
+  'Handheld Sync':['romarr.handheld_romm','romarr.handheld_routes','romarr.save_sync'],
+  Friends:['romarr.federation','romarr.netplay_invites'], 'Chat Agent':['romarr.chat_agent'],
+  Authentication:['romarr.auth','romarr.account_roles','romarr.oidc','romarr.sso']
+};
+const LOG_SOURCE_LABELS=new Map(Object.entries(LOG_SOURCES).flatMap(([label,names])=>names.map(name=>[name,label])));
+const logSource=name=>LOG_SOURCE_LABELS.get(name)||name;
+const logSourceDisplay=name=>LOG_SOURCE_LABELS.has(name)?t(logSource(name)):name;
+const LOG_LEVELS={DEBUG:10,INFO:20,WARNING:30,ERROR:40,CRITICAL:50};
+const LOG_PREFS='romarr.logs.display.v1';
 RENDER.logs=async()=>{
-  clearInterval(LOG_TIMER);
-  $('#page').innerHTML=`<div class="card"><h3>Live log</h3>
-    <p class="help">The process log, tailed live — the same lines journalctl
-      or docker logs would show. Events (grabs, imports) stay under
-      Activity &rarr; History.</p>
-    <div class="row" style="margin-bottom:10px">
-      <select id="lg-level">
-        <option value="">Everything</option>
-        <option value="INFO" selected>Info and up</option>
-        <option value="WARNING">Warnings and up</option>
-        <option value="ERROR">Errors only</option>
-      </select>
-      <label class="check" style="margin:0"><input type="checkbox" id="lg-follow"
-        checked><span>Follow</span></label>
-      <label class="check" style="margin:0"><input type="checkbox" id="lg-utc"
-        ${window._logUtc?'checked':''}><span>UTC</span></label>
+  RENDER._logsDispose?.();
+  clearInterval(LOG_TIMER);LOG_TIMER=null;
+  LOG_ABORT?.abort();LOG_ABORT=null;
+  const viewVersion=pageVersion;
+  const current=()=>activePage==='logs'&&pageVersion===viewVersion;
+  const make=(tag,cls,text)=>{
+    const node=document.createElement(tag);
+    if(cls)node.className=cls;
+    if(text!==undefined)node.textContent=text;
+    return node;
+  };
+  $('#page').innerHTML=`<div class="card logs-card">
+    <div class="logs-heading"><div><h2>Live log</h2>
+      <p class="help">View live application events, warnings, and errors. Download and import history is available under Activity → History.</p></div>
+      <div class="logs-state" role="status"><span id="lg-status" data-state="loading">Loading</span><span id="lg-status-note" hidden></span></div>
     </div>
-    <pre id="lg-out" style="font:12px/1.6 ui-monospace,Menlo,monospace;
-      color:var(--dim);white-space:pre-wrap;max-height:70vh;overflow:auto"></pre></div>`;
-  let since=0;
-  const paint=rows=>{
-    if(!rows.length) return;
-    const out=$('#lg-out'); if(!out) return;
-    const useUtc=!!$('#lg-utc')?.checked;
-    out.textContent+=rows.map(r=>
-      `${fmtDateTime(r.at,true,useUtc)}  ${r.level.padEnd(7)} ${r.name}  ${r.message}`)
-      .join('\n')+'\n';
-    if($('#lg-follow')?.checked) out.scrollTop=out.scrollHeight;
+    <div class="logs-filters">
+      <label><span class="logs-search-label"><span data-i18n>Search</span><span id="lg-count" hidden></span></span><input id="lg-search" aria-label="Search" type="search" placeholder="Search messages or sources…" autocomplete="off"></label>
+      <label>Log Level<select id="lg-level"><option value="">Everything</option><option value="INFO" selected>Info and up</option><option value="WARNING">Warnings and up</option><option value="ERROR">Errors only</option></select></label>
+      <label>Source<select id="lg-source"><option value="">All Sources</option></select></label>
+    </div>
+    <div class="logs-toolbar">
+      <div class="logs-reset"><button type="button" class="btn ghost" id="lg-reset">Reset Filters</button></div>
+      <div class="logs-controls"><label class="check"><input type="checkbox" id="lg-follow" checked>Follow</label>
+        <label class="check"><input type="checkbox" id="lg-utc">UTC</label>
+        <div class="logs-actions"><button type="button" class="btn ghost" id="lg-pause" aria-pressed="false">Pause</button><button type="button" class="btn ghost" id="lg-copy">Copy Logs</button></div>
+      </div>
+    </div>
+    <div id="lg-feedback" class="logs-feedback" role="status" hidden></div>
+    <div id="lg-out" class="logs-scroll" tabindex="0" role="table" aria-label="Log messages" aria-colcount="4">
+      <div class="logs-columns" role="row"><span id="lg-time-heading" role="columnheader" aria-sort="ascending"><button type="button" id="lg-sort"><span data-i18n>Timestamp</span><span id="lg-sort-arrow" aria-hidden="true">▲</span></button></span><span role="columnheader" data-i18n>Severity</span><span role="columnheader" data-i18n>Source</span><span role="columnheader" data-i18n>Message</span></div>
+      <div id="lg-rows" role="rowgroup"></div>
+    </div></div>`;
+  const card=$('.logs-card'),out=$('#lg-out'),rowsEl=$('#lg-rows'),level=$('#lg-level'),
+    source=$('#lg-source'),search=$('#lg-search'),follow=$('#lg-follow'),utc=$('#lg-utc'),
+    pause=$('#lg-pause'),count=$('#lg-count'),feedback=$('#lg-feedback');
+  let records=[],since=0,generation=0,pending=false,paused=false,pausedAt=0,loaded=false,
+    lastSuccess=0,state='loading',expanded=null,refetch=true,resync=false,resizeFrame=0;
+  let sourcePreference='',newestFirst=false,readingBack=false,lastScrollTop=out.scrollTop;
+  try{
+    const prefs=JSON.parse(localStorage.getItem(LOG_PREFS)||'{}');
+    if(['','INFO','WARNING','ERROR'].includes(prefs.level))level.value=prefs.level;
+    if(typeof prefs.source==='string')sourcePreference=prefs.source;
+    if(typeof prefs.follow==='boolean')follow.checked=prefs.follow;
+    if(typeof prefs.utc==='boolean')utc.checked=prefs.utc;
+    if(typeof prefs.newestFirst==='boolean')newestFirst=prefs.newestFirst;
+  }catch{}
+  const save=()=>{try{localStorage.setItem(LOG_PREFS,JSON.stringify({level:level.value,
+    source:source.value,follow:follow.checked,utc:utc.checked,newestFirst}));}catch{}};
+  const sourceOptions=()=>{
+    const selected=sourcePreference;
+    const names=new Set(records.map(r=>logSource(r.name)));
+    if(selected)names.add(selected);
+    const values=['',...[...names].sort((a,b)=>t(a).localeCompare(t(b)))];
+    if(values.length===source.options.length&&values.every((v,i)=>source.options[i].value===v)){
+      source.value=selected;return;
+    }
+    source.replaceChildren(...values.map(v=>{
+      const opt=make('option','',v?(Object.prototype.hasOwnProperty.call(LOG_SOURCES,v)?t(v):v):t('All Sources'));opt.value=v;
+      if(v&&!Object.prototype.hasOwnProperty.call(LOG_SOURCES,v))opt.dataset.noI18n='';
+      return opt;
+    }));
+    source.value=selected;
+  };
+  const selected=()=>{
+    const query=search.value.trim().toLocaleLowerCase(),floor=LOG_LEVELS[level.value]||10;
+    return records.filter(r=>(LOG_LEVELS[r.level]||10)>=floor&&
+      (!source.value||logSource(r.name)===source.value)&&
+      (!query||[r.name,logSource(r.name),logSourceDisplay(r.name),r.level,r.message].join(' ').toLocaleLowerCase().includes(query)))
+      .sort((a,b)=>(newestFirst?-1:1)*((a.timestamp-b.timestamp)||(a.seq-b.seq)));
+  };
+  const format=r=>fmtDateTime(r.at,true,utc.checked);
+  const copyDate=value=>{
+    const date=_parseUtc(value);
+    if(!date)return value;
+    if(utc.checked)return date.toISOString().slice(0,19)+'Z';
+    const offset=-date.getTimezoneOffset();
+    const hours=_pad2(Math.floor(Math.abs(offset)/60));
+    const minutes=_pad2(Math.abs(offset)%60);
+    return fmtDateTime(value,true).replace(' ','T')+(offset<0?'-':'+')+hours+':'+minutes;
+  };
+  const copyEntry=record=>{
+    const message=record.message.replace(/\r\n|\n|\r/g,'\n    ');
+    return [copyDate(record.at),record.level,record.name,message].join(' | ');
+  };
+  const setStatus=next=>{
+    state=next;
+    const label=paused?'Paused':next==='live'?'Live':next==='loading'?'Loading':
+      next==='unauthorized'?'Sign in required':next==='forbidden'?'Access denied':'Reconnecting';
+    const status=$('#lg-status'),note=$('#lg-status-note');
+    status.textContent=t(label);status.dataset.state=paused?'paused':next;
+    note.hidden=!(paused||next==='reconnecting')||!(paused?pausedAt:lastSuccess);
+    note.textContent=note.hidden?'':t(paused?'Paused at':'Last refreshed')+' '+fmtDateTime(new Date(paused?pausedAt:lastSuccess).toISOString(),true,utc.checked);
+    pause.textContent=t(paused?'Resume':'Pause');pause.setAttribute('aria-pressed',String(paused));
+  };
+  const trapped=new Map();
+  const measure=()=>{
+    // Read all widths before changing any row. Alternating the two forces
+    // a fresh layout for each row when the viewport changes.
+    const measurements=[];
+    for(const [id,entry] of trapped){
+      const {line,logger,record}=entry;
+      const firstLineClipped=line.scrollWidth>line.clientWidth+1;
+      const hasContinuation=/[\r\n]/.test(record.message);
+      const sourceClipped=logger.scrollWidth>logger.clientWidth+1;
+      measurements.push({id,entry,firstLineClipped,hasContinuation,sourceClipped});
+    }
+    const language=I18N.language||'en';
+    for(const {id,entry,firstLineClipped,hasContinuation,sourceClipped} of measurements){
+      const {row,chev,detail,detailBody,record}=entry;
+      const expandable=firstLineClipped||hasContinuation||sourceClipped;
+      const open=expandable&&expanded===id;
+      if(!expandable&&expanded===id)expanded=null;
+      const disclosure=expandable?(open?'open:':'closed:')+language:'hidden';
+      if(entry.disclosure===disclosure&&!open)continue;
+      if(entry.disclosure!==disclosure){
+        entry.disclosure=disclosure;
+        row.classList.toggle('logs-expandable',expandable);row.classList.toggle('logs-open',open);
+        chev.style.visibility=expandable?'visible':'hidden';chev.disabled=!expandable;
+        if(expandable){
+          chev.setAttribute('aria-expanded',String(open));chev.setAttribute('aria-label',t(open?'Hide log details':'Show log details'));
+          chev.setAttribute('aria-controls',detail.id);chev.textContent=open?'▾':'›';
+        }else{
+          chev.removeAttribute('aria-expanded');chev.removeAttribute('aria-label');chev.removeAttribute('aria-controls');
+        }
+      }
+      detail.hidden=!open;
+      if(!open){if(detailBody.childNodes.length)detailBody.replaceChildren();delete detail.dataset.contentKey;continue;}
+      const contentKey=String(firstLineClipped)+'/'+String(sourceClipped)+'/'+(I18N.language||'en');
+      if(detail.dataset.contentKey===contentKey)continue;
+      detail.dataset.contentKey=contentKey;
+      const parts=[];
+      const firstBreak=record.message.search(/[\r\n]/);
+      if(firstLineClipped){
+        const firstLine=firstBreak<0?record.message:record.message.slice(0,firstBreak);
+        parts.push(make('div','logs-detail-label',t('Full Message')),make('div','logs-detail-text',firstLine));
+      }
+      if(firstBreak>=0){
+        const continuation=record.message.slice(firstBreak).replace(/^(?:\r\n|\r|\n)/,'');
+        if(continuation)parts.push(make('div','logs-detail-label',t('Additional Details')),make('pre','logs-detail-text',continuation));
+      }
+      if(sourceClipped)parts.push(make('div','logs-detail-label',t('Source')),make('div','logs-detail-text',logSourceDisplay(record.name)));
+      if(logSource(record.name)!==record.name)parts.push(make('div','logs-raw-source',t('Technical source:')+' '+record.name));
+      detailBody.replaceChildren(...parts);
+    }
+  };
+  const following=()=>follow.checked&&!readingBack&&expanded===null;
+  const readFollowPosition=()=>{
+    const top=out.scrollTop;
+    // Programmatic adjustments save their position before the scroll event.
+    if(follow.checked&&expanded===null&&Math.abs(top-lastScrollTop)>0.5){
+      const distance=newestFirst?top:out.scrollHeight-out.clientHeight-top;
+      readingBack=distance>2;
+    }
+    lastScrollTop=top;
+  };
+  const scrollToLatest=()=>{
+    out.scrollTop=newestFirst?0:out.scrollHeight;
+    lastScrollTop=out.scrollTop;
+  };
+  const updateSortHeader=()=>{
+    $('#lg-time-heading').setAttribute('aria-sort',newestFirst?'descending':'ascending');
+    $('#lg-sort-arrow').textContent=newestFirst?'▼':'▲';
+    $('#lg-sort').title=t(newestFirst?'Sort oldest first':'Sort newest first');
+  };
+  const compactViewport=window.matchMedia('(max-height: 600px)');
+  const topBar=$('#top');
+  const refreshLayout=()=>{
+    if(resizeFrame)return;
+    resizeFrame=requestAnimationFrame(()=>{
+      resizeFrame=0;
+      if(!current())return;
+      readFollowPosition();
+      if(compactViewport.matches&&topBar){
+        const pageStyle=getComputedStyle($('#page')),cardStyle=getComputedStyle(card);
+        const inset=Math.ceil(topBar.getBoundingClientRect().height+parseFloat(pageStyle.paddingBottom)+
+          parseFloat(cardStyle.paddingBottom)+parseFloat(cardStyle.borderBottomWidth)+1)+'px';
+        if(out.style.getPropertyValue('--logs-viewport-inset')!==inset)out.style.setProperty('--logs-viewport-inset',inset);
+      }
+      measure();
+      if(following())scrollToLatest();
+      else lastScrollTop=out.scrollTop;
+    });
+  };
+  const toggle=id=>{
+    expanded=expanded===id?null:id;measure();
+    if(expanded!==null)trapped.get(id)?.row.scrollIntoView({block:'nearest',inline:'nearest'});
+  };
+  const makeEntry=r=>{
+    const entry=make('div','logs-entry'),row=make('div','logs-row'),detail=make('div','logs-detail'),detailBody=make('div','logs-detail-body');
+    entry.setAttribute('role','presentation');row.setAttribute('role','row');
+    detail.setAttribute('role','row');detailBody.setAttribute('role','cell');detailBody.setAttribute('aria-colspan','4');detail.append(detailBody);
+    row.dataset.seq=String(r.seq);row.dataset.noI18n='';
+    const stamp=make('span','logs-time',format(r));
+    const severity=make('span','logs-level',r.level),sev=LOG_LEVELS[r.level]||10;
+    severity.dataset.severity=sev>=40?'error':sev>=30?'warning':sev>=20?'info':'debug';
+    const logger=make('span','logs-source',logSourceDisplay(r.name));logger.title=r.name;
+    const message=make('span','logs-message'),line=make('span','logs-message-text',r.message.split(/[\r\n]/,1)[0]);
+    const chev=make('button','logs-chevron','›');chev.type='button';chev.disabled=true;
+    for(const cell of [stamp,severity,logger,message])cell.setAttribute('role','cell');
+    message.append(line,chev);row.append(stamp,severity,logger,message);
+    detail.id='lg-detail-'+r.seq;detail.hidden=true;detail.dataset.noI18n='';
+    row.addEventListener('click',()=>{if(row.classList.contains('logs-expandable'))toggle(r.seq);});
+    entry.append(row,detail);
+    return {entry,row,line,logger,detail,detailBody,chev,record:r,stamp};
+  };
+  const render=({resetScroll=false,reformat=false}={})=>{
+    if(!current())return;
+    readFollowPosition();
+    sourceOptions();
+    const list=selected(),ids=new Set(list.map(r=>r.seq)),oldTop=out.scrollTop,oldLeft=out.scrollLeft;
+    // Keep the first readable row at its existing offset when old entries
+    // are evicted while the operator is reading instead of following.
+    let anchor=null;
+    if(!resetScroll&&!following()){
+      const view=out.getBoundingClientRect(),header=out.querySelector('.logs-columns').getBoundingClientRect();
+      for(const node of rowsEl.children){
+        if(!node.classList.contains('logs-entry'))continue;
+        const rect=node.getBoundingClientRect();
+        if(rect.bottom>header.bottom&&rect.top<view.bottom){
+          anchor={id:Number(node.firstElementChild.dataset.seq),offset:rect.top-view.top};break;
+        }
+      }
+    }
+    if(expanded!==null&&!ids.has(expanded))expanded=null;
+    for(const [id,e] of trapped)if(!ids.has(id)){e.entry.remove();trapped.delete(id);}
+    rowsEl.querySelector('.logs-empty')?.remove();
+    // Preserve existing nodes, focus and open details on a live append.
+    let next=rowsEl.firstChild;
+    for(const r of list){
+      let item=trapped.get(r.seq);
+      if(!item){item=makeEntry(r);trapped.set(r.seq,item);}
+      else {if(reformat)item.stamp.textContent=format(r);const label=logSourceDisplay(r.name);if(item.logger.textContent!==label)item.logger.textContent=label;}
+      if(item.entry!==next)rowsEl.insertBefore(item.entry,next);
+      next=item.entry.nextSibling;
+    }
+    if(!list.length){
+      const label=!loaded&&state==='loading'?'Loading logs…':!loaded&&state!=='live'?'Logs unavailable.':
+        search.value.trim()||source.value||level.value?'No log records match the selected filters.':'No log entries yet.';
+      const empty=make('div','logs-empty empty'),cell=make('div','',t(label));
+      empty.setAttribute('role','row');cell.setAttribute('role','cell');cell.setAttribute('aria-colspan','4');
+      empty.append(cell);rowsEl.append(empty);
+    }
+    count.hidden=!search.value.trim();
+    count.textContent=fmt(list.length)+' '+t(list.length===1?'matching entry':'matching entries');
+    measure();out.scrollLeft=oldLeft;
+    if(following())scrollToLatest();
+    else if(resetScroll)out.scrollTop=0;
+    else if(anchor&&trapped.has(anchor.id)){
+      const target=trapped.get(anchor.id).entry.getBoundingClientRect();
+      out.scrollTop+=target.top-out.getBoundingClientRect().top-anchor.offset;
+    }else out.scrollTop=anchor?0:oldTop;
+    lastScrollTop=out.scrollTop;
+  };
+  const cancel=()=>{
+    generation++;LOG_ABORT?.abort();LOG_ABORT=null;pending=false;
   };
   const pull=async()=>{
-    if(!$('#lg-out')){clearInterval(LOG_TIMER);return;}
-    const level=$('#lg-level').value;
-    const d=await j(`/api/v1/log/tail?since=${since}&level=${level}`).catch(()=>null);
-    if(!d) return;
-    paint(d.items||[]); since=d.latest||since;
+    if(!current()||pending||paused||document.hidden||state==='unauthorized'||state==='forbidden')return;
+    const requestGeneration=generation,reset=refetch,controller=new AbortController();
+    const snapshot=reset||resync||state==='reconnecting';
+    const cursor=snapshot?0:since,requestedLevel=level.value;
+    LOG_ABORT=controller;pending=true;
+    const timeout=setTimeout(()=>controller.abort(),10000);
+    try{
+      // The initial view stays small. Recovery needs the entire retained ring.
+      const limit=reset?200:1000;
+      const response=await fetch('/api/v1/log/tail?since='+cursor+'&level='+encodeURIComponent(requestedLevel)+'&limit='+limit,{signal:controller.signal,cache:'no-store'});
+      if(!current()||generation!==requestGeneration)return;
+      if(!response.ok){setStatus(response.status===401?'unauthorized':response.status===403?'forbidden':'reconnecting');if(!loaded)render();return;}
+      const data=await response.json();
+      if(!current()||generation!==requestGeneration)return;
+      if(!Array.isArray(data?.items)||!Number.isSafeInteger(data.latest)||data.latest<0)throw new Error('Invalid log response');
+      if(!snapshot&&data.latest<since){resync=true;setStatus('reconnecting');return;}
+      const incoming=data.items.filter(r=>Number.isSafeInteger(r?.seq)&&r.seq>cursor&&r.seq<=data.latest&&
+        typeof r.at==='string'&&typeof r.level==='string'&&typeof r.name==='string'&&typeof r.message==='string');
+      if(incoming.length!==data.items.length)throw new Error('Invalid log record');
+      const previous=new Map(records.map(r=>[r.seq,r]));
+      // Sequence numbers can be reused after a restart, even if the new cursor is ahead.
+      const restarted=snapshot&&!reset&&(data.latest<since||incoming.some(r=>{
+        const prior=previous.get(r.seq);
+        return prior&&(r.at!==prior.at||r.level!==prior.level||r.name!==prior.name||r.message!==prior.message);
+      }));
+      if(reset||restarted){trapped.clear();rowsEl.replaceChildren();expanded=null;}
+      const byId=snapshot?new Map():previous;
+      for(const r of incoming)byId.set(r.seq,{...r,timestamp:_parseUtc(r.at)?.getTime()??0});
+      records=[...byId.values()].sort((a,b)=>a.seq-b.seq).slice(-1000);
+      since=data.latest;refetch=false;resync=false;loaded=true;lastSuccess=Date.now();setStatus('live');
+      if(snapshot||incoming.length||!rowsEl.childNodes.length)render();
+    }catch(_){
+      if(current()&&generation===requestGeneration){setStatus('reconnecting');if(!loaded)render();}
+    }finally{
+      clearTimeout(timeout);
+      if(LOG_ABORT===controller)LOG_ABORT=null;
+      if(generation===requestGeneration)pending=false;
+    }
   };
-  $('#lg-level').onchange=()=>{since=0;$('#lg-out').textContent='';pull();};
-  $('#lg-utc').onchange=()=>{window._logUtc=!!$('#lg-utc').checked;since=0;$('#lg-out').textContent='';pull();};
-  await pull();
+  const changeLevel=()=>{
+    save();refetch=true;cancel();
+    if(!paused){setStatus('loading');pull();}
+    render({resetScroll:true});
+  };
+  sourceOptions();updateSortHeader();setStatus('loading');render();
+  $('#lg-sort').onclick=()=>{
+    newestFirst=!newestFirst;readingBack=false;expanded=null;
+    save();updateSortHeader();render({resetScroll:true});
+  };
+  level.onchange=changeLevel;
+  source.onchange=()=>{sourcePreference=source.value;save();render({resetScroll:true});};
+  search.oninput=()=>render({resetScroll:true});
+  utc.onchange=()=>{save();setStatus(state);render({reformat:true});};
+  follow.onchange=()=>{
+    save();readingBack=false;
+    if(follow.checked){expanded=null;measure();scrollToLatest();}
+  };
+  pause.onclick=()=>{
+    paused=!paused;pausedAt=paused?Date.now():0;
+    if(paused)cancel();
+    else resync=loaded;
+    setStatus(state);if(!paused)pull();
+  };
+  $('#lg-reset').onclick=()=>{
+    const changed=level.value!=='INFO';search.value='';sourcePreference='';source.value='';level.value='INFO';save();
+    if(changed)changeLevel();else render({resetScroll:true});
+  };
+  const copyButton=$('#lg-copy');
+  copyButton.onclick=async()=>{
+    const text=selected().map(copyEntry).join('\n');
+    if(!text){toast('No matching log entries to copy');return;}
+    try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);if(current())toast('Copied');return;}}catch{}
+    if(!current())return;
+    const box=make('textarea');box.readOnly=true;box.value=text;box.rows=4;box.setAttribute('aria-label',t('Copy logs'));
+    feedback.hidden=false;feedback.replaceChildren(box);box.focus();box.select();
+    try{
+      if(document.execCommand&&document.execCommand('copy')){
+        feedback.hidden=true;feedback.replaceChildren();
+        copyButton.focus({preventScroll:true});
+        toast('Copied');
+      }else toast('Select the text and copy it');
+    }
+    catch{toast('Select the text and copy it');}
+    refreshLayout();
+  };
+  const visible=()=>{
+    if(document.hidden){cancel();return;}
+    resync=loaded;refreshLayout();pull();
+  };
+  const observer=typeof ResizeObserver==='function'?new ResizeObserver(refreshLayout):null;
+  observer?.observe(card.querySelector('.logs-heading'));observer?.observe(card.querySelector('.logs-filters'));observer?.observe(card.querySelector('.logs-toolbar'));observer?.observe(feedback);
+  if(topBar)observer?.observe(topBar);
+  refreshLayout();
+  out.addEventListener('scroll',readFollowPosition,{passive:true});
+  window.addEventListener('resize',refreshLayout);window.visualViewport?.addEventListener('resize',refreshLayout);
+  document.addEventListener('visibilitychange',visible);
+  RENDER._logsDispose=()=>{
+    cancel();clearInterval(LOG_TIMER);LOG_TIMER=null;
+    if(resizeFrame)cancelAnimationFrame(resizeFrame);
+    out.removeEventListener('scroll',readFollowPosition);
+    observer?.disconnect();window.removeEventListener('resize',refreshLayout);
+    window.visualViewport?.removeEventListener('resize',refreshLayout);document.removeEventListener('visibilitychange',visible);
+    RENDER._logsDispose=null;
+  };
   LOG_TIMER=setInterval(pull,2000);
+  await pull();
 };
 
 // --- Themes ----------------------------------------------------------------
@@ -21351,6 +21981,158 @@ def _release_announcement() -> str:
         'target="_blank" rel="noopener noreferrer">Star us on GitHub</a>'
         '<button class="btn ghost" autofocus>Close</button></div></form></dialog>'
     )
+
+
+CSS += """
+/* ---- Repairs -----------------------------------------------------------------
+   A case reads top to bottom: the game's cover beside the file that is wrong,
+   the releases that would fix it, the actions, then the steps a repair moves
+   through. Each step is coloured by its status, and the selected one opens
+   below the row with what happened and what to do next. The steps sit in a
+   size container, so they stack whenever the card is narrow, whatever the
+   viewport or sidebar. */
+.repair-head{display:flex;gap:16px;align-items:flex-start;margin-bottom:14px}
+.repair-art{flex:none;width:76px;aspect-ratio:3/4;border-radius:var(--r-sm);
+  background-color:var(--art);background-size:cover;background-position:center;
+  background-repeat:no-repeat;border:1px solid var(--line-soft);
+  box-shadow:var(--shadow-1);display:flex;align-items:center;justify-content:center;
+  overflow:hidden}
+.repair-art.empty span{font-size:12px;font-weight:700;letter-spacing:.06em;color:var(--dim);
+  text-align:center;padding:4px;line-height:1.25}
+.repair-main{flex:1;min-width:0}
+.repair-title-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:2px}
+.repair-title{font-size:16px;font-weight:650;letter-spacing:-.01em;margin:0;
+  color:var(--fg);overflow-wrap:anywhere}
+.repair-meta{color:var(--dim);font-size:13px;margin-bottom:8px}
+.repair-file{font-size:13px;color:var(--fg-2);margin:3px 0;overflow-wrap:anywhere}
+.repair-file code{font-size:12.5px}
+.repair-label{color:var(--dim);font-size:11px;font-weight:600;
+  text-transform:uppercase;letter-spacing:.06em;margin-right:6px}
+.repair-section{display:block;margin:2px 0 7px}
+.repair-hash{color:var(--dim);font-size:12px;overflow-wrap:anywhere}
+.repair-nomatch{color:var(--bad);font-size:12px;white-space:nowrap}
+#page p.help.repair-also{margin:6px 0 0}
+.repair-candidates{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.repair-candidate{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;
+  border:1px solid var(--line-soft);border-radius:var(--r-md);background:var(--bg);
+  cursor:pointer;transition:border-color var(--t),background var(--t)}
+.repair-candidate:hover{border-color:var(--line)}
+.repair-candidate:has(input:checked){border-color:var(--accent-line);
+  background:var(--accent-softer)}
+.repair-candidate:has(input:disabled){cursor:default}
+.repair-candidate input{flex:none;width:auto;margin:4px 0 0;accent-color:var(--accent)}
+.repair-candidate-body{display:flex;flex-direction:column;gap:5px;min-width:0}
+.repair-candidate-name{font-size:14px;color:var(--fg);overflow-wrap:anywhere}
+.repair-candidate-tags{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.repair-actions{margin:0}
+.repair-staged-box .row input{flex:1 1 220px;min-width:0;width:auto}
+.repair-progress{margin-top:16px;padding-top:14px;border-top:1px solid var(--line-soft);
+  container-type:inline-size}
+.repair-steps{list-style:none;margin:0;padding:0;display:grid;
+  grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.repair-step{position:relative;min-width:0;display:flex}
+/* The line to the next step: green once the step is behind the repair. */
+.repair-step:not(:last-child)::after{content:"";position:absolute;top:50%;right:-10px;
+  width:10px;height:2px;background:var(--line)}
+.repair-step.is-done:not(:last-child)::after,
+.repair-step.is-skipped:not(:last-child)::after{background:color-mix(in srgb,var(--ok) 55%,transparent)}
+.repair-step button{--tone:var(--line);flex:1;min-width:0;text-align:left;display:flex;
+  flex-direction:column;gap:4px;padding:9px 11px;border:1px solid var(--line-soft);
+  border-top:3px solid var(--tone);border-radius:var(--r-sm);background:var(--bg);
+  color:var(--fg-2);cursor:pointer;font:inherit;
+  transition:border-color var(--t),background var(--t),box-shadow var(--t)}
+.repair-step.is-done button{--tone:var(--ok)}
+.repair-step.is-active button{--tone:var(--info)}
+.repair-step.is-failed button{--tone:var(--bad);background:color-mix(in srgb,var(--bad) 8%,var(--bg))}
+.repair-step.is-warn button{--tone:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--bg))}
+.repair-step.is-skipped button{--tone:var(--line);border-style:dashed;border-top-style:dashed}
+.repair-step button:hover{border-color:var(--line);border-top-color:var(--tone)}
+.repair-step button[aria-pressed="true"]{border-color:var(--tone);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--tone) 30%,transparent)}
+.repair-step.is-pending button[aria-pressed="true"],
+.repair-step.is-skipped button[aria-pressed="true"]{--tone:var(--dim)}
+.repair-step button:focus-visible{outline:none;box-shadow:var(--ring)}
+.repair-step-head{display:flex;align-items:center;gap:7px;font-size:13px;
+  font-weight:650;color:var(--fg);line-height:1.3}
+.repair-step.is-pending .repair-step-head,.repair-step.is-skipped .repair-step-head{color:var(--fg-2)}
+.repair-step-icon{flex:none;width:20px;height:20px;border-radius:50%;
+  display:inline-flex;align-items:center;justify-content:center;font-size:11px;
+  font-weight:700;line-height:1;color:var(--dim);border:1px solid var(--line);
+  background:var(--surface)}
+.repair-step.is-done .repair-step-icon{background:var(--ok);border-color:var(--ok);color:var(--bg)}
+.repair-step.is-failed .repair-step-icon{background:var(--bad);border-color:var(--bad);color:var(--bg)}
+.repair-step.is-warn .repair-step-icon{background:var(--warn);border-color:var(--warn);color:var(--bg)}
+.repair-step.is-active .repair-step-icon{border-color:var(--info);color:var(--info);
+  background:color-mix(in srgb,var(--info) 15%,var(--surface));
+  animation:repair-pulse 1.8s ease-in-out infinite}
+@keyframes repair-pulse{
+  0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--info) 45%,transparent)}
+  50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--info) 0%,transparent)}}
+@media(prefers-reduced-motion:reduce){.repair-step.is-active .repair-step-icon{animation:none}}
+.repair-step-sum{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:100%}
+.repair-step.is-failed .repair-step-sum{color:var(--bad)}
+.repair-step.is-warn .repair-step-sum{color:var(--warn)}
+.repair-step.is-active .repair-step-sum{color:var(--info)}
+.repair-step-detail{--tone:var(--dim);margin-top:10px;padding:11px 13px;
+  border:1px solid color-mix(in srgb,var(--tone) 32%,transparent);
+  border-left:3px solid var(--tone);border-radius:var(--r-sm);
+  background:color-mix(in srgb,var(--tone) 8%,transparent);color:var(--fg-2);
+  font-size:13.5px;line-height:1.55}
+.repair-step-detail.is-done{--tone:var(--ok)}
+.repair-step-detail.is-active{--tone:var(--info)}
+.repair-step-detail.is-failed{--tone:var(--bad)}
+.repair-step-detail.is-warn{--tone:var(--warn)}
+.repair-step-title{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.repair-step-title b{color:var(--fg)}
+.repair-step-title span{color:var(--tone);font-size:12px;font-weight:600}
+.repair-step-title .repair-when{color:var(--dim);font-weight:400;margin-left:auto}
+.repair-step-detail p{margin:0;overflow-wrap:anywhere}
+.repair-step-detail p.repair-hint{margin-top:6px;color:var(--fg)}
+.repair-raw{margin-top:8px}
+.repair-raw summary{cursor:pointer;font-size:12px;color:var(--dim)}
+.repair-raw code{display:block;margin-top:4px;font-size:12px;white-space:pre-wrap;
+  overflow-wrap:anywhere;color:var(--fg-2)}
+.repair-log{margin-top:10px}
+.repair-log summary{cursor:pointer;font-size:12.5px;color:var(--dim)}
+.repair-log>summary,.repair-raw>summary{list-style:none;display:flex;align-items:center;gap:6px}
+.repair-log>summary::-webkit-details-marker,.repair-raw>summary::-webkit-details-marker{display:none}
+.repair-log>summary::before,.repair-raw>summary::before{content:"▸";font-size:11px;
+  color:var(--accent-text);transition:transform var(--t)}
+.repair-log[open]>summary::before,.repair-raw[open]>summary::before{transform:rotate(90deg)}
+.repair-summary{margin-bottom:10px}
+.repair-filters{gap:6px;margin-bottom:14px}
+.repair-filters .chip{display:inline-flex;align-items:center}
+.repair-dot{flex:none;width:8px;height:8px;border-radius:50%;margin-right:7px;
+  background:var(--dim)}
+.repair-dot.failed{background:var(--bad)}
+.repair-dot.queued{background:var(--warn)}
+.repair-dot.grabbed{background:var(--info)}
+.repair-dot.imported{background:var(--ok)}
+.repair-case[hidden],#repair-filter-empty[hidden]{display:none}
+/* A phone keeps the chips on one line, scrolled sideways inside the bar,
+   at the 44px touch height phones use. */
+@media(max-width:700px){
+  .repair-filters{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+    overscroll-behavior-x:contain;padding-bottom:2px}
+  .repair-filters::-webkit-scrollbar{display:none}
+  .repair-filters .chip{flex:none}
+}
+/* A narrow card: the steps become a list, each line its label and summary. */
+@container (max-width:620px){
+  .repair-steps{grid-template-columns:1fr;gap:6px}
+  .repair-step:not(:last-child)::after{top:auto;bottom:-6px;right:auto;left:20px;width:2px;height:6px}
+  .repair-step button{flex-direction:row;align-items:center;justify-content:space-between;
+    gap:10px;border-top-width:1px;border-top-style:solid;border-left:3px solid var(--tone)}
+  .repair-step.is-skipped button{border-style:dashed}
+  .repair-step-sum{text-align:right;max-width:55%}
+}
+@media(max-width:540px){
+  .repair-head{gap:12px}
+  .repair-art{width:56px}
+  .repair-step-title .repair-when{margin-left:0;flex-basis:100%}
+}
+"""
 
 
 RELEASE_ANNOUNCEMENT_JS = """
