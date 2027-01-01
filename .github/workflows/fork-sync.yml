@@ -53,7 +53,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     outputs:
       changed: ${{ steps.merge.outputs.changed }}
       pushed_with_pat: ${{ steps.merge.outputs.pushed_with_pat }}
