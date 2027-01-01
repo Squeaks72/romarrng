@@ -1911,6 +1911,15 @@ class ROMarr:
             "SwitchCompression", "Reconcile unfinished Switch compression",
             lambda: 60 if self.store.pending_switch_compression() else 0,
             self._schedule_switch_reconciliation)
+        # Often enough that a dead grab is replaced the same evening, rarely
+        # enough that the replacement searches it triggers are not a hammering.
+        # Registered before MissingGameSearch so an import-failed release with
+        # release_fault=True is blocklisted before the next search runs (#919).
+        self.scheduler.add(
+            "FailedDownloads", "Retire dead downloads and grab a replacement",
+            lambda: (900 if self.store.settings.get(
+                "blocklist_failed_downloads", True) else 0),
+            download_job(lambda: self.retire_dead_downloads()["message"]))
         self.scheduler.add(
             "MissingGameSearch", "Search the Wanted list",
             _hours("search_missing_interval_hours"),
@@ -1919,13 +1928,6 @@ class ROMarr:
             "RssSync", "Watch indexer feeds for wanted games",
             _minutes("rss_sync_interval_minutes"),
             download_job(self.rss_sync))
-        # Often enough that a dead grab is replaced the same evening, rarely
-        # enough that the replacement searches it triggers are not a hammering.
-        self.scheduler.add(
-            "FailedDownloads", "Retire dead downloads and grab a replacement",
-            lambda: (900 if self.store.settings.get(
-                "blocklist_failed_downloads", True) else 0),
-            download_job(lambda: self.retire_dead_downloads()["message"]))
         # A set queued on the Collections page used to sit at 0% until someone
         # pressed "Run next" for every slice -- 380 presses for a 1,900-title
         # set. One slice per interval keeps the original promise (a set is
@@ -1982,6 +1984,10 @@ class ROMarr:
             "LanCachePrefill", "Prefill configured LanCache providers",
             _hours(lancache.SCHEDULE_KEY),
             download_job(self._scheduled_lancache_prefill))
+        # Fetch queued ROM Hub / Direct HTTP downloads on their own worker so a
+        # long Wanted search or import sweep never leaves them waiting (#918).
+        self.scheduler.add_worker(
+            "LedgerDownloads", 15.0, self._fetch_pending_ledger_downloads)
         self.scheduler.start()
 
         # The scheduler does not fire a daily job until a day has passed, so
@@ -1995,6 +2001,29 @@ class ROMarr:
                 self.start_hash_seed(quiet=True)
         except Exception:                          # noqa: BLE001 - never fatal
             log.debug("startup hash seed did not start", exc_info=True)
+
+    def _fetch_pending_ledger_downloads(self) -> int:
+        """Drain queued ROM Hub and Direct HTTP jobs off the main scheduler thread (#918)."""
+        if not self.downloads_allowed():
+            return 0
+        total = 0
+        while not self.scheduler._stop.is_set() and not self.store.replaced():
+            fetched_pass = 0
+            for client in list(self.clients):
+                if self.scheduler._stop.is_set() or self.store.replaced():
+                    break
+                fetcher = getattr(client, "fetch_pending", None)
+                if not callable(fetcher) or not getattr(client, "configured", True):
+                    continue
+                try:
+                    fetched_pass += int(fetcher() or 0)
+                except Exception as err:  # noqa: BLE001 - one client must not stop others
+                    log.warning("%s background fetch failed: %s",
+                                getattr(client, "name", client), err)
+            total += fetched_pass
+            if fetched_pass == 0:
+                break
+        return total
 
     def _collect_free_games(self) -> str:
         """Run the giveaway collector even when nobody has opened Lists."""
@@ -5803,6 +5832,8 @@ class ROMarr:
             fetch_started = self.indexer_status.now()
             ok, download_id = hand_off_with_id(client, pick.download_url,
                                                name=pick.title)
+            if ok and callable(getattr(client, "fetch_pending", None)):
+                self.scheduler.wake_worker("LedgerDownloads")
             refusal = getattr(client, "last_refusal", None) if not ok else None
             if isinstance(refusal, GrabRefusal):
                 # The indexer would not hand over the NZB. Only an NZB that is
@@ -18119,10 +18150,50 @@ class ROMarr:
 
     def _auto_import_summary(self) -> str:
         done = self.import_finished(retry_failed=False)
-        if not done:
+        watch_dir = str(self.store.settings.get("watch_import_folder") or "").strip()
+        watch_imported = 0
+        watch_errors: list[str] = []
+        if watch_dir:
+            from .watch_import import import_watch_folder
+            target_lib = self.library
+            target_cfg = None
+            lib_root = Path(getattr(target_lib, "root", None) or self.store.settings.get("library_path") or "")
+            move_files = self.store.settings.get("watch_import_move") is True
+            folders = self.platform_folders(target_cfg)
+            layout = self.library_layout(target_cfg)
+            active_paths = [
+                Path(getattr(row, "local_path", "") or getattr(row, "save_path", ""))
+                for row in (self.store.queue or [])
+                if not getattr(row, "download_complete", False)
+                and (getattr(row, "local_path", "") or getattr(row, "save_path", ""))
+            ]
+            res = import_watch_folder(
+                Path(watch_dir),
+                lib_root,
+                move=move_files,
+                layout=layout,
+                platform_folders=folders,
+                excluded_paths=active_paths,
+            )
+            watch_imported = len(res.get("imported") or [])
+            watch_errors = list(res.get("errors") or [])
+            if watch_imported and self.store.settings.get("rescan_after_import", True):
+                for plat in res.get("platforms") or []:
+                    try:
+                        self._rescan_library(target_lib, target_cfg, plat, platform_folders=folders)
+                    except Exception:
+                        log.warning("Watch import rescan failed for platform %s", plat, exc_info=True)
+        if not done and not watch_imported and not watch_errors:
             return "nothing finished"
         ok = sum(1 for d in done if d.get("ok"))
-        return f"imported {ok} of {len(done)} finished download(s)"
+        parts = []
+        if done:
+            parts.append(f"imported {ok} of {len(done)} finished download(s)")
+        if watch_imported:
+            parts.append(f"imported {watch_imported} watch-folder file(s)")
+        if watch_errors:
+            parts.append(f"watch-folder error: {watch_errors[0]}")
+        return "; ".join(parts)
 
     def connect_steam(self, steam_id: str) -> dict:
         """Save a verified SteamID64 as a list, and sync it immediately.
@@ -26131,7 +26202,17 @@ def make_handler(service: ROMarr):
                 return self._json(200, updated)
             return self._json(404, {"error": "not found"})
 
-        def log_message(self, fmt, *args):
+        def log_request(self, code="-", size="-"):
+            # Successful log polling remains in the access log without feeding
+            # the same live buffer that the poll reads.
+            if (code == 200 and self.command == "GET"
+                    and urlparse(self.path).path == "/api/v1/log/tail"):
+                self.log_message('"%s" %s %s', self.requestline, code, size,
+                                 skip_live_log=True)
+                return
+            super().log_request(code, size)
+
+        def log_message(self, fmt, *args, skip_live_log=False):
             if getattr(self, "_health_operation", None):
                 # The bounded outcome replaces this raw access line for Health.
                 return
@@ -26144,7 +26225,8 @@ def make_handler(service: ROMarr):
                 # An authorization code and its state are credentials too.
                 message = re.sub(r"(/api/v1/cloud/oauth/callback)\?[^\s\"]*",
                                  r"\1?[REDACTED]", message)
-            log.info("%s %s", self.address_string(), message)
+            log.info("%s %s", self.address_string(), message,
+                     extra={"romarr_skip_live_log": skip_live_log})
 
     return Handler
 
